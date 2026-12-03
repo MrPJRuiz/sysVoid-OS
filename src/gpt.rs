@@ -7,16 +7,25 @@ const EFI_SYSTEM_PARTITION: [u8; 16] = [
     0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
 ];
 
+const LINUX_FILESYSTEM: [u8; 16] = [
+    0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4,
+];
+
 #[derive(Clone, Copy)]
 pub struct Partition {
     pub first: u64,
     pub last: u64,
 }
 
-pub fn find_efi_partition(
+pub struct Partitions {
+    pub efi: Option<Partition>,
+    pub linux: Option<Partition>,
+}
+
+pub fn find_partitions(
     blocks: u64,
     mut read: impl FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]>,
-) -> Result<Partition, &'static [u8]> {
+) -> Result<Partitions, &'static [u8]> {
     let mut block = [0; BLOCK_SIZE];
     read(1, &mut block)?;
     let header_size = word(&block, 12) as usize;
@@ -57,26 +66,32 @@ pub fn find_efi_partition(
 
     let table_crc = word(&block, 88);
     let mut crc = !0;
-    let mut efi_partition = None;
+    let mut partitions = Partitions {
+        efi: None,
+        linux: None,
+    };
     for index in 0..table_blocks {
         read(start + index, &mut block)?;
         let bytes = (length - index as usize * BLOCK_SIZE).min(BLOCK_SIZE);
         crc = crc32_extend(crc, &block[..bytes]);
         for entry in block[..bytes].chunks_exact(ENTRY_SIZE) {
-            if entry[..16] != EFI_SYSTEM_PARTITION {
-                continue;
-            }
+            let kind: [u8; 16] = entry[..16].try_into().unwrap();
+            let partition = match kind {
+                EFI_SYSTEM_PARTITION => &mut partitions.efi,
+                LINUX_FILESYSTEM => &mut partitions.linux,
+                _ => continue,
+            };
             let first = qword(entry, 32);
             let last = qword(entry, 40);
             if first_usable <= first && first <= last && last <= last_usable {
-                efi_partition.get_or_insert(Partition { first, last });
+                partition.get_or_insert(Partition { first, last });
             }
         }
     }
     if !crc != table_crc {
         return Err(b"GPT partition array checksum mismatch");
     }
-    efi_partition.ok_or(b"GPT has no usable EFI System Partition")
+    Ok(partitions)
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {

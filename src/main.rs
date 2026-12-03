@@ -10,6 +10,8 @@ mod boot_file;
 mod elf;
 mod exceptions;
 #[cfg(feature = "nvme-self-test")]
+mod ext4;
+#[cfg(feature = "nvme-self-test")]
 mod fat32;
 mod framebuffer;
 #[cfg(feature = "nvme-self-test")]

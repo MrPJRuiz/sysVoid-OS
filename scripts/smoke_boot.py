@@ -15,6 +15,13 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+EXT4_READ = b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4"
+EXT4_ERRORS = {
+    "superblock": b"ext4 superblock checksum mismatch",
+    "group": b"ext4 group descriptor checksum mismatch",
+    "inode": b"ext4 inode checksum mismatch",
+    "directory": b"ext4 directory block checksum mismatch",
+}
 NVME_READ = b"sysVoid: native NVMe verified GPT and all 1024 bytes of SYSVOID.TXT from FAT32"
 NVME_FAT_ERROR = b"sysVoid: NVMe probe failed: FAT32 file chain is longer than its declared size"
 NVME_GPT_ERROR = b"sysVoid: NVMe probe failed: GPT partition array checksum mismatch"
@@ -74,11 +81,15 @@ def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
     print(f"PASS: x86-64 UEFI handoff, 4 KiB frame readback, and {width}x{height} GOP boot graphic")
 
 
-def boot_outcome(output: bytes, mode: str) -> str | None:
+def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
     if mode == "exception":
         fault = INVALID_OPCODE.search(output)
         if fault and int(fault[1], 16) != 0:
             return "invalid-opcode handler reported the faulting instruction"
+    elif mode == "nvme-ext4-error":
+        error = b"sysVoid: NVMe probe failed: " + EXT4_ERRORS[ext4_damage]
+        if NVME_READ in output and error in output and EXT4_READ not in output:
+            return f"ext4 rejected an invalid {ext4_damage} checksum"
     elif mode == "nvme-fat-error":
         if NVME_FAT_ERROR in output and NVME_READ not in output:
             return "native FAT32 reader rejected a cyclic file cluster chain"
@@ -112,22 +123,28 @@ def boot_outcome(output: bytes, mode: str) -> str | None:
                 if forced in events and events.index(forced) < events.index((b"2", b"yielded")) < events.index((b"1", b"yielded")):
                     return "timer preempted a busy ring-3 task and another task ran before it yielded"
             elif mode == "nvme":
-                if NVME_READ in output:
-                    return "native NVMe verified GPT and read all 1024 bytes of a fragmented FAT32 file"
+                if NVME_READ in output and EXT4_READ in output:
+                    return "native NVMe verified GPT, FAT32, and all 8193 bytes of a checksummed ext4 file"
             else:
                 return "two ring-3 tasks yielded, resumed, exited with statuses 42 and 7, and reclaimed frames"
     return None
 
 
-def make_nvme_fixture(path: Path, mode: str) -> None:
+def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
     block_size = 512
-    blocks = 73_728
+    blocks = 143_360
     esp_start = 2048
     esp_sectors = 70_000
+    root_start = 73_728
+    root_sectors = 65_536
     table = bytearray(128 * 128)
     struct.pack_into(
         "<16s16sQQQ", table, 0, uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le,
         uuid.UUID(int=2).bytes_le, esp_start, esp_start + esp_sectors - 1, 0,
+    )
+    struct.pack_into(
+        "<16s16sQQQ", table, 128, uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4").bytes_le,
+        uuid.UUID(int=3).bytes_le, root_start, root_start + root_sectors - 1, 0,
     )
     table_crc = zlib.crc32(table)
     table_blocks = len(table) // block_size
@@ -155,9 +172,67 @@ def make_nvme_fixture(path: Path, mode: str) -> None:
             primary[56] ^= 1
         disk.write(primary)
         make_fat32_fixture(disk, esp_start, esp_sectors, mode == "nvme-fat-error")
+        if mode in ("nvme", "nvme-ext4-error"):
+            ext4 = make_ext4_fixture(path.parent, root_sectors, ext4_damage if mode == "nvme-ext4-error" else None)
+            disk.seek(root_start * block_size)
+            with ext4.open("rb") as source:
+                shutil.copyfileobj(source, disk)
         disk.seek((backup - table_blocks) * block_size)
         disk.write(primary)
         disk.write(header(backup, 1, backup - table_blocks))
+
+
+def make_ext4_fixture(work: Path, sectors: int, damage: str | None) -> Path:
+    mke2fs = shutil.which("mke2fs")
+    e2fsck = shutil.which("e2fsck")
+    if mke2fs is None or e2fsck is None:
+        raise SystemExit("The NVMe ext4 smoke test requires mke2fs and e2fsck from e2fsprogs.")
+    root = work / "ext4-source"
+    root.mkdir()
+    (root / "SYSVOID.TXT").write_bytes(
+        bytes(((index * 41) & 0xff) ^ (index // 4096) ^ 0x5A for index in range(8193))
+    )
+    image = work / "ext4.img"
+    with image.open("wb") as disk:
+        disk.truncate(sectors * 512)
+    subprocess.run(
+        [
+            mke2fs, "-q", "-t", "ext4", "-b", "4096", "-I", "256", "-m", "0",
+            "-O", "none,has_journal,filetype,extent,64bit,metadata_csum",
+            "-E", "lazy_itable_init=0,lazy_journal_init=0", "-d", str(root), str(image),
+        ],
+        check=True,
+    )
+    subprocess.run([e2fsck, "-fn", str(image)], check=True)
+    if damage is not None:
+        corrupt_ext4_checksum(image, damage)
+    return image
+
+
+def corrupt_ext4_checksum(image: Path, damage: str) -> None:
+    with image.open("r+b") as disk:
+        if damage == "superblock":
+            offset = 1024 + 0x3FC
+        elif damage == "group":
+            offset = 4096 + 0x1E
+        else:
+            # The fixture's root inode (2) is in the first group's table.
+            disk.seek(4096)
+            descriptor = disk.read(64)
+            low, = struct.unpack_from("<I", descriptor, 8)
+            high, = struct.unpack_from("<I", descriptor, 0x28)
+            inode = ((high << 32) | low) * 4096 + 256
+            if damage == "inode":
+                offset = inode + 0x7C
+            else:
+                disk.seek(inode + 0x28 + 12)
+                extent = disk.read(12)
+                high, low = struct.unpack_from("<HI", extent, 6)
+                offset = ((high << 32) | low) * 4096 + 4092
+        disk.seek(offset)
+        byte = disk.read(1)[0]
+        disk.seek(offset)
+        disk.write(bytes([byte ^ 1]))
 
 
 def make_fat32_fixture(disk, start: int, sectors: int, cyclic: bool) -> None:
@@ -207,7 +282,7 @@ def make_fat32_fixture(disk, start: int, sectors: int, cyclic: bool) -> None:
 
 def smoke(
     qemu: str, code: Path, variables: Path, image: Path, program: Path, mode: str,
-    iso: Path | None = None, iso_usb: bool = False,
+    iso: Path | None = None, iso_usb: bool = False, ext4_damage: str = "superblock",
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
@@ -231,8 +306,8 @@ def smoke(
                 shutil.copyfile(program, executable)
             boot_media = ["-drive", "format=raw,file=fat:rw:esp"]
         nvme_media = []
-        if mode in ("nvme", "nvme-gpt-error", "nvme-fat-error"):
-            make_nvme_fixture(work / "nvme.img", mode)
+        if mode in ("nvme", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error"):
+            make_nvme_fixture(work / "nvme.img", mode, ext4_damage)
             nvme_media = [
                 "-drive", "if=none,id=nvme-disk,format=raw,readonly=on,file=nvme.img",
                 "-device", "nvme,drive=nvme-disk,serial=sysvoid-test",
@@ -260,13 +335,13 @@ def smoke(
                 while time.monotonic() < deadline:
                     if log.exists():
                         output = log.read_bytes()
-                    outcome = boot_outcome(output, mode)
+                    outcome = boot_outcome(output, mode, ext4_damage)
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
-                    if mode not in ("nvme-gpt-error", "nvme-fat-error"):
+                    if mode not in ("nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error"):
                         markers += (TIMER,)
                     if outcome and all(marker in output for marker in markers):
                         verify_display(process, work / "screen.ppm")
-                        if mode not in ("nvme-gpt-error", "nvme-fat-error"):
+                        if mode not in ("nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error"):
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
                         print(f"PASS: {outcome}")
                         return
@@ -319,6 +394,10 @@ def main() -> None:
                              const="nvme-gpt-error", help="Verify rejection of a corrupt GPT")
     expectation.add_argument("--expect-nvme-fat-error", dest="mode", action="store_const",
                              const="nvme-fat-error", help="Verify rejection of a cyclic FAT32 chain")
+    expectation.add_argument("--expect-nvme-ext4-error", dest="mode", action="store_const",
+                             const="nvme-ext4-error", help="Verify rejection of a bad ext4 checksum")
+    parser.add_argument("--ext4-damage", choices=EXT4_ERRORS, default="superblock",
+                        help="Choose the ext4 checksum to corrupt in the negative test")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     if args.iso_usb and args.iso is None:
@@ -326,7 +405,7 @@ def main() -> None:
     executable = shutil.which(args.qemu)
     if executable is None:
         parser.error(f"QEMU executable not found: {args.qemu}")
-    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb)
+    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage)
 
 
 if __name__ == "__main__":

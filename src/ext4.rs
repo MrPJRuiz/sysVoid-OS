@@ -1,0 +1,328 @@
+//! Read-only subset for clean, checksummed, 4 KiB ext4 volumes.
+
+use crate::gpt::{BLOCK_SIZE as SECTOR_SIZE, Partition};
+
+const BLOCK_SIZE: usize = 4096;
+const SECTORS_PER_BLOCK: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64;
+const DESCRIPTOR_SIZE: usize = 64;
+const INODE_SIZE: usize = 256;
+const ROOT_INODE: u32 = 2;
+const FILE_TYPE: u16 = 0xf000;
+const DIRECTORY: u16 = 0x4000;
+const REGULAR: u16 = 0x8000;
+const EXTENTS: u32 = 0x80000;
+
+type Result<T> = core::result::Result<T, &'static [u8]>;
+
+struct Volume {
+    partition: Partition,
+    blocks: u64,
+    inodes: u32,
+    inodes_per_group: u32,
+    blocks_per_group: u32,
+    checksum_seed: u32,
+}
+
+struct Inode {
+    mode: u16,
+    size: u64,
+    checksum_seed: u32,
+    extents: [u8; 60],
+}
+
+impl Volume {
+    fn read(
+        partition: Partition,
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<Self> {
+        let mut superblock = [0; 1024];
+        for (index, half) in superblock
+            .as_chunks_mut::<SECTOR_SIZE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let lba = partition.first + 2 + index as u64;
+            if lba > partition.last {
+                return Err(b"ext4 partition is too small for a superblock");
+            }
+            sector(lba, half)?;
+        }
+        if word(&superblock, 0x38) != 0xef53
+            || dword(&superblock, 0x18) != 2
+            || dword(&superblock, 0x14) != 0
+            || word(&superblock, 0x58) as usize != INODE_SIZE
+            || word(&superblock, 0xfe) as usize != DESCRIPTOR_SIZE
+            || superblock[0x175] != 1
+        {
+            return Err(b"unsupported ext4 superblock format");
+        }
+        if crc32c(!0, &superblock[..0x3fc]) != dword(&superblock, 0x3fc) {
+            return Err(b"ext4 superblock checksum mismatch");
+        }
+
+        let compatible = dword(&superblock, 0x5c);
+        let incompatible = dword(&superblock, 0x60);
+        let read_only = dword(&superblock, 0x64);
+        // File types, extents, and 64-bit descriptors. Recovery is excluded.
+        if incompatible != 0xc2
+            || compatible & !0x2c != 0
+            || read_only & !0x46b != 0
+            || read_only & 0x400 == 0
+            || word(&superblock, 0x3a) != 1
+        {
+            return Err(b"ext4 volume is dirty or uses unsupported features");
+        }
+        let blocks =
+            u64::from(dword(&superblock, 4)) | (u64::from(dword(&superblock, 0x150)) << 32);
+        let blocks_per_group = dword(&superblock, 0x20);
+        let inodes = dword(&superblock, 0);
+        let inodes_per_group = dword(&superblock, 0x28);
+        if blocks < 2
+            || blocks > (partition.last - partition.first + 1) / SECTORS_PER_BLOCK
+            || blocks_per_group == 0
+            || blocks_per_group > (BLOCK_SIZE * 8) as u32
+            || inodes_per_group == 0
+            || inodes_per_group > (BLOCK_SIZE * 8) as u32
+            || inodes_per_group % (BLOCK_SIZE / INODE_SIZE) as u32 != 0
+            || u64::from(inodes.div_ceil(inodes_per_group))
+                > blocks.div_ceil(u64::from(blocks_per_group))
+        {
+            return Err(b"ext4 geometry exceeds the partition");
+        }
+        Ok(Self {
+            partition,
+            blocks,
+            inodes,
+            inodes_per_group,
+            blocks_per_group,
+            checksum_seed: crc32c(!0, &superblock[0x68..0x78]),
+        })
+    }
+
+    fn read_block(
+        &self,
+        index: u64,
+        block: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<()> {
+        if index >= self.blocks {
+            return Err(b"ext4 block exceeds the filesystem");
+        }
+        let start = self.partition.first + index * SECTORS_PER_BLOCK;
+        for (offset, part) in block
+            .as_chunks_mut::<SECTOR_SIZE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            sector(start + offset as u64, part)?;
+        }
+        Ok(())
+    }
+
+    fn inode(
+        &self,
+        number: u32,
+        block: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<Inode> {
+        if !(1..=self.inodes).contains(&number) {
+            return Err(b"ext4 inode number exceeds the filesystem");
+        }
+        let group = (number - 1) / self.inodes_per_group;
+        let group_start = u64::from(group) * u64::from(self.blocks_per_group);
+        let group_end = (group_start + u64::from(self.blocks_per_group)).min(self.blocks);
+        let descriptor = u64::from(group) * DESCRIPTOR_SIZE as u64;
+        self.read_block(1 + descriptor / BLOCK_SIZE as u64, block, sector)?;
+        let offset = (descriptor % BLOCK_SIZE as u64) as usize;
+        let group_descriptor = &mut block[offset..offset + DESCRIPTOR_SIZE];
+        let expected = word(group_descriptor, 0x1e);
+        group_descriptor[0x1e..0x20].fill(0);
+        let checksum = crc32c(
+            crc32c(self.checksum_seed, &group.to_le_bytes()),
+            group_descriptor,
+        );
+        if checksum as u16 != expected {
+            return Err(b"ext4 group descriptor checksum mismatch");
+        }
+        let table = u64::from(dword(group_descriptor, 8))
+            | (u64::from(dword(group_descriptor, 0x28)) << 32);
+        let table_blocks = u64::from(self.inodes_per_group) * INODE_SIZE as u64 / BLOCK_SIZE as u64;
+        if table < group_start
+            || table == 0
+            || table
+                .checked_add(table_blocks)
+                .is_none_or(|end| end > group_end)
+        {
+            return Err(b"ext4 inode table exceeds its block group");
+        }
+
+        let inode_offset = ((number - 1) % self.inodes_per_group) as usize * INODE_SIZE;
+        self.read_block(table + (inode_offset / BLOCK_SIZE) as u64, block, sector)?;
+        let offset = inode_offset % BLOCK_SIZE;
+        let inode = &mut block[offset..offset + INODE_SIZE];
+        let extra = usize::from(word(inode, 0x80));
+        if extra > INODE_SIZE - 128 || extra % 4 != 0 {
+            return Err(b"invalid ext4 extended inode size");
+        }
+        let generation = dword(inode, 0x64);
+        let seed = crc32c(
+            crc32c(self.checksum_seed, &number.to_le_bytes()),
+            &generation.to_le_bytes(),
+        );
+        let mut expected = u32::from(word(inode, 0x7c));
+        inode[0x7c..0x7e].fill(0);
+        let mut mask = 0xffff;
+        if extra >= 4 {
+            expected |= u32::from(word(inode, 0x82)) << 16;
+            inode[0x82..0x84].fill(0);
+            mask = u32::MAX;
+        }
+        if crc32c(seed, inode) & mask != expected {
+            return Err(b"ext4 inode checksum mismatch");
+        }
+        let mode = word(inode, 0) & FILE_TYPE;
+        if !matches!(mode, DIRECTORY | REGULAR)
+            || dword(inode, 0x20) != EXTENTS
+            || word(inode, 0x1a) == 0
+        {
+            return Err(b"unsupported ext4 inode type or flags");
+        }
+        Ok(Inode {
+            mode,
+            size: u64::from(dword(inode, 4)) | (u64::from(dword(inode, 0x6c)) << 32),
+            checksum_seed: seed,
+            extents: inode[0x28..0x64].try_into().unwrap(),
+        })
+    }
+
+    fn file_block(
+        &self,
+        inode: &Inode,
+        logical: u32,
+        block: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<()> {
+        let extents = &inode.extents;
+        let count = usize::from(word(extents, 2));
+        if word(extents, 0) != 0xf30a || word(extents, 4) != 4 || word(extents, 6) != 0 || count > 4
+        {
+            return Err(b"unsupported ext4 extent tree");
+        }
+        let mut last = 0;
+        let mut physical = None;
+        for extent in extents[12..12 + count * 12].chunks_exact(12) {
+            let first = dword(extent, 0);
+            let length = u32::from(word(extent, 4));
+            let start = u64::from(dword(extent, 8)) | (u64::from(word(extent, 6)) << 32);
+            let end = first
+                .checked_add(length)
+                .ok_or(b"ext4 extent overflow" as &[u8])?;
+            if first < last
+                || length == 0
+                || length > 0x8000
+                || start == 0
+                || start
+                    .checked_add(u64::from(length))
+                    .is_none_or(|end| end > self.blocks)
+            {
+                return Err(b"invalid or unwritten ext4 extent");
+            }
+            last = end;
+            if (first..end).contains(&logical) {
+                physical = Some(start + u64::from(logical - first));
+            }
+        }
+        self.read_block(
+            physical.ok_or(b"sparse ext4 file is unsupported" as &[u8])?,
+            block,
+            sector,
+        )
+    }
+}
+
+pub fn read_root_file(
+    partition: Partition,
+    name: &[u8],
+    output: &mut [u8],
+    mut sector: impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+) -> Result<usize> {
+    let volume = Volume::read(partition, &mut sector)?;
+    let mut block = [0; BLOCK_SIZE];
+    let root = volume.inode(ROOT_INODE, &mut block, &mut sector)?;
+    let block_count = root.size / BLOCK_SIZE as u64;
+    if root.mode != DIRECTORY
+        || root.size % BLOCK_SIZE as u64 != 0
+        || !(1..=32).contains(&block_count)
+    {
+        return Err(b"unsupported ext4 root directory");
+    }
+    let mut number = None;
+    for logical in 0..block_count {
+        volume.file_block(&root, logical as u32, &mut block, &mut sector)?;
+        if let Some(inode) = directory_lookup(&root, &block, name)? {
+            number = Some(inode);
+            break;
+        }
+    }
+    let inode = volume.inode(
+        number.ok_or(b"ext4 root file is missing" as &[u8])?,
+        &mut block,
+        &mut sector,
+    )?;
+    if inode.mode != REGULAR || inode.size > output.len() as u64 {
+        return Err(b"ext4 root entry is not a supported file or exceeds the probe buffer");
+    }
+    let len = inode.size as usize;
+    for (logical, chunk) in output[..len].chunks_mut(BLOCK_SIZE).enumerate() {
+        volume.file_block(&inode, logical as u32, &mut block, &mut sector)?;
+        chunk.copy_from_slice(&block[..chunk.len()]);
+    }
+    Ok(len)
+}
+
+fn directory_lookup(root: &Inode, block: &[u8; BLOCK_SIZE], name: &[u8]) -> Result<Option<u32>> {
+    let end = BLOCK_SIZE - 12;
+    if block[end..end + 8] != [0, 0, 0, 0, 12, 0, 0, 0xde]
+        || crc32c(root.checksum_seed, &block[..end]) != dword(block, end + 8)
+    {
+        return Err(b"ext4 directory block checksum mismatch");
+    }
+    let mut offset = 0;
+    while offset < end {
+        let entry = &block[offset..end];
+        if entry.len() < 8 {
+            return Err(b"truncated ext4 directory entry");
+        }
+        let len = usize::from(word(entry, 4));
+        let name_len = usize::from(entry[6]);
+        if !(8..=entry.len()).contains(&len) || len % 4 != 0 || name_len > len - 8 {
+            return Err(b"invalid ext4 directory record length");
+        }
+        let inode = dword(entry, 0);
+        if inode != 0 && &entry[8..8 + name_len] == name {
+            return Ok(Some(inode));
+        }
+        offset += len;
+    }
+    Ok(None)
+}
+
+fn word(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+fn dword(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82f6_3b78 & 0_u32.wrapping_sub(crc & 1));
+        }
+    }
+    crc
+}

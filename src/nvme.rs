@@ -5,7 +5,7 @@ use core::ptr::{without_provenance, without_provenance_mut};
 use core::sync::atomic::{Ordering, fence};
 
 use crate::{
-    fat32,
+    ext4, fat32,
     gpt::{self, BLOCK_SIZE},
     memory::{Frame, FrameAllocator, PAGE_SIZE},
     serial,
@@ -208,7 +208,10 @@ fn read_test_block(
         }
         Ok(())
     };
-    let partition = gpt::find_efi_partition(nsze, &mut read_block)?;
+    let partitions = gpt::find_partitions(nsze, &mut read_block)?;
+    let partition = partitions
+        .efi
+        .ok_or(b"GPT has no usable EFI System Partition" as &[u8])?;
     let mut file = [0; 1024];
     let count = fat32::read_root_file(partition, b"SYSVOID TXT", &mut file, &mut read_block)?;
     if count != file.len()
@@ -217,6 +220,22 @@ fn read_test_block(
         })
     {
         return Err(b"FAT32 file did not match the QEMU fixture");
+    }
+    serial::write(
+        b"sysVoid: native NVMe verified GPT and all 1024 bytes of SYSVOID.TXT from FAT32\r\n",
+    );
+
+    let root = partitions
+        .linux
+        .ok_or(b"GPT has no usable Linux filesystem partition" as &[u8])?;
+    let mut file = [0; 8193];
+    let count = ext4::read_root_file(root, b"SYSVOID.TXT", &mut file, &mut read_block)?;
+    if count != file.len()
+        || !file.into_iter().enumerate().all(|(index, byte)| {
+            byte == (index as u8).wrapping_mul(41) ^ (index / 4096) as u8 ^ 0x5a
+        })
+    {
+        return Err(b"ext4 file did not match the QEMU fixture");
     }
     Ok(())
 }
@@ -237,6 +256,6 @@ pub fn verify_read(frames: &mut FrameAllocator, bar: Option<usize>) {
         crate::halt();
     }
     serial::write(
-        b"sysVoid: native NVMe verified GPT and all 1024 bytes of SYSVOID.TXT from FAT32\r\n",
+        b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4\r\n",
     );
 }
