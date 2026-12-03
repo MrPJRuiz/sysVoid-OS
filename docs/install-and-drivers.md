@@ -21,7 +21,7 @@ Firmware PCI enumeration records display, storage, and USB controller IDs over s
 
 | Device family | Current reference | First validation |
 | --- | --- | --- |
-| NVMe storage | [NVMe 2.4 specifications](https://nvmexpress.org/specifications/) | QEMU test reads a fragmented FAT32 file through native NVMe. Physical devices and writes are pending. |
+| NVMe storage | [NVMe 2.4 specifications](https://nvmexpress.org/specifications/) | QEMU test reads a fragmented FAT32 file through native NVMe. A separate QEMU fixture exercises write and flush. Physical devices are pending. |
 | USB keyboard and mouse | xHCI controller programming interface and USB HID | Enumerate USB devices and receive keyboard input after the firmware handoff. |
 | Intel integrated graphics | [Intel Xe display and GPU documentation](https://docs.kernel.org/gpu/xe/) | Identify device IDs and qualify display output on a specific Intel platform. |
 | AMD integrated and discrete Radeon | [AMDGPU and Radeon hardware documentation](https://docs.kernel.org/gpu/amdgpu/) | Validate an AMD APU and a discrete RDNA card separately. |
@@ -43,4 +43,26 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 The smoke harness creates and attaches a disposable read-only NVMe image. Use `--expect-nvme-gpt-error` or `--expect-nvme-fat-error` in place of `--expect-nvme` to test rejection of a bad GPT checksum or a cyclic FAT32 file chain. Use `--expect-nvme-ext4-error --ext4-damage superblock` to test a bad ext4 superblock checksum. The other damage choices are `group`, `inode`, and `directory`.
 
-The probe is limited to QEMU's emulated controller, with identity-mapped DMA, 4 KiB controller pages, and 512-byte namespace blocks. The FAT32 reader supports short names in the root directory, with bounded file and directory reads. The current live ISO still uses the firmware to load its boot files. Native writes, hardware NVMe qualification, recovery using the backup GPT, and general filesystem support are pending.
+The probe is limited to QEMU's emulated controller, with identity-mapped DMA, 4 KiB controller pages, and 512-byte namespace blocks. The FAT32 reader supports short names in the root directory, with bounded file and directory reads. The current live ISO still uses the firmware to load its boot files. Hardware NVMe qualification, recovery using the backup GPT, and filesystem writes are pending.
+
+
+### Native write and flush development test
+
+The opt-in write build requires the named emulated controller, a dedicated GPT test partition, and known contents in all three sectors of that partition. It writes only the middle sector, issues the NVMe Flush command, and reads back all three sectors. The harness closes QEMU and checks the entire backing image against the expected one-sector change. The guard test uses an invalid signature and checks that the entire image stays byte-for-byte identical.
+
+```sh
+cargo build --release --locked --offline --features nvme-write-self-test --target-dir target/nvme-write-self-test
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/nvme-write-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-nvme-write
+```
+
+Use `--expect-nvme-write-guard` with the same build for the guard test. These checks use disposable emulated storage and do not qualify physical SSDs or power-loss behavior.
+
+## NVMe TRIM plan
+
+1. Expose discard as a namespace capability only when Identify reports support for Dataset Management. Read the controller's advertised range limits, translate filesystem extents into namespace LBAs, and split batches to fit those limits. Use the [NVMe NVM Command Set specification](https://nvmexpress.org/specification/nvm-command-set-specification/) as the command reference.
+2. Add explicit write-ordering and flush semantics to the block layer, then implement ext4 allocation updates and journal replay. Discard candidates must come from committed free space after journal recovery.
+3. Start with an on-demand trim command, then add periodic batching. Revalidate candidate ranges against the allocator and hold them out of allocation while a request is in flight. If a command times out, hold those ranges until the outstanding operation is resolved or the controller has been quiesced.
+4. Verify on disposable QEMU images that only committed, free partition ranges reach the device. Test unsupported drives, range splitting, races with allocation, journal recovery, and unchanged adjacent live files. Check the resulting filesystem with `e2fsck`.
+
+TRIM remains pending. The live ISO sends no discard commands.

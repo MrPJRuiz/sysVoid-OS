@@ -23,6 +23,13 @@ EXT4_ERRORS = {
     "directory": b"ext4 directory block checksum mismatch",
 }
 NVME_READ = b"sysVoid: native NVMe verified GPT and all 1024 bytes of SYSVOID.TXT from FAT32"
+NVME_WRITE = b"sysVoid: native NVMe write, flush, and guard-sector readback verified"
+NVME_WRITE_GUARD = b"sysVoid: NVMe probe failed: NVMe write fixture signature mismatch"
+NVME_FAILURE_MODES = (
+    "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", "nvme-write-guard",
+)
+NVME_MODES = ("nvme", "nvme-write", *NVME_FAILURE_MODES)
+SCRATCH_START = 140_000
 NVME_FAT_ERROR = b"sysVoid: NVMe probe failed: FAT32 file chain is longer than its declared size"
 NVME_GPT_ERROR = b"sysVoid: NVMe probe failed: GPT partition array checksum mismatch"
 PCI_DISPLAY = b"sysVoid: PCI display vendor="
@@ -86,6 +93,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
         fault = INVALID_OPCODE.search(output)
         if fault and int(fault[1], 16) != 0:
             return "invalid-opcode handler reported the faulting instruction"
+    elif mode == "nvme-write-guard":
+        if EXT4_READ in output and NVME_WRITE_GUARD in output and NVME_WRITE not in output:
+            return "NVMe refused writes without the scratch-partition signature"
     elif mode == "nvme-ext4-error":
         error = b"sysVoid: NVMe probe failed: " + EXT4_ERRORS[ext4_damage]
         if NVME_READ in output and error in output and EXT4_READ not in output:
@@ -122,6 +132,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 forced = (b"1", b"preempted")
                 if forced in events and events.index(forced) < events.index((b"2", b"yielded")) < events.index((b"1", b"yielded")):
                     return "timer preempted a busy ring-3 task and another task ran before it yielded"
+            elif mode == "nvme-write":
+                if EXT4_READ in output and NVME_WRITE in output:
+                    return "native NVMe write persisted, and readback matched both guard sectors"
             elif mode == "nvme":
                 if NVME_READ in output and EXT4_READ in output:
                     return "native NVMe verified GPT, FAT32, and all 8193 bytes of a checksummed ext4 file"
@@ -146,6 +159,13 @@ def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
         "<16s16sQQQ", table, 128, uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4").bytes_le,
         uuid.UUID(int=3).bytes_le, root_start, root_start + root_sectors - 1, 0,
     )
+    write_mode = mode in ("nvme-write", "nvme-write-guard")
+    if write_mode:
+        struct.pack_into(
+            "<16s16sQQQ", table, 256,
+            uuid.UUID("8099259d-448e-4d69-a8c8-81f995ce3354").bytes_le,
+            uuid.UUID(int=4).bytes_le, SCRATCH_START, SCRATCH_START + 2, 0,
+        )
     table_crc = zlib.crc32(table)
     table_blocks = len(table) // block_size
     backup = blocks - 1
@@ -172,14 +192,33 @@ def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
             primary[56] ^= 1
         disk.write(primary)
         make_fat32_fixture(disk, esp_start, esp_sectors, mode == "nvme-fat-error")
-        if mode in ("nvme", "nvme-ext4-error"):
+        if mode in ("nvme", "nvme-ext4-error") or write_mode:
             ext4 = make_ext4_fixture(path.parent, root_sectors, ext4_damage if mode == "nvme-ext4-error" else None)
             disk.seek(root_start * block_size)
             with ext4.open("rb") as source:
                 shutil.copyfileobj(source, disk)
+        if write_mode:
+            disk.seek(SCRATCH_START * block_size)
+            signature = b"SYSVOID NVME WRITE FIXTURE V1" if mode == "nvme-write" else b"INVALID"
+            disk.write(signature.ljust(block_size, b"\0"))
+            disk.write(bytes([0x69]) * block_size)
+            disk.write(bytes([0xD3]) * block_size)
         disk.seek((backup - table_blocks) * block_size)
         disk.write(primary)
         disk.write(header(backup, 1, backup - table_blocks))
+
+
+def expected_write_digest(path: Path, mode: str) -> bytes:
+    with path.open("rb") as disk:
+        if mode == "nvme-write-guard":
+            return hashlib.file_digest(disk, "sha256").digest()
+        digest = hashlib.sha256()
+        offset = (SCRATCH_START + 1) * 512
+        while disk.tell() < offset:
+            digest.update(disk.read(min(offset - disk.tell(), 1024 * 1024)))
+        disk.seek(512, 1)
+        digest.update(bytes(((index * 67) & 0xff) ^ 0x3c for index in range(512)))
+        return hashlib.file_digest(disk, lambda: digest).digest()
 
 
 def make_ext4_fixture(work: Path, sectors: int, damage: str | None) -> Path:
@@ -306,11 +345,18 @@ def smoke(
                 shutil.copyfile(program, executable)
             boot_media = ["-drive", "format=raw,file=fat:rw:esp"]
         nvme_media = []
-        if mode in ("nvme", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error"):
-            make_nvme_fixture(work / "nvme.img", mode, ext4_damage)
+        expected_disk_digest = None
+        if mode in NVME_MODES:
+            path = work / "nvme.img"
+            make_nvme_fixture(path, mode, ext4_damage)
+            writable = mode in ("nvme-write", "nvme-write-guard")
+            if writable:
+                expected_disk_digest = expected_write_digest(path, mode)
+            access = "cache=writeback" if writable else "readonly=on"
+            serial = "sysvoid-write-test" if writable else "sysvoid-test"
             nvme_media = [
-                "-drive", "if=none,id=nvme-disk,format=raw,readonly=on,file=nvme.img",
-                "-device", "nvme,drive=nvme-disk,serial=sysvoid-test",
+                "-drive", f"if=none,id=nvme-disk,format=raw,{access},file=nvme.img",
+                "-device", f"nvme,drive=nvme-disk,serial={serial}",
             ]
         shutil.copyfile(code, work / "code.fd")
         shutil.copyfile(variables, work / "vars.fd")
@@ -337,11 +383,15 @@ def smoke(
                         output = log.read_bytes()
                     outcome = boot_outcome(output, mode, ext4_damage)
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
-                    if mode not in ("nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error"):
+                    if mode not in NVME_FAILURE_MODES:
                         markers += (TIMER,)
                     if outcome and all(marker in output for marker in markers):
                         verify_display(process, work / "screen.ppm")
-                        if mode not in ("nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error"):
+                        if expected_disk_digest is not None:
+                            with (work / "nvme.img").open("rb") as disk:
+                                if hashlib.file_digest(disk, "sha256").digest() != expected_disk_digest:
+                                    raise SystemExit("Host-side NVMe disk contents differ from the expected image")
+                        if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
                         print(f"PASS: {outcome}")
                         return
@@ -398,6 +448,10 @@ def main() -> None:
                              const="nvme-ext4-error", help="Verify rejection of a bad ext4 checksum")
     parser.add_argument("--ext4-damage", choices=EXT4_ERRORS, default="superblock",
                         help="Choose the ext4 checksum to corrupt in the negative test")
+    expectation.add_argument("--expect-nvme-write", dest="mode", action="store_const",
+                             const="nvme-write", help="Verify a write and flush on a disposable NVMe image")
+    expectation.add_argument("--expect-nvme-write-guard", dest="mode", action="store_const",
+                             const="nvme-write-guard", help="Verify refusal to write without the fixture signature")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     if args.iso_usb and args.iso is None:

@@ -8,6 +8,7 @@ publish = false
 [features]
 exception-self-test = []
 nvme-self-test = []
+nvme-write-self-test = ["nvme-self-test"]
 preemption-self-test = []
 user-isolation-self-test = []
 

@@ -105,7 +105,7 @@ impl Frame {
         unsafe { word.write_volatile(value) };
     }
 
-    #[cfg(not(feature = "exception-self-test"))]
+    #[cfg(any(not(feature = "exception-self-test"), feature = "nvme-write-self-test"))]
     pub fn copy_bytes(&mut self, bytes: &[u8]) {
         assert!(bytes.len() <= PAGE_SIZE);
         for (index, &byte) in bytes.iter().enumerate() {

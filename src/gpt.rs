@@ -11,6 +11,11 @@ const LINUX_FILESYSTEM: [u8; 16] = [
     0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4,
 ];
 
+#[cfg(feature = "nvme-write-self-test")]
+const SYSVOID_TEST_PARTITION: [u8; 16] = [
+    0x9d, 0x25, 0x99, 0x80, 0x8e, 0x44, 0x69, 0x4d, 0xa8, 0xc8, 0x81, 0xf9, 0x95, 0xce, 0x33, 0x54,
+];
+
 #[derive(Clone, Copy)]
 pub struct Partition {
     pub first: u64,
@@ -20,6 +25,8 @@ pub struct Partition {
 pub struct Partitions {
     pub efi: Option<Partition>,
     pub linux: Option<Partition>,
+    #[cfg(feature = "nvme-write-self-test")]
+    pub scratch: Option<Partition>,
 }
 
 pub fn find_partitions(
@@ -69,6 +76,8 @@ pub fn find_partitions(
     let mut partitions = Partitions {
         efi: None,
         linux: None,
+        #[cfg(feature = "nvme-write-self-test")]
+        scratch: None,
     };
     for index in 0..table_blocks {
         read(start + index, &mut block)?;
@@ -79,6 +88,8 @@ pub fn find_partitions(
             let partition = match kind {
                 EFI_SYSTEM_PARTITION => &mut partitions.efi,
                 LINUX_FILESYSTEM => &mut partitions.linux,
+                #[cfg(feature = "nvme-write-self-test")]
+                SYSVOID_TEST_PARTITION => &mut partitions.scratch,
                 _ => continue,
             };
             let first = qword(entry, 32);

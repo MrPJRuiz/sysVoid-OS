@@ -145,7 +145,91 @@ fn read_byte(frame: &Frame, offset: usize) -> u8 {
     unsafe { without_provenance::<u8>(frame.address() as usize + offset).read_volatile() }
 }
 
-fn read_test_block(
+struct BlockIo<'a> {
+    registers: &'a Registers,
+    queue: &'a mut Queue,
+    data: &'a mut Frame,
+    blocks: u64,
+}
+
+impl BlockIo<'_> {
+    fn read(&mut self, lba: u64, block: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]> {
+        self.transfer(0x02, lba)?; // NVM Read.
+        for (index, byte) in block.iter_mut().enumerate() {
+            *byte = read_byte(self.data, index);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "nvme-write-self-test")]
+    fn write(&mut self, lba: u64, block: &[u8; BLOCK_SIZE]) -> Result<(), &'static [u8]> {
+        self.data.copy_bytes(block);
+        self.transfer(0x01, lba) // NVM Write.
+    }
+
+    #[cfg(feature = "nvme-write-self-test")]
+    fn flush(&mut self) -> Result<(), &'static [u8]> {
+        self.queue
+            .submit(self.registers, command(0x00, NAMESPACE, 0, 0, 0))
+    }
+
+    fn transfer(&mut self, opcode: u32, lba: u64) -> Result<(), &'static [u8]> {
+        if lba >= self.blocks {
+            return Err(b"NVMe logical block exceeds namespace");
+        }
+        // NLB is zero-based, so the zeroed command field transfers one block.
+        self.queue.submit(
+            self.registers,
+            command(
+                opcode,
+                NAMESPACE,
+                self.data.address(),
+                lba as u32,
+                (lba >> 32) as u32,
+            ),
+        )
+    }
+}
+
+#[cfg(feature = "nvme-write-self-test")]
+fn verify_scratch_write(
+    io: &mut BlockIo<'_>,
+    scratch: gpt::Partition,
+) -> Result<(), &'static [u8]> {
+    const HEADER: &[u8] = b"SYSVOID NVME WRITE FIXTURE V1";
+    let mut first = [0; BLOCK_SIZE];
+    first[..HEADER.len()].copy_from_slice(HEADER);
+    let initial = [0x69; BLOCK_SIZE];
+    let last = [0xd3; BLOCK_SIZE];
+    let expected = core::array::from_fn(|index| (index as u8).wrapping_mul(67) ^ 0x3c);
+    let mut block = [0; BLOCK_SIZE];
+    for (lba, pattern) in [
+        (scratch.first, &first),
+        (scratch.first + 1, &initial),
+        (scratch.last, &last),
+    ] {
+        io.read(lba, &mut block)?;
+        if &block != pattern {
+            return Err(b"NVMe write fixture signature mismatch");
+        }
+    }
+    io.write(scratch.first + 1, &expected)?;
+    io.flush()?;
+    for (lba, pattern) in [
+        (scratch.first, &first),
+        (scratch.first + 1, &expected),
+        (scratch.last, &last),
+    ] {
+        io.read(lba, &mut block)?;
+        if &block != pattern {
+            return Err(b"NVMe write fixture readback mismatch");
+        }
+    }
+    serial::write(b"sysVoid: native NVMe write, flush, and guard-sector readback verified\r\n");
+    Ok(())
+}
+
+fn run_storage_probe(
     registers: &Registers,
     frames: &mut FrameAllocator,
 ) -> Result<(), &'static [u8]> {
@@ -163,7 +247,7 @@ fn read_test_block(
     registers.write(INTMS, u32::MAX);
     let mut admin = Queue::new(frames, 0)?;
     let mut io = Queue::new(frames, 1)?;
-    let data = dma_page(frames)?;
+    let mut data = dma_page(frames)?;
     let queue_size = u32::from(DEPTH - 1);
     registers.write(AQA, queue_size << 16 | queue_size);
     registers.write64(ASQ, admin.sq.address());
@@ -171,6 +255,21 @@ fn read_test_block(
     fence(Ordering::SeqCst);
     registers.write(CC, (4 << 20) | (6 << 16) | 1);
     registers.wait_ready(true)?;
+
+    #[cfg(feature = "nvme-write-self-test")]
+    {
+        // Identify Controller (CNS 1). Arm writes only for the named QEMU fixture.
+        admin.submit(registers, command(0x06, 0, data.address(), 1, 0))?;
+        let serial: [u8; 20] = core::array::from_fn(|index| read_byte(&data, index + 4));
+        const EXPECTED: &[u8] = b"sysvoid-write-test";
+        if !serial.starts_with(EXPECTED)
+            || serial[EXPECTED.len()..]
+                .iter()
+                .any(|&byte| byte != b' ' && byte != 0)
+        {
+            return Err(b"NVMe controller is not the named write fixture");
+        }
+    }
 
     // Identify Namespace 1 (CNS 0), then create a polling I/O queue pair.
     admin.submit(registers, command(0x06, NAMESPACE, data.address(), 0, 0))?;
@@ -191,23 +290,13 @@ fn read_test_block(
         command(0x01, 0, io.sq.address(), queue_size << 16 | 1, 1 << 16 | 1),
     )?;
 
-    let mut read_block = |lba, block: &mut [u8; BLOCK_SIZE]| {
-        // NVM Read is opcode 2. NLB is zero-based, so zero reads one block.
-        io.submit(
-            registers,
-            command(
-                0x02,
-                NAMESPACE,
-                data.address(),
-                lba as u32,
-                (lba >> 32) as u32,
-            ),
-        )?;
-        for (index, byte) in block.iter_mut().enumerate() {
-            *byte = read_byte(&data, index);
-        }
-        Ok(())
+    let mut blocks = BlockIo {
+        registers,
+        queue: &mut io,
+        data: &mut data,
+        blocks: nsze,
     };
+    let mut read_block = |lba, buffer: &mut [u8; BLOCK_SIZE]| blocks.read(lba, buffer);
     let partitions = gpt::find_partitions(nsze, &mut read_block)?;
     let partition = partitions
         .efi
@@ -237,6 +326,23 @@ fn read_test_block(
     {
         return Err(b"ext4 file did not match the QEMU fixture");
     }
+    serial::write(
+        b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4\r\n",
+    );
+
+    #[cfg(feature = "nvme-write-self-test")]
+    {
+        let scratch = partitions
+            .scratch
+            .ok_or(b"GPT has no usable NVMe write fixture partition" as &[u8])?;
+        if scratch.last - scratch.first != 2
+            || scratch.first <= partition.last
+            || scratch.first <= root.last
+        {
+            return Err(b"invalid NVMe write fixture partition bounds");
+        }
+        verify_scratch_write(&mut blocks, scratch)?;
+    }
     Ok(())
 }
 
@@ -246,7 +352,7 @@ pub fn verify_read(frames: &mut FrameAllocator, bar: Option<usize>) {
         crate::halt();
     };
     let registers = Registers(base);
-    let result = read_test_block(&registers, frames);
+    let result = run_storage_probe(&registers, frames);
     // The allocator retains all DMA pages, including after errors.
     let stopped = registers.disable();
     if let Err(reason) = result.and(stopped) {
@@ -255,7 +361,4 @@ pub fn verify_read(frames: &mut FrameAllocator, bar: Option<usize>) {
         serial::write(b"\r\n");
         crate::halt();
     }
-    serial::write(
-        b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4\r\n",
-    );
 }
