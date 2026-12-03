@@ -156,4 +156,4 @@ Run the read, overwrite, journal checkpoint, and discard cases together using th
 uv run --no-project python scripts/check_storage.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd --qemu qemu-system-x86_64
 ```
 
-The journal retirement interruption test uses its separate command above.
+The suite also builds the interrupt image and runs the journal retirement test across two QEMU boots. Use `--case ext4-journal-retire` to run that case alone, or repeat `--case` to select several cases. The `nvme-ext4-error` case runs all four metadata corruption variants.

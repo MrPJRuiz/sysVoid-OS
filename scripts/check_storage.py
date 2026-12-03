@@ -13,16 +13,12 @@ def main() -> None:
     parser.add_argument("code", type=Path)
     parser.add_argument("vars", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--case", action="append", help="Run only the named case. Repeat to select several.")
     args = parser.parse_args()
 
     def run(*command: str) -> None:
         subprocess.run(command, cwd=ROOT, check=True)
 
-    run(
-        "cargo", "build", "--release", "--locked", "--offline",
-        "--manifest-path", "apps/boot-check/Cargo.toml",
-        "--target", "x86_64-unknown-none", "--target-dir", "target",
-    )
     cases = {
         "nvme-self-test": [
             ("nvme", []), ("nvme-gpt-error", []), ("nvme-fat-error", []),
@@ -43,8 +39,32 @@ def main() -> None:
             ("ext4-trim-checksum", []), ("ext4-trim-dirty", []),
         ],
     }
+    retirement = "ext4-journal-retire"
+    interrupt = "ext4-journal-retire-interrupt-self-test"
+    cases[f"{retirement}-self-test"] = [
+        (retirement, ["--interrupt-image", f"target/{interrupt}/x86_64-unknown-uefi/release/sysvoid.efi"]),
+    ]
+    available = {mode for tests in cases.values() for mode, _ in tests}
+    selected = set(args.case or available)
+    if unknown := selected - available:
+        parser.error(f"unknown storage case: {', '.join(sorted(unknown))}")
+
+    run(
+        "cargo", "build", "--release", "--locked", "--offline",
+        "--manifest-path", "apps/boot-check/Cargo.toml",
+        "--target", "x86_64-unknown-none", "--target-dir", "target",
+    )
+    if retirement in selected:
+        run(
+            "cargo", "build", "--release", "--locked", "--offline",
+            "--features", interrupt, "--target-dir", f"target/{interrupt}",
+        )
+
     passed = 0
     for feature, tests in cases.items():
+        tests = [(mode, extra) for mode, extra in tests if mode in selected]
+        if not tests:
+            continue
         destination = f"target/{feature}"
         run(
             "cargo", "build", "--release", "--locked", "--offline",
