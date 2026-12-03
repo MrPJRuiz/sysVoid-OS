@@ -122,4 +122,16 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 3. Start with an on-demand trim command, then add periodic batching. Revalidate candidate ranges against the allocator and hold them out of allocation while a request is in flight. If a command times out, hold those ranges until the outstanding operation is resolved or the controller has been quiesced.
 4. Verify on disposable QEMU images that only committed, free partition ranges reach the device. Test unsupported drives, range splitting, races with allocation, journal recovery, and unchanged adjacent live files. Check the resulting filesystem with `e2fsck`.
 
-TRIM remains pending. The live ISO sends no discard commands.
+### NVMe Deallocate transport test
+
+The opt-in `nvme-trim-self-test` build checks Dataset Management support and reads the NVM command-set Identify limits. It sends Deallocate only for an aligned 4 KiB range in a separately marked QEMU test partition. It verifies the emulated controller identity, GPT partition bounds, test signature, and neighboring guard sectors. The harness enables QEMU discard passthrough and compares the whole backing image against the expected fixture. This comparison depends on the emulated backend's result for this fixture.
+
+```sh
+cargo build --release --locked --offline --features nvme-trim-self-test --target-dir target/nvme-trim-self-test
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/nvme-trim-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-nvme-trim
+```
+
+Use `--expect-nvme-trim-guard` to verify a missing signature blocks the command and preserves the entire image. The `nvme-trim-split-self-test` build, paired with `--expect-nvme-trim-split`, imposes a two-sector test limit and verifies that four commands cover the same range.
+
+The transport test operates on disposable fixture blocks. Filesystem-bound discard and physical SSD validation remain pending. The live ISO sends no discard commands.

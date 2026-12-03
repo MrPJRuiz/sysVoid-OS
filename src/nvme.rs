@@ -181,7 +181,8 @@ impl BlockIo<'_> {
 
     #[cfg(all(
         feature = "nvme-write-self-test",
-        not(feature = "ext4-journal-self-test")
+        not(feature = "ext4-journal-self-test"),
+        not(feature = "nvme-trim-self-test")
     ))]
     fn write(&mut self, lba: u64, block: &[u8; BLOCK_SIZE]) -> Result<(), &'static [u8]> {
         self.data.copy_bytes(block);
@@ -198,6 +199,36 @@ impl BlockIo<'_> {
     fn flush(&mut self) -> Result<(), &'static [u8]> {
         self.queue
             .submit(self.registers, command(0x00, NAMESPACE, 0, 0, 0))
+    }
+
+    #[cfg(all(
+        feature = "nvme-trim-self-test",
+        not(feature = "ext4-journal-self-test")
+    ))]
+    fn deallocate(&mut self, first: u64, count: u32, limit: u32) -> Result<u32, &'static [u8]> {
+        let end = first
+            .checked_add(u64::from(count))
+            .ok_or(b"NVMe discard range overflow" as &[u8])?;
+        if count == 0 || limit == 0 || end > self.blocks {
+            return Err(b"invalid NVMe discard range");
+        }
+        let mut cursor = first;
+        let mut submitted = 0;
+        while cursor < end {
+            let length = (end - cursor).min(u64::from(limit)) as u32;
+            let mut range = [0; 16];
+            range[4..8].copy_from_slice(&length.to_le_bytes());
+            range[8..16].copy_from_slice(&cursor.to_le_bytes());
+            self.data.copy_bytes(&range);
+            // Dataset Management: one range (NR = 0), Deallocate attribute.
+            self.queue.submit(
+                self.registers,
+                command(0x09, NAMESPACE, self.data.address(), 0, 1 << 2),
+            )?;
+            cursor += u64::from(length);
+            submitted += 1;
+        }
+        Ok(submitted)
     }
 
     fn transfer(&mut self, opcode: u32, lba: u64) -> Result<(), &'static [u8]> {
@@ -220,6 +251,10 @@ impl BlockIo<'_> {
 
 #[cfg(all(
     feature = "nvme-write-self-test",
+    any(
+        not(feature = "nvme-trim-self-test"),
+        feature = "ext4-journal-write-self-test"
+    ),
     any(
         not(feature = "ext4-journal-self-test"),
         feature = "ext4-journal-write-self-test"
@@ -251,7 +286,8 @@ fn check_scratch(
 #[cfg(all(
     feature = "nvme-write-self-test",
     not(feature = "ext4-write-self-test"),
-    not(feature = "ext4-journal-self-test")
+    not(feature = "ext4-journal-self-test"),
+    not(feature = "nvme-trim-self-test")
 ))]
 fn verify_scratch_write(
     io: &mut BlockIo<'_>,
@@ -267,7 +303,8 @@ fn verify_scratch_write(
 
 #[cfg(all(
     feature = "ext4-write-self-test",
-    not(feature = "ext4-journal-self-test")
+    not(feature = "ext4-journal-self-test"),
+    not(feature = "nvme-trim-self-test")
 ))]
 fn verify_ext4_overwrite(
     io: &mut BlockIo<'_>,
@@ -301,6 +338,53 @@ fn verify_ext4_overwrite(
     serial::write(
         b"sysVoid: ext4 file sector overwrite, flush, and full file readback verified\r\n",
     );
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "nvme-trim-self-test",
+    not(feature = "ext4-journal-self-test")
+))]
+fn verify_scratch_trim(
+    io: &mut BlockIo<'_>,
+    scratch: gpt::Partition,
+    limit: u32,
+) -> Result<(), &'static [u8]> {
+    const PAGE_SECTORS: u64 = (PAGE_SIZE / BLOCK_SIZE) as u64;
+    if !scratch.first.is_multiple_of(PAGE_SECTORS)
+        || scratch.last - scratch.first != 2 * PAGE_SECTORS
+    {
+        return Err(b"invalid NVMe TRIM fixture partition bounds");
+    }
+    let mut first = [0; BLOCK_SIZE];
+    const SIGNATURE: &[u8] = b"SYSVOID NVME TRIM FIXTURE V1";
+    first[..SIGNATURE.len()].copy_from_slice(SIGNATURE);
+    let last = [0xd3; BLOCK_SIZE];
+    let target = scratch.first + PAGE_SECTORS;
+    let mut actual = [0; BLOCK_SIZE];
+    for (lba, expected) in [(scratch.first, first), (scratch.last, last)] {
+        io.read(lba, &mut actual)?;
+        if actual != expected {
+            return Err(b"NVMe TRIM fixture signature or guard mismatch");
+        }
+    }
+    for lba in target..scratch.last {
+        io.read(lba, &mut actual)?;
+        if actual != [0x79; BLOCK_SIZE] {
+            return Err(b"NVMe TRIM fixture payload mismatch");
+        }
+    }
+    let commands = io.deallocate(target, PAGE_SECTORS as u32, limit)?;
+    io.flush()?;
+    for (lba, expected) in [(scratch.first, first), (scratch.last, last)] {
+        io.read(lba, &mut actual)?;
+        if actual != expected {
+            return Err(b"NVMe TRIM changed a guard sector");
+        }
+    }
+    serial::write(b"sysVoid: NVMe DSM deallocated only the TRIM fixture range; commands=");
+    serial::write_hex(u64::from(commands));
+    serial::write(b"\r\n");
     Ok(())
 }
 
@@ -351,6 +435,27 @@ fn run_storage_probe(
             return Err(b"NVMe controller is not the named write fixture");
         }
     }
+
+    #[cfg(all(
+        feature = "nvme-trim-self-test",
+        not(feature = "ext4-journal-self-test")
+    ))]
+    let trim_limit = {
+        // Inspect ONCS before replacing the Identify Controller response.
+        if read_byte(&data, 520) & (1 << 2) == 0 {
+            return Err(b"NVMe controller does not advertise Dataset Management");
+        }
+        // CNS 06h, CSI 0: NVM I/O command-set-specific Identify Controller.
+        admin.submit(registers, command(0x06, 0, data.address(), 6, 0))?;
+        let range_limit =
+            u32::from_le_bytes(core::array::from_fn(|index| read_byte(&data, index + 4)));
+        let total_limit =
+            u64::from_le_bytes(core::array::from_fn(|index| read_byte(&data, index + 8)));
+        [u64::from(range_limit), total_limit]
+            .into_iter()
+            .filter(|&limit| limit != 0)
+            .fold(u64::from(u32::MAX), u64::min) as u32
+    };
 
     // Identify Namespace 1 (CNS 0), then create a polling I/O queue pair.
     admin.submit(registers, command(0x06, NAMESPACE, data.address(), 0, 0))?;
@@ -453,14 +558,24 @@ fn run_storage_probe(
         ))]
         {
             let scratch = write_fixture_partition(partitions)?;
-            check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
-            #[cfg(all(
-                feature = "ext4-write-self-test",
-                not(feature = "ext4-journal-self-test")
-            ))]
-            verify_ext4_overwrite(&mut blocks, root, scratch, file)?;
-            #[cfg(not(feature = "ext4-write-self-test"))]
-            verify_scratch_write(&mut blocks, scratch)?;
+            #[cfg(feature = "nvme-trim-self-test")]
+            verify_scratch_trim(
+                &mut blocks,
+                scratch,
+                if cfg!(feature = "nvme-trim-split-self-test") {
+                    trim_limit.min(2)
+                } else {
+                    trim_limit
+                },
+            )?;
+            #[cfg(not(feature = "nvme-trim-self-test"))]
+            {
+                check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
+                #[cfg(feature = "ext4-write-self-test")]
+                verify_ext4_overwrite(&mut blocks, root, scratch, file)?;
+                #[cfg(not(feature = "ext4-write-self-test"))]
+                verify_scratch_write(&mut blocks, scratch)?;
+            }
         }
     }
 
@@ -478,7 +593,15 @@ fn write_fixture_partition(partitions: gpt::Partitions) -> Result<gpt::Partition
     let scratch = partitions
         .scratch
         .ok_or(b"GPT has no usable NVMe write fixture partition" as &[u8])?;
-    if scratch.last - scratch.first != 2
+    let expected_span = if cfg!(all(
+        feature = "nvme-trim-self-test",
+        not(feature = "ext4-journal-self-test")
+    )) {
+        16
+    } else {
+        2
+    };
+    if scratch.last - scratch.first != expected_span
         || partitions.efi.is_none_or(|efi| scratch.first <= efi.last)
         || partitions
             .linux

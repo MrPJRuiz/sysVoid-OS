@@ -28,8 +28,11 @@ NVME_READ = b"sysVoid: native NVMe verified GPT and all 1024 bytes of SYSVOID.TX
 EXT4_WRITE = b"sysVoid: ext4 file sector overwrite, flush, and full file readback verified"
 NVME_WRITE = b"sysVoid: native NVMe write, flush, and guard-sector readback verified"
 NVME_WRITE_GUARD = b"sysVoid: NVMe probe failed: NVMe write fixture signature or guard-sector mismatch"
-WRITE_MODES = ("nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
-WRITE_GUARD_MODES = ("nvme-write-guard", "ext4-write-guard")
+TRIM_RESULT = b"sysVoid: NVMe DSM deallocated only the TRIM fixture range; commands="
+TRIM_REFUSED = b"sysVoid: NVMe probe failed: NVMe TRIM fixture signature or guard mismatch"
+TRIM_MODES = ("nvme-trim", "nvme-trim-split")
+WRITE_MODES = (*TRIM_MODES, "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
+WRITE_GUARD_MODES = ("nvme-trim-guard", "nvme-write-guard", "ext4-write-guard")
 JOURNAL_MODES = ("ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt", "ext4-journal-write", "ext4-journal-retire")
 JOURNAL_CHECKPOINT = b"sysVoid: JBD2 home block flushed, recovery marker retained"
 JOURNAL_RETIRED = b"sysVoid: JBD2 journal retired, ext4 recovery flag retained"
@@ -110,6 +113,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
     elif mode == "ext4-journal-corrupt":
         if b"sysVoid: NVMe probe failed: JBD2 data checksum mismatch" in output:
             return "JBD2 rejected corrupted transaction data"
+    elif mode == "nvme-trim-guard":
+        if EXT4_READ in output and TRIM_REFUSED in output and TRIM_RESULT not in output:
+            return "NVMe refused TRIM without the disposable fixture marker"
     elif mode in WRITE_GUARD_MODES:
         if EXT4_READ in output and NVME_WRITE_GUARD in output and NVME_WRITE not in output and EXT4_WRITE not in output:
             return "NVMe refused writes without the scratch-partition signature"
@@ -149,6 +155,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 forced = (b"1", b"preempted")
                 if forced in events and events.index(forced) < events.index((b"2", b"yielded")) < events.index((b"1", b"yielded")):
                     return "timer preempted a busy ring-3 task and another task ran before it yielded"
+            elif mode in TRIM_MODES:
+                expected_commands = b"0000000000000004" if mode == "nvme-trim-split" else b"0000000000000001"
+                if EXT4_READ in output and TRIM_RESULT + b"0x" + expected_commands + b"\r\n" in output:
+                    return "NVMe deallocation changed only the expected disposable range"
             elif mode == "ext4-journal-retire":
                 if RETIRE_RESUMED in output and RECOVERY_CLEARED in output:
                     return "ext4 resumed after interrupted journal retirement and passed e2fsck"
@@ -195,11 +205,12 @@ def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
         uuid.UUID(int=3).bytes_le, root_start, root_start + root_sectors - 1, 0,
     )
     write_mode = mode in (*WRITE_MODES, *WRITE_GUARD_MODES)
+    trim_fixture = mode in (*TRIM_MODES, "nvme-trim-guard")
     if write_mode:
         struct.pack_into(
             "<16s16sQQQ", table, 256,
             uuid.UUID("8099259d-448e-4d69-a8c8-81f995ce3354").bytes_le,
-            uuid.UUID(int=4).bytes_le, SCRATCH_START, SCRATCH_START + 2, 0,
+            uuid.UUID(int=4).bytes_le, SCRATCH_START, SCRATCH_START + (16 if trim_fixture else 2), 0,
         )
     table_crc = zlib.crc32(table)
     table_blocks = len(table) // block_size
@@ -236,9 +247,14 @@ def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
                 shutil.copyfileobj(source, disk)
         if write_mode:
             disk.seek(SCRATCH_START * block_size)
-            signature = b"SYSVOID NVME WRITE FIXTURE V1" if mode in WRITE_MODES else b"INVALID"
-            disk.write(signature.ljust(block_size, b"\0"))
-            disk.write(bytes([0x69]) * block_size)
+            if trim_fixture:
+                signature = b"SYSVOID NVME TRIM FIXTURE V1" if mode in TRIM_MODES else b"INVALID"
+                disk.write(signature.ljust(8 * block_size, b"\0"))
+                disk.write(bytes([0x79]) * 8 * block_size)
+            else:
+                signature = b"SYSVOID NVME WRITE FIXTURE V1" if mode in WRITE_MODES else b"INVALID"
+                disk.write(signature.ljust(block_size, b"\0"))
+                disk.write(bytes([0x69]) * block_size)
             disk.write(bytes([0xD3]) * block_size)
         disk.seek((backup - table_blocks) * block_size)
         disk.write(primary)
@@ -277,6 +293,8 @@ def digest_with_changes(path: Path, changes: list[tuple[int, bytes]]) -> bytes:
 def expected_write_digest(path: Path, mode: str) -> bytes:
     if mode in WRITE_GUARD_MODES:
         return digest_with_changes(path, [])
+    if mode in TRIM_MODES:
+        return digest_with_changes(path, [((SCRATCH_START + 8) * 512, bytes(4096))])
     if mode in ("ext4-write", "ext4-journal-write"):
         physical = ext4_block(path.parent / "ext4.img", "/SYSVOID.TXT", 1)
         offset = EXT4_START * 512 + physical * 4096
@@ -490,6 +508,8 @@ def smoke(
                 with path.open("rb") as disk:
                     expected_disk_digest = hashlib.file_digest(disk, "sha256").digest()
             access = "cache=writeback" if writable else "readonly=on"
+            if mode in (*TRIM_MODES, "nvme-trim-guard"):
+                access += ",discard=unmap"
             serial = "sysvoid-write-test" if writable else "sysvoid-test"
             nvme_media = [
                 "-drive", f"if=none,id=nvme-disk,format=raw,{access},file=nvme.img",
@@ -617,6 +637,12 @@ def main() -> None:
     expectation.add_argument("--expect-ext4-journal-retire", dest="mode", action="store_const",
                              const="ext4-journal-retire", help="Verify restart during journal retirement")
     parser.add_argument("--interrupt-image", type=Path, help="EFI image that pauses after journal retirement")
+    expectation.add_argument("--expect-nvme-trim", dest="mode", action="store_const",
+                             const="nvme-trim", help="Verify discard of the disposable NVMe test range")
+    expectation.add_argument("--expect-nvme-trim-guard", dest="mode", action="store_const",
+                             const="nvme-trim-guard", help="Verify refusal to discard without the fixture marker")
+    expectation.add_argument("--expect-nvme-trim-split", dest="mode", action="store_const",
+                             const="nvme-trim-split", help="Verify deallocation split into four commands")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     if args.iso_usb and args.iso is None:

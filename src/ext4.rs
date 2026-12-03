@@ -283,7 +283,8 @@ impl Volume {
 
 #[cfg(all(
     feature = "ext4-write-self-test",
-    not(feature = "ext4-journal-self-test")
+    not(feature = "ext4-journal-self-test"),
+    not(feature = "nvme-trim-self-test")
 ))]
 pub fn existing_file_sector(
     partition: Partition,
