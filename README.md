@@ -25,11 +25,11 @@ The x86-64 UEFI prototype uses Rust 1.100.1. After the firmware handoff, it inst
 
 ### Build and smoke test
 
-Install [rustup](https://rustup.rs/), QEMU 11.1.4, matching x86-64 OVMF code and variable images from EDK II stable202611, and Python 3. Run from the repository root:
+Install [rustup](https://rustup.rs/), QEMU 11.1.4, matching x86-64 OVMF code and variable images from EDK II stable202611, and [uv](https://docs.astral.sh/uv/). The repository pins Python 3.15.2 for its smoke tests. Run from the repository root.
 
 ```sh
 cargo build --release --locked --offline
-python3 scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd
 ```
 
 The first invocation may download the pinned Rust toolchain and UEFI target through rustup. The project has no Cargo dependencies. The smoke test stages the EFI binary at `EFI/BOOT/BOOTX64.EFI`, disables VM networking, and checks the kernel, memory, timer, and userspace messages over COM1 and verifies the rendered pixels.

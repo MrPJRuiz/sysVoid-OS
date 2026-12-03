@@ -39,7 +39,7 @@ An opt-in test build executes an invalid instruction after the normal boot check
 
 ```sh
 cargo build --release --locked --offline --features exception-self-test --target-dir target/exception-self-test
-python3 scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
     --image target/exception-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-fault
 ```
 
@@ -57,5 +57,6 @@ The isolation test uses the same launch path, then tries a ring-3 read from a su
 
 ```sh
 cargo build --release --locked --offline --features user-isolation-self-test --target-dir target/user-isolation-self-test
-python3 scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd     --image target/user-isolation-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-isolation-fault
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/user-isolation-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-isolation-fault
 ```
