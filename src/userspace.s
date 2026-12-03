@@ -42,8 +42,7 @@ sysvoid_resume_user:
     pop rax
     iretq
 
-.globl sysvoid_syscall_entry
-sysvoid_syscall_entry:
+.macro user_event source
     // The CPU pushed RIP, CS, RFLAGS, RSP and SS on the ring-0 stack.
     push rax
     push rcx
@@ -69,7 +68,20 @@ sysvoid_syscall_entry:
     rep movsq
     mov rcx, [rip + sysvoid_running_context]
     sub rsp, 32
-    call sysvoid_syscall
+    mov edx, \source
+    call sysvoid_user_event
+    jmp sysvoid_finish_event
+.endm
+
+.globl sysvoid_syscall_entry
+sysvoid_syscall_entry:
+    user_event 0
+
+.globl sysvoid_preempt_entry
+sysvoid_preempt_entry:
+    user_event 1
+
+sysvoid_finish_event:
     add rsp, 32 + {frame_bytes}
     test eax, eax
     jz sysvoid_resume_user

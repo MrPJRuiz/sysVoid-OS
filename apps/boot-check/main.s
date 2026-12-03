@@ -7,6 +7,19 @@ _start:
     mov al, [rsi]
     ud2
 1:
+    // The preemption build asks task 1 to do work without a syscall.
+    test edx, edx
+    jz 4f
+    movq xmm5, rdi
+    mov ecx, 4000000
+5:
+    pause
+    dec ecx
+    jnz 5b
+    movq rax, xmm5
+    cmp rax, rdi
+    jne 2f
+4:
     // Check initialized data, zero-initialized data, and the user stack.
     cmp qword ptr [rip + boot_check_seed], 1
     jne 2f

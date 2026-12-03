@@ -57,6 +57,10 @@ struct Idt([Gate; 256]);
 static mut IDT: Idt = Idt([Gate::MISSING; 256]);
 
 pub fn install() {
+    install_with_timer(crate::timer::sysvoid_timer_interrupt);
+}
+
+pub fn install_with_timer(timer_handler: unsafe extern "C" fn()) {
     let selector: u16;
     // The bootstrap uses the current UEFI code segment and stack.
     unsafe {
@@ -71,7 +75,7 @@ pub fn install() {
     }
     unsafe {
         base.add(crate::timer::VECTOR).write(Gate::interrupt(
-            crate::timer::sysvoid_timer_interrupt as *const () as usize,
+            timer_handler as *const () as usize,
             selector,
         ));
         base.add(crate::timer::SPURIOUS).write(Gate::interrupt(

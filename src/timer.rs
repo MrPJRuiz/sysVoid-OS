@@ -127,6 +127,41 @@ pub fn verify_interrupts() -> bool {
     sysvoid_timer_ticks.load(Relaxed) >= 3
 }
 
+#[cfg(not(feature = "exception-self-test"))]
+pub struct SliceTimer(LocalApic);
+
+#[cfg(not(feature = "exception-self-test"))]
+impl SliceTimer {
+    pub fn after_probe(verified: bool) -> Option<Self> {
+        if verified {
+            LocalApic::enabled().map(Self)
+        } else {
+            None
+        }
+    }
+
+    pub fn arm(&self) {
+        self.0.write(LVT_TIMER, VECTOR as u32); // One-shot.
+        self.0.write(TIMER_INITIAL_COUNT, 2_000_000);
+    }
+
+    pub fn disarm(&self) {
+        self.0.write(LVT_TIMER, APIC_MASKED | VECTOR as u32);
+        self.0.write(TIMER_INITIAL_COUNT, 0);
+    }
+}
+
+#[cfg(not(feature = "exception-self-test"))]
+pub fn acknowledge_slice() {
+    let base = sysvoid_apic_mmio.load(Relaxed);
+    let apic = if base == 0 {
+        LocalApic::X2Apic
+    } else {
+        LocalApic::XApic(base)
+    };
+    apic.write(0xb0, 0);
+}
+
 fn read_msr(index: u32) -> u64 {
     let low: u32;
     let high: u32;

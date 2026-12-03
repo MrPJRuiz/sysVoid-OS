@@ -21,7 +21,7 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 
 ## Status
 
-The x86-64 UEFI prototype uses Rust 1.100.1. After the firmware handoff, it installs CPU exception diagnostics, verifies a 4 KiB physical memory frame, draws the mascot splash, and receives interrupts from the local APIC timer. It loads a standalone ring-3 ELF from the EFI boot volume and runs two instances in separate address spaces. The tasks take turns via a yield call, verify their saved state on resume, and exit before the kernel reclaims their pages and halts. The 1080p splash is embedded in the EFI image and centered on larger modes. Without a suitable display mode, diagnostics are available over serial where the hardware provides COM1. See the [platform notes](docs/platform.md) for hardware status and test builds.
+The x86-64 UEFI prototype uses Rust 1.100.1. After the firmware handoff, it installs CPU exception diagnostics, verifies a 4 KiB physical memory frame, draws the mascot splash, and receives interrupts from the local APIC timer. It loads a standalone ring-3 ELF from the EFI boot volume and runs two instances in separate address spaces. Tasks can yield or be preempted by the local APIC timer. They verify their saved state on resume, and exit before the kernel reclaims their pages and halts. The 1080p splash is embedded in the EFI image and centered on larger modes. Without a suitable display mode, diagnostics are available over serial where the hardware provides COM1. See the [platform notes](docs/platform.md) for hardware status and test builds.
 
 ### Build and smoke test
 
@@ -39,3 +39,16 @@ The first invocation may download the pinned Rust toolchain and both compilation
 ## License
 
 Apache License 2.0. Upstream components retain their own licenses.
+
+
+### Bootable ISO
+
+Build both binaries using the commands above, then install [GNU xorriso](https://www.gnu.org/software/xorriso/) and [GNU Mtools](https://www.gnu.org/software/mtools/). The preview was built with xorriso 1.5.8.pl02 and Mtools 4.0.50.
+
+```sh
+uv run --no-project python scripts/build_iso.py
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --iso target/sysVoid-OS-preview-x86_64.iso
+```
+
+Use `--iso-usb` to test the same image as a virtual USB disk. The ISO is a developer preview for 64-bit UEFI with Secure Boot disabled. The [installer, local account, and driver roadmap](docs/install-and-drivers.md) tracks work needed for an installable system.

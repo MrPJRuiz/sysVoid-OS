@@ -45,9 +45,9 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 The test expects a vector 6 diagnostic with a nonzero instruction pointer. Regular builds omit the deliberate fault.
 
-## Timer and cooperative userspace scheduling
+## Timer and userspace scheduling
 
-The bootstrap verifies three periodic local APIC interrupts and disables the timer after the probe. It supports the xAPIC MMIO and x2APIC MSR interfaces when firmware leaves the local APIC enabled. The timer rate is uncalibrated.
+The bootstrap verifies three periodic local APIC interrupts, then uses one-shot interrupts to preempt userspace tasks. It disarms the timer while the scheduler runs. It supports the xAPIC MMIO and x2APIC MSR interfaces when firmware leaves the local APIC enabled. The timer rate is uncalibrated.
 
 The kernel creates a separate four-level page-table root for each task. It inherits the lower-level firmware mappings for kernel execution with their top-level user permission cleared. The loader maps ELF segments with their requested read, write, and execute permissions, then supplies an unmapped guard page and a writable non-executable stack. The prototype requires NX and an unused PML4 slot 255 in the inherited four-level root. It uses the firmware identity mappings for page-table access.
 
@@ -57,9 +57,17 @@ The ELF loader accepts static little-endian x86-64 `ET_EXEC` images linked into 
 
 The bootstrap runs two boot-check tasks in round-robin order. The `int 0x80` interface takes a call number in RAX and one argument in RDI. Call 2 increments its argument and resumes the same task. Call 3 saves the task and yields with RAX set to zero on resume. Call 1 exits with the supplied status. The kernel restores its original page-table root after each yield or exit.
 
-Each context saves the general-purpose registers, the IRETQ frame, and the FXSAVE state. The smoke test checks the exact event order: task 1 yields, task 2 yields, task 1 exits with 42, and task 2 exits with 7. Both tasks check their private data, stack, general-purpose registers, and XMM0 after resuming. The kernel then reclaims both address spaces together and checks that the frame allocator can reuse the first page-table frame.
+Each context saves the general-purpose registers, the IRETQ frame, and the FXSAVE state. The smoke test checks that both tasks yield and exit with the expected statuses of 42 and 7. Both tasks check their private data, stack, general-purpose registers, and XMM0 after resuming. The kernel then reclaims both address spaces together and checks that the frame allocator can reuse the first page-table frame.
 
-The scheduler is cooperative and single-CPU. A task that never yields or exits can keep the CPU. Timer-driven preemption, scheduling arbitrary programs, per-task fault recovery, and extended state beyond FXSAVE are later work.
+The scheduler is single-CPU. It enables timer interrupts in ring 3 after a successful APIC probe and switches tasks on the resulting interrupt. On systems where the probe fails, tasks run cooperatively. Scheduling arbitrary programs, per-task fault recovery, and extended state beyond FXSAVE are later work.
+
+The preemption test keeps task 1 busy in ring 3 without making a system call. It verifies a timer interrupt lets task 2 run before task 1 reaches its first yield, then checks both exit statuses:
+
+```sh
+cargo build --release --locked --offline --features preemption-self-test --target-dir target/preemption-self-test
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/preemption-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-preemption
+```
 
 Build the standalone ELF using the README command before running the isolation test. It uses the same launch path, then tries a ring-3 read from a supervisor-only mapping. The smoke test checks that the CPU reported a page-protection fault with the user bit set:
 

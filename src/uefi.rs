@@ -41,7 +41,14 @@ pub struct BootServices {
     handle_protocol: Protocol,
     before_exit_boot_services: [usize; 9],
     exit_boot_services: extern "efiapi" fn(*mut c_void, usize) -> Status,
-    before_locate_protocol: [usize; 10],
+    before_locate_handle_buffer: [usize; 9],
+    pub locate_handle_buffer: extern "efiapi" fn(
+        u32,
+        *const Guid,
+        *mut c_void,
+        *mut usize,
+        *mut *mut *mut c_void,
+    ) -> Status,
     locate_protocol: LocateProtocol,
 }
 
@@ -51,6 +58,7 @@ const _: () = {
     assert!(core::mem::offset_of!(BootServices, free_pool) == 72);
     assert!(core::mem::offset_of!(BootServices, handle_protocol) == 152);
     assert!(core::mem::offset_of!(BootServices, exit_boot_services) == 232);
+    assert!(core::mem::offset_of!(BootServices, locate_handle_buffer) == 312);
     assert!(core::mem::offset_of!(BootServices, locate_protocol) == 320);
 };
 

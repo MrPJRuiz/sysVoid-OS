@@ -1,7 +1,9 @@
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 
-use crate::{elf::Executable, memory::FrameAllocator, paging::UserPages, serial};
+use crate::{
+    elf::Executable, memory::FrameAllocator, paging::UserPages, serial, timer::SliceTimer,
+};
 
 const KERNEL_CODE: u16 = 0x08;
 const KERNEL_DATA: u16 = 0x10;
@@ -84,7 +86,7 @@ struct Context {
 }
 
 impl Context {
-    fn new(pages: &UserPages, input: u64, probe: bool) -> Self {
+    fn new(pages: &UserPages, input: u64, probe: bool, timer_enabled: bool) -> Self {
         let mut fx = [0; 512];
         fx[..2].copy_from_slice(&0x037f_u16.to_le_bytes());
         fx[24..28].copy_from_slice(&0x1f80_u32.to_le_bytes());
@@ -93,10 +95,11 @@ impl Context {
             registers: Registers {
                 rip: pages.entry,
                 cs: u64::from(USER_CODE),
-                rflags: 2, // Interrupts masked, IOPL zero.
+                rflags: if timer_enabled { 0x202 } else { 2 }, // IOPL zero.
                 rsp: pages.stack_top,
                 ss: u64::from(USER_DATA),
                 rdi: input,
+                rdx: u64::from(cfg!(feature = "preemption-self-test") && input == 41),
                 rsi: if probe { pages.supervisor_alias } else { 0 },
                 ..Registers::default()
             },
@@ -122,6 +125,10 @@ unsafe extern "efiapi" {
     pub fn sysvoid_syscall_entry();
 }
 
+unsafe extern "C" {
+    fn sysvoid_preempt_entry();
+}
+
 struct Task {
     pages: UserPages,
     context: Context,
@@ -136,9 +143,15 @@ impl Task {
         program: &Executable<'_>,
         id: u64,
         input: u64,
+        timer_enabled: bool,
     ) -> Option<Self> {
         let pages = UserPages::build(frames, program)?;
-        let context = Context::new(&pages, input, cfg!(feature = "user-isolation-self-test"));
+        let context = Context::new(
+            &pages,
+            input,
+            cfg!(feature = "user-isolation-self-test"),
+            timer_enabled,
+        );
         Some(Self {
             pages,
             context,
@@ -148,9 +161,15 @@ impl Task {
         })
     }
 
-    fn dispatch(&mut self) {
+    fn dispatch(&mut self, timer: Option<&SliceTimer>) {
         self.pages.activate();
+        if let Some(timer) = timer {
+            timer.arm();
+        }
         let action = unsafe { sysvoid_enter_user(&mut self.context) };
+        if let Some(timer) = timer {
+            timer.disarm();
+        }
         self.pages.restore_boot_root();
         match action {
             1 => {
@@ -166,6 +185,7 @@ impl Task {
             2 => {
                 self.log(b" yielded\r\n");
             }
+            3 => self.log(b" preempted\r\n"),
             _ => crate::halt(),
         }
     }
@@ -177,20 +197,25 @@ impl Task {
     }
 }
 
-pub fn run(frames: &mut FrameAllocator, image: &[u8]) -> ! {
+pub fn run(frames: &mut FrameAllocator, image: &[u8], timer_verified: bool) -> ! {
     let Some(program) = Executable::parse(image) else {
         serial::write(b"sysVoid: rejected boot executable ELF\r\n");
         crate::halt();
     };
     serial::write(b"sysVoid: validated external x86-64 ELF\r\n");
     install_segments();
-    crate::exceptions::install();
+    let timer = SliceTimer::after_probe(timer_verified);
+    if timer.is_some() {
+        crate::exceptions::install_with_timer(sysvoid_preempt_entry);
+    } else {
+        crate::exceptions::install();
+    }
 
     let checkpoint = frames.checkpoint();
     let first_root = {
         let (Some(first), Some(second)) = (
-            Task::new(frames, &program, 1, 41),
-            Task::new(frames, &program, 2, 6),
+            Task::new(frames, &program, 1, 41, timer.is_some()),
+            Task::new(frames, &program, 2, 6, timer.is_some()),
         ) else {
             serial::write(b"sysVoid: could not construct two userspace address spaces\r\n");
             crate::halt();
@@ -204,7 +229,7 @@ pub fn run(frames: &mut FrameAllocator, image: &[u8]) -> ! {
         serial::write(b"sysVoid: switched to kernel-owned page-table roots for two tasks\r\n");
         while tasks.iter().any(|task| !task.finished) {
             for task in tasks.iter_mut().filter(|task| !task.finished) {
-                task.dispatch();
+                task.dispatch(timer.as_ref());
             }
         }
         first_root
@@ -267,11 +292,15 @@ fn install_segments() {
 }
 
 #[unsafe(no_mangle)]
-extern "efiapi" fn sysvoid_syscall(context: &mut Context) -> u32 {
+extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u64) -> u32 {
     let registers = &mut context.registers;
     if registers.cs != u64::from(USER_CODE) {
         serial::write(b"sysVoid: unexpected userspace call origin\r\n");
         crate::halt();
+    }
+    if timer_interrupt != 0 {
+        crate::timer::acknowledge_slice();
+        return 3;
     }
     match registers.rax {
         1 => {

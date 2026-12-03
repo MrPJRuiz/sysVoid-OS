@@ -10,6 +10,7 @@ mod boot_file;
 mod elf;
 mod exceptions;
 mod framebuffer;
+mod hardware;
 mod memory;
 #[cfg(not(feature = "exception-self-test"))]
 mod paging;
@@ -33,6 +34,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
 
     // UEFI provides a valid system table and image handle at entry.
     let services = unsafe { (*table).boot_services };
+    unsafe { hardware::report(services) };
     let framebuffer = unsafe { framebuffer::Framebuffer::discover(table, services) };
 
     #[cfg(not(feature = "exception-self-test"))]
@@ -81,7 +83,8 @@ fn kernel_main(
     } else {
         serial::write(b"sysVoid: no supported GOP framebuffer at 1920x1080 or higher\r\n");
     }
-    if timer::verify_interrupts() {
+    let timer_verified = timer::verify_interrupts();
+    if timer_verified {
         serial::write(b"sysVoid: verified three local APIC timer interrupts\r\n");
     } else {
         serial::write(b"sysVoid: local APIC timer probe unavailable\r\n");
@@ -93,7 +96,7 @@ fn kernel_main(
 
     #[cfg(not(feature = "exception-self-test"))]
     match executable {
-        Ok(image) => userspace::run(&mut frames, image),
+        Ok(image) => userspace::run(&mut frames, image, timer_verified),
         Err(error) => {
             use boot_file::ReadError;
             serial::write(b"sysVoid: could not read boot executable");
