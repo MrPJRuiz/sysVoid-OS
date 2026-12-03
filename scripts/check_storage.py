@@ -1,6 +1,7 @@
 """Build and run the storage regression tests on disposable QEMU disks."""
 
 import argparse
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,12 @@ def main() -> None:
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--case", action="append", help="Run only the named case. Repeat to select several.")
     args = parser.parse_args()
+    for label, path in (("OVMF code", args.code), ("OVMF variables", args.vars)):
+        if not path.is_file():
+            parser.error(f"{label} file does not exist: {path}")
+    for executable in ("cargo", "mke2fs", "e2fsck", "debugfs", args.qemu):
+        if shutil.which(executable) is None:
+            parser.error(f"required executable is missing: {executable}")
 
     def run(*command: str) -> None:
         subprocess.run(command, cwd=ROOT, check=True)
