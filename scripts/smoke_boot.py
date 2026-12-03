@@ -2,6 +2,7 @@
 """Boot the release image in QEMU and check the post-handoff serial markers and graphics."""
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -36,9 +37,15 @@ def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
             raise SystemExit("QEMU screenshot is not 8-bit RGB")
         pixels = ppm.read()
 
-    center = ((height // 2) * width + width // 2) * 3
-    if pixels[:3] != bytes((10, 16, 26)) or pixels[center:center + 3] != bytes((33, 214, 235)):
-        raise SystemExit("QEMU screenshot did not contain the expected boot graphic")
+    # Hash the centered 1080p region so higher-resolution modes are valid too.
+    left = (width - 1920) // 2
+    top = (height - 1080) // 2
+    splash = hashlib.sha256()
+    for y in range(top, top + 1080):
+        start = (y * width + left) * 3
+        splash.update(pixels[start:start + 1920 * 3])
+    if splash.hexdigest() != "845195650a4ca2fc6849028ea5ab63590f0459c1dc556a9859fa798365ff3342":
+        raise SystemExit("QEMU screenshot did not match the embedded boot splash")
     print(f"PASS: x86-64 UEFI handoff and {width}x{height} GOP boot graphic")
 
 

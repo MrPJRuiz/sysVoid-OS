@@ -6,6 +6,7 @@ compile_error!("sysVoid currently requires the x86_64-unknown-uefi target");
 
 mod framebuffer;
 mod serial;
+mod splash;
 mod uefi;
 
 use core::arch::asm;

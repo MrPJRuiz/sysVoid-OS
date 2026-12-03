@@ -2,8 +2,10 @@ use core::ptr::null_mut;
 
 use crate::uefi::{self, BootServices, Guid, Status, SystemTable};
 
-const MIN_WIDTH: u32 = 1920;
-const MIN_HEIGHT: u32 = 1080;
+use crate::splash;
+
+const MIN_WIDTH: u32 = splash::WIDTH as u32;
+const MIN_HEIGHT: u32 = splash::HEIGHT as u32;
 
 const GOP: Guid = Guid(
     0x9042a9de,
@@ -125,21 +127,24 @@ impl Framebuffer {
     }
 
     pub fn paint(self) {
-        let background = self.pixel([10, 16, 26]);
-        let accent = self.pixel([33, 214, 235]);
+        let left = (self.width - splash::WIDTH) / 2;
+        let top = (self.height - splash::HEIGHT) / 2;
+        let mut pixels = splash::pixels();
+        let background = [6, 6, 8];
         for y in 0..self.height {
-            let color =
-                if (self.height / 2..self.height / 2 + (self.height / 100).max(1)).contains(&y) {
-                    accent
+            for x in 0..self.width {
+                let rgb = if (left..left + splash::WIDTH).contains(&x)
+                    && (top..top + splash::HEIGHT).contains(&y)
+                {
+                    pixels.next().expect("embedded splash ended early")
                 } else {
                     background
                 };
-            for x in 0..self.width {
                 // The mode bounds were checked before firmware handoff.
                 unsafe {
                     self.base
                         .wrapping_add(y * self.stride + x)
-                        .write_volatile(color)
+                        .write_volatile(self.pixel(rgb))
                 };
             }
         }
