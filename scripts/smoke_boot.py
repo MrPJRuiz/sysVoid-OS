@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = b"sysVoid: kernel entered after ExitBootServices"
+EXCEPTIONS = b"sysVoid: CPU exception table installed"
+INVALID_OPCODE = re.compile(rb"sysVoid: CPU exception vector=0x0000000000000006 error=0x0000000000000000 rip=0x([0-9a-f]{16})\r\n")
 MEMORY = b"sysVoid: verified 4096-byte physical frame"
 GRAPHICS = b"sysVoid: painted GOP framebuffer"
 
@@ -50,7 +53,7 @@ def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
     print(f"PASS: x86-64 UEFI handoff, 4 KiB frame readback, and {width}x{height} GOP boot graphic")
 
 
-def smoke(qemu: str, code: Path, variables: Path, image: Path) -> None:
+def smoke(qemu: str, code: Path, variables: Path, image: Path, expect_fault: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
         boot = work / "esp" / "EFI" / "BOOT"
@@ -78,8 +81,14 @@ def smoke(qemu: str, code: Path, variables: Path, image: Path) -> None:
                 while time.monotonic() < deadline:
                     if log.exists():
                         output = log.read_bytes()
-                    if all(marker in output for marker in (KERNEL, MEMORY, GRAPHICS)):
+                    fault = INVALID_OPCODE.search(output)
+                    fault_seen = fault is not None and int(fault[1], 16) != 0
+                    if all(marker in output for marker in (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS)) and (
+                        fault_seen if expect_fault else b"sysVoid: CPU exception vector=" not in output
+                    ):
                         verify_display(process, work / "screen.ppm")
+                        if fault_seen:
+                            print("PASS: invalid-opcode handler reported the faulting instruction")
                         return
                     if process.poll() is not None:
                         break
@@ -105,11 +114,12 @@ def main() -> None:
         type=Path,
         default=ROOT / "target/x86_64-unknown-uefi/release/sysvoid.efi",
     )
+    parser.add_argument("--expect-fault", action="store_true", help="Verify the exception-self-test build")
     args = parser.parse_args()
     executable = shutil.which(args.qemu)
     if executable is None:
         parser.error(f"QEMU executable not found: {args.qemu}")
-    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image)
+    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.expect_fault)
 
 
 if __name__ == "__main__":

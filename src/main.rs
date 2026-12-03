@@ -4,6 +4,7 @@
 #[cfg(not(all(target_arch = "x86_64", target_os = "uefi")))]
 compile_error!("sysVoid currently requires the x86_64-unknown-uefi target");
 
+mod exceptions;
 mod framebuffer;
 mod memory;
 mod serial;
@@ -35,9 +36,11 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
 }
 
 fn kernel_main(memory_map: uefi::MemoryMap, framebuffer: Option<framebuffer::Framebuffer>) -> ! {
-    // No interrupt handlers are installed yet.
+    // External interrupts stay disabled during bootstrap.
     unsafe { asm!("cli", options(nomem, nostack)) };
     serial::write(b"sysVoid: kernel entered after ExitBootServices\r\n");
+    exceptions::install();
+    serial::write(b"sysVoid: CPU exception table installed\r\n");
     let reserved_display = framebuffer
         .as_ref()
         .map(framebuffer::Framebuffer::physical_range);
@@ -57,6 +60,12 @@ fn kernel_main(memory_map: uefi::MemoryMap, framebuffer: Option<framebuffer::Fra
     } else {
         serial::write(b"sysVoid: no supported GOP framebuffer at 1920x1080 or higher\r\n");
     }
+    #[cfg(feature = "exception-self-test")]
+    unsafe {
+        asm!("ud2", options(noreturn))
+    };
+
+    #[cfg(not(feature = "exception-self-test"))]
     halt()
 }
 

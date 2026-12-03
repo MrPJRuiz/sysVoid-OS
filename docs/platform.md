@@ -30,3 +30,17 @@ The hardware matrix should record PCI IDs, firmware revision, physical display o
 ## Physical memory bring-up
 
 The kernel retains the final UEFI memory map and its descriptor stride after a successful firmware handoff. The bootstrap frame allocator uses writable conventional memory above the first MiB and explicitly excludes the framebuffer. Loader code and data, including the memory-map buffer, and all firmware-owned ranges remain reserved. The allocator uses inherited identity mappings to write and read back every word of an allocated 4 KiB frame. Page-table ownership, reclaiming firmware boot-service memory, and freeing frames are later milestones.
+
+## CPU exception diagnostics
+
+After the UEFI handoff, the kernel installs an x86-64 interrupt descriptor table for CPU exception vectors 0–31. The fatal handler reports the vector, error code, and faulting instruction pointer over COM1. Page faults also report the address from CR2. It then halts the processor. This bootstrap still uses the inherited code segment and stack. Dedicated exception stacks, external interrupts, and fault recovery remain future work.
+
+An opt-in test build executes an invalid instruction after the normal boot checks. From the repository root, using the same OVMF paths as the standard smoke test:
+
+```sh
+cargo build --release --locked --offline --features exception-self-test --target-dir target/exception-self-test
+python3 scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/exception-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-fault
+```
+
+The test expects a vector 6 diagnostic with a nonzero instruction pointer. Regular builds omit the deliberate fault.

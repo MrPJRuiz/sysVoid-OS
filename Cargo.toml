@@ -5,6 +5,9 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+[features]
+exception-self-test = []
+
 [profile.dev]
 panic = "abort"
 

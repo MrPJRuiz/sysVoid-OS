@@ -32,6 +32,16 @@ pub fn write(message: &[u8]) {
     }
 }
 
+pub fn write_hex(mut value: u64) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = *b"0x0000000000000000";
+    for digit in encoded[2..].iter_mut().rev() {
+        *digit = DIGITS[(value & 15) as usize];
+        value >>= 4;
+    }
+    write(&encoded);
+}
+
 fn input(port: u16) -> u8 {
     let byte: u8;
     unsafe {
