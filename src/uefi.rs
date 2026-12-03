@@ -1,0 +1,116 @@
+use core::ffi::c_void;
+use core::ptr::{addr_of_mut, null_mut};
+
+pub type Status = usize;
+const ERROR: Status = 1 << (usize::BITS - 1);
+const INVALID_PARAMETER: Status = ERROR | 2;
+const BUFFER_TOO_SMALL: Status = ERROR | 5;
+
+#[repr(C)]
+pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
+
+#[repr(C)]
+pub struct SystemTable {
+    header: [u64; 3],
+    firmware_vendor: *const u16,
+    firmware_revision: u32,
+    console_in_handle: *mut c_void,
+    console_in: *mut c_void,
+    pub console_out_handle: *mut c_void,
+    console_out: *mut c_void,
+    error_handle: *mut c_void,
+    error_out: *mut c_void,
+    runtime_services: *mut c_void,
+    pub boot_services: *const BootServices,
+}
+
+type Protocol = extern "efiapi" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Status;
+type LocateProtocol = extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status;
+type GetMemoryMap =
+    extern "efiapi" fn(*mut usize, *mut c_void, *mut usize, *mut usize, *mut u32) -> Status;
+
+#[repr(C)]
+pub struct BootServices {
+    header: [u64; 3],
+    before_get_memory_map: [usize; 4],
+    get_memory_map: GetMemoryMap,
+    before_handle_protocol: [usize; 11],
+    handle_protocol: Protocol,
+    before_exit_boot_services: [usize; 9],
+    exit_boot_services: extern "efiapi" fn(*mut c_void, usize) -> Status,
+    before_locate_protocol: [usize; 10],
+    locate_protocol: LocateProtocol,
+}
+
+const _: () = {
+    assert!(core::mem::offset_of!(SystemTable, boot_services) == 96);
+    assert!(core::mem::offset_of!(BootServices, get_memory_map) == 56);
+    assert!(core::mem::offset_of!(BootServices, handle_protocol) == 152);
+    assert!(core::mem::offset_of!(BootServices, exit_boot_services) == 232);
+    assert!(core::mem::offset_of!(BootServices, locate_protocol) == 320);
+};
+
+pub unsafe fn find_protocol(
+    table: *const SystemTable,
+    services: *const BootServices,
+    guid: &Guid,
+) -> Option<*mut c_void> {
+    let mut interface = null_mut();
+    let status =
+        unsafe { ((*services).handle_protocol)((*table).console_out_handle, guid, &mut interface) };
+    if status == 0 && !interface.is_null() {
+        return Some(interface);
+    }
+    interface = null_mut();
+    let status = unsafe { ((*services).locate_protocol)(guid, null_mut(), &mut interface) };
+    (status == 0 && !interface.is_null()).then_some(interface)
+}
+
+const MAP_CAPACITY: usize = 256 * 1024;
+#[repr(C, align(8))]
+struct MapBuffer([u8; MAP_CAPACITY]);
+
+static mut MEMORY_MAP: MapBuffer = MapBuffer([0; MAP_CAPACITY]);
+
+pub unsafe fn exit_boot_services(
+    image: *mut c_void,
+    services: *const BootServices,
+) -> Result<(), Status> {
+    let mut attempted_exit = false;
+    // Firmware may change the map during the first ExitBootServices call.
+    loop {
+        let mut size = MAP_CAPACITY;
+        let mut key = 0;
+        let mut descriptor_size = 0;
+        let mut descriptor_version = 0;
+        let status = unsafe {
+            ((*services).get_memory_map)(
+                &mut size,
+                addr_of_mut!(MEMORY_MAP).cast(),
+                &mut key,
+                &mut descriptor_size,
+                &mut descriptor_version,
+            )
+        };
+        if status != 0 {
+            if attempted_exit {
+                // The firmware may already have partially shut down.
+                crate::serial::write(b"sysVoid: memory map refresh failed\r\n");
+                crate::halt();
+            }
+            if status == BUFFER_TOO_SMALL {
+                crate::serial::write(b"sysVoid: memory map exceeds loader buffer\r\n");
+            }
+            return Err(status);
+        }
+        let status = unsafe { ((*services).exit_boot_services)(image, key) };
+        if status == 0 {
+            return Ok(());
+        }
+        if attempted_exit || status != INVALID_PARAMETER {
+            crate::serial::write(b"sysVoid: ExitBootServices failed\r\n");
+            crate::halt();
+        }
+        attempted_exit = true;
+    }
+}

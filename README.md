@@ -21,7 +21,18 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 
 ## Status
 
-Project setup. The first milestone is a bootable QEMU image. The implementation language is open pending a first-boot prototype.
+The first-boot prototype targets x86-64 UEFI with Rust 1.100.1. It exits UEFI boot services, writes a serial marker from the kernel, and draws a cyan stripe on compatible firmware framebuffers. See the [platform notes](docs/platform.md) for the graphics design and hardware validation status.
+
+### Build and smoke test
+
+Install [rustup](https://rustup.rs/), QEMU 11.1.4, matching x86-64 OVMF code and variable images from EDK II stable202611, and Python 3. Run from the repository root:
+
+```sh
+cargo build --release --locked --offline
+python3 scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd
+```
+
+The first invocation may download the pinned Rust toolchain and UEFI target through rustup. The project has no Cargo dependencies. The smoke test stages the EFI binary at `EFI/BOOT/BOOTX64.EFI`, disables VM networking, and checks the post-handoff kernel and graphics messages over COM1 and verifies the rendered pixels.
 
 ## License
 

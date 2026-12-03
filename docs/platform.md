@@ -1,0 +1,28 @@
+# Platform choices
+
+Versions checked December 3, 2026. The build pins the newest stable Rust release available at the time. We use stable releases for the prototype and can assess newer revisions as they ship.
+
+| Technology | Version | Role |
+| --- | --- | --- |
+| [Rust](https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/) | 1.100.1, edition 2024 | Pinned toolchain with built-in [x86-64 UEFI cross-compilation](https://doc.rust-lang.org/rustc/platform-support/unknown-uefi.html). |
+| [Zig](https://ziglang.org/download/) | 0.17.1 | Evaluated as a freestanding alternative. Rust's stable UEFI target and explicit unsafe firmware boundary fit this first implementation. |
+| [UEFI](https://uefi.org/specifications) | 2.11 | Firmware ABI, memory map, and [Graphics Output Protocol](https://uefi.org/specs/UEFI/2.11/12_Protocols_Console_Support.html#graphics-output-protocol). |
+| [QEMU](https://www.qemu.org/download/) | 11.1.4 stable | x86-64 Q35 emulation. The 11.2 series was still in release candidate on the source page. |
+| [EDK II](https://github.com/tianocore/edk2/releases/tag/edk2-stable202611) | stable202611 | Reference OVMF firmware for the VM. |
+| [Vulkan](https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html) | 1.4 series | Candidate API for future accelerated graphics after the necessary GPU drivers exist. |
+
+## CPU and graphics
+
+The first supported architecture is x86-64 with 64-bit UEFI firmware. Both Intel and AMD CPUs are in scope. The first image keeps the baseline x86-64 instruction set so later CPU feature requirements can be driven by measured needs. The layout is UEFI-only and has no 32-bit boot path.
+
+For early display output, sysVoid discovers the firmware's active linear GOP mode and saves its address, dimensions, row pitch, and pixel format before handing control to the kernel. The CPU writes the boot graphic after firmware services exit. A GOP mode exposed by the firmware can be backed by integrated or discrete graphics. The prototype handles the standard 32-bit RGB and BGR formats. Without a usable mode, it continues to the kernel with serial diagnostics where a COM1 UART is available.
+
+| Hardware | Initial display requirement | Native driver research |
+| --- | --- | --- |
+| Intel integrated graphics | Firmware exposes the selected output through linear GOP | Reference [Intel Xe](https://docs.kernel.org/gpu/xe/) and [i915](https://docs.kernel.org/gpu/i915.html) for device and display architecture. |
+| AMD integrated Radeon graphics and discrete Radeon cards | Same GOP requirement | Use [AMDGPU documentation](https://docs.kernel.org/gpu/amdgpu/index.html) as a reference. Qualify integrated and discrete devices separately. |
+| NVIDIA discrete cards | Same GOP requirement | Evaluate the [open GPU kernel modules](https://github.com/NVIDIA/open-gpu-kernel-modules) and GSP firmware interfaces. Check firmware availability and redistribution per supported device. |
+
+The upstream Linux kernel modules depend on interfaces sysVoid does not have. Native support needs PCI enumeration, resource mapping, DMA and IOMMU management, interrupts, firmware loading, display mode-setting, and GPU memory and command submission. Develop the shared device infrastructure before selecting one reference PCI device per GPU family. Qualify hybrid graphics separately for output routing and adapter selection.
+
+The hardware matrix should record PCI IDs, firmware revision, physical display output, basic boot, native mode-setting, and acceleration separately. The QEMU 11.1.4 smoke test with OVMF stable202611 verified the firmware handoff and the 1280 × 800 emulated boot graphic. Hardware validation is pending for every physical GPU family. The prototype boots with Secure Boot disabled. Signing and the Secure Boot release chain are future work.
