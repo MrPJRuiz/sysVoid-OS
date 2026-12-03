@@ -192,40 +192,78 @@ impl BlockIo<'_> {
 }
 
 #[cfg(feature = "nvme-write-self-test")]
-fn verify_scratch_write(
+fn check_scratch(
     io: &mut BlockIo<'_>,
     scratch: gpt::Partition,
+    middle: &[u8; BLOCK_SIZE],
 ) -> Result<(), &'static [u8]> {
     const HEADER: &[u8] = b"SYSVOID NVME WRITE FIXTURE V1";
     let mut first = [0; BLOCK_SIZE];
     first[..HEADER.len()].copy_from_slice(HEADER);
-    let initial = [0x69; BLOCK_SIZE];
     let last = [0xd3; BLOCK_SIZE];
-    let expected = core::array::from_fn(|index| (index as u8).wrapping_mul(67) ^ 0x3c);
     let mut block = [0; BLOCK_SIZE];
     for (lba, pattern) in [
         (scratch.first, &first),
-        (scratch.first + 1, &initial),
+        (scratch.first + 1, middle),
         (scratch.last, &last),
     ] {
         io.read(lba, &mut block)?;
         if &block != pattern {
-            return Err(b"NVMe write fixture signature mismatch");
+            return Err(b"NVMe write fixture signature or guard-sector mismatch");
         }
     }
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "nvme-write-self-test",
+    not(feature = "ext4-write-self-test")
+))]
+fn verify_scratch_write(
+    io: &mut BlockIo<'_>,
+    scratch: gpt::Partition,
+) -> Result<(), &'static [u8]> {
+    let expected = core::array::from_fn(|index| (index as u8).wrapping_mul(67) ^ 0x3c);
     io.write(scratch.first + 1, &expected)?;
     io.flush()?;
-    for (lba, pattern) in [
-        (scratch.first, &first),
-        (scratch.first + 1, &expected),
-        (scratch.last, &last),
-    ] {
-        io.read(lba, &mut block)?;
-        if &block != pattern {
-            return Err(b"NVMe write fixture readback mismatch");
-        }
-    }
+    check_scratch(io, scratch, &expected)?;
     serial::write(b"sysVoid: native NVMe write, flush, and guard-sector readback verified\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "ext4-write-self-test")]
+fn verify_ext4_overwrite(
+    io: &mut BlockIo<'_>,
+    root: gpt::Partition,
+    scratch: gpt::Partition,
+    mut original: [u8; 8193],
+) -> Result<(), &'static [u8]> {
+    const FILE_SECTOR: u32 = 8;
+    const OFFSET: usize = FILE_SECTOR as usize * BLOCK_SIZE;
+    let target = ext4::existing_file_sector(root, b"SYSVOID.TXT", FILE_SECTOR, |lba, block| {
+        io.read(lba, block)
+    })?;
+    let mut previous = [0; BLOCK_SIZE];
+    io.read(target, &mut previous)?;
+    if previous != original[OFFSET..OFFSET + BLOCK_SIZE] {
+        return Err(b"ext4 overwrite target did not match original file data");
+    }
+    let replacement = core::array::from_fn(|index| (index as u8).wrapping_mul(73) ^ 0x7e);
+    io.write(target, &replacement)?;
+    io.flush()?;
+
+    original[OFFSET..OFFSET + BLOCK_SIZE].copy_from_slice(&replacement);
+    let mut actual = [0; 8193];
+    let size = ext4::read_root_file(root, b"SYSVOID.TXT", &mut actual, |lba, block| {
+        io.read(lba, block)
+    })?;
+    if size != original.len() || actual != original {
+        return Err(b"ext4 overwrite changed unexpected file bytes");
+    }
+    check_scratch(io, scratch, &[0x69; BLOCK_SIZE])?;
+    serial::write(
+        b"sysVoid: ext4 file sector overwrite, flush, and full file readback verified\r\n",
+    );
     Ok(())
 }
 
@@ -320,7 +358,7 @@ fn run_storage_probe(
     let mut file = [0; 8193];
     let count = ext4::read_root_file(root, b"SYSVOID.TXT", &mut file, &mut read_block)?;
     if count != file.len()
-        || !file.into_iter().enumerate().all(|(index, byte)| {
+        || !file.iter().copied().enumerate().all(|(index, byte)| {
             byte == (index as u8).wrapping_mul(41) ^ (index / 4096) as u8 ^ 0x5a
         })
     {
@@ -341,6 +379,10 @@ fn run_storage_probe(
         {
             return Err(b"invalid NVMe write fixture partition bounds");
         }
+        check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
+        #[cfg(feature = "ext4-write-self-test")]
+        verify_ext4_overwrite(&mut blocks, root, scratch, file)?;
+        #[cfg(not(feature = "ext4-write-self-test"))]
         verify_scratch_write(&mut blocks, scratch)?;
     }
     Ok(())

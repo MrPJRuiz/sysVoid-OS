@@ -58,6 +58,20 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 Use `--expect-nvme-write-guard` with the same build for the guard test. These checks use disposable emulated storage and do not qualify physical SSDs or power-loss behavior.
 
+### Existing ext4 file overwrite
+
+The separate `ext4-write-self-test` build uses the same guarded QEMU fixture. It validates the ext4 metadata and the file's original contents, resolves one already-initialized file sector through the inode's extent map, writes that sector, flushes the NVMe namespace, and reads the complete file back. The write leaves file length, allocation, directory entries, and timestamps alone.
+
+After QEMU exits, the harness uses `debugfs` to independently locate the expected sector, verifies the entire disk image with just that sector replaced, runs `e2fsck -fn` on the resulting partition, and compares the file extracted by `debugfs`.
+
+```sh
+cargo build --release --locked --offline --features ext4-write-self-test --target-dir target/ext4-write-self-test
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/ext4-write-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-ext4-write
+```
+
+Use `--expect-ext4-write-guard` to verify the entire disk stays unchanged when the fixture marker is invalid. This test covers an existing data extent. Creating, deleting, or resizing files still requires allocation metadata updates and journal recovery.
+
 ## NVMe TRIM plan
 
 1. Expose discard as a namespace capability only when Identify reports support for Dataset Management. Read the controller's advertised range limits, translate filesystem extents into namespace LBAs, and split batches to fit those limits. Use the [NVMe NVM Command Set specification](https://nvmexpress.org/specification/nvm-command-set-specification/) as the command reference.

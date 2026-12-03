@@ -197,13 +197,7 @@ impl Volume {
         })
     }
 
-    fn file_block(
-        &self,
-        inode: &Inode,
-        logical: u32,
-        block: &mut [u8; BLOCK_SIZE],
-        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
-    ) -> Result<()> {
+    fn file_block_address(&self, inode: &Inode, logical: u32) -> Result<u64> {
         let extents = &inode.extents;
         let count = usize::from(word(extents, 2));
         if word(extents, 0) != 0xf30a || word(extents, 4) != 4 || word(extents, 6) != 0 || count > 4
@@ -234,12 +228,64 @@ impl Volume {
                 physical = Some(start + u64::from(logical - first));
             }
         }
-        self.read_block(
-            physical.ok_or(b"sparse ext4 file is unsupported" as &[u8])?,
-            block,
-            sector,
-        )
+        physical.ok_or(b"sparse ext4 file is unsupported" as &[u8])
     }
+
+    fn file_block(
+        &self,
+        inode: &Inode,
+        logical: u32,
+        block: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<()> {
+        self.read_block(self.file_block_address(inode, logical)?, block, sector)
+    }
+
+    fn root_file(
+        &self,
+        name: &[u8],
+        block: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<Inode> {
+        let root = self.inode(ROOT_INODE, block, sector)?;
+        let block_count = root.size / BLOCK_SIZE as u64;
+        if root.mode != DIRECTORY
+            || root.size % BLOCK_SIZE as u64 != 0
+            || !(1..=32).contains(&block_count)
+        {
+            return Err(b"unsupported ext4 root directory");
+        }
+        for logical in 0..block_count {
+            self.file_block(&root, logical as u32, block, sector)?;
+            if let Some(number) = directory_lookup(&root, block, name)? {
+                let inode = self.inode(number, block, sector)?;
+                if inode.mode != REGULAR {
+                    return Err(b"ext4 root entry is not a supported regular file");
+                }
+                return Ok(inode);
+            }
+        }
+        Err(b"ext4 root file is missing")
+    }
+}
+
+#[cfg(feature = "ext4-write-self-test")]
+pub fn existing_file_sector(
+    partition: Partition,
+    name: &[u8],
+    logical_sector: u32,
+    mut sector: impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+) -> Result<u64> {
+    let volume = Volume::read(partition, &mut sector)?;
+    let mut block = [0; BLOCK_SIZE];
+    let inode = volume.root_file(name, &mut block, &mut sector)?;
+    let logical_sector = u64::from(logical_sector);
+    if (logical_sector + 1) * SECTOR_SIZE as u64 > inode.size {
+        return Err(b"ext4 overwrite would extend the existing file");
+    }
+    let physical =
+        volume.file_block_address(&inode, (logical_sector / SECTORS_PER_BLOCK) as u32)?;
+    Ok(partition.first + physical * SECTORS_PER_BLOCK + logical_sector % SECTORS_PER_BLOCK)
 }
 
 pub fn read_root_file(
@@ -250,29 +296,9 @@ pub fn read_root_file(
 ) -> Result<usize> {
     let volume = Volume::read(partition, &mut sector)?;
     let mut block = [0; BLOCK_SIZE];
-    let root = volume.inode(ROOT_INODE, &mut block, &mut sector)?;
-    let block_count = root.size / BLOCK_SIZE as u64;
-    if root.mode != DIRECTORY
-        || root.size % BLOCK_SIZE as u64 != 0
-        || !(1..=32).contains(&block_count)
-    {
-        return Err(b"unsupported ext4 root directory");
-    }
-    let mut number = None;
-    for logical in 0..block_count {
-        volume.file_block(&root, logical as u32, &mut block, &mut sector)?;
-        if let Some(inode) = directory_lookup(&root, &block, name)? {
-            number = Some(inode);
-            break;
-        }
-    }
-    let inode = volume.inode(
-        number.ok_or(b"ext4 root file is missing" as &[u8])?,
-        &mut block,
-        &mut sector,
-    )?;
-    if inode.mode != REGULAR || inode.size > output.len() as u64 {
-        return Err(b"ext4 root entry is not a supported file or exceeds the probe buffer");
+    let inode = volume.root_file(name, &mut block, &mut sector)?;
+    if inode.size > output.len() as u64 {
+        return Err(b"ext4 file exceeds the probe buffer");
     }
     let len = inode.size as usize;
     for (logical, chunk) in output[..len].chunks_mut(BLOCK_SIZE).enumerate() {
