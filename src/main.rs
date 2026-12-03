@@ -9,9 +9,15 @@ mod boot_file;
 #[cfg(not(feature = "exception-self-test"))]
 mod elf;
 mod exceptions;
+#[cfg(feature = "nvme-self-test")]
+mod fat32;
 mod framebuffer;
+#[cfg(feature = "nvme-self-test")]
+mod gpt;
 mod hardware;
 mod memory;
+#[cfg(feature = "nvme-self-test")]
+mod nvme;
 #[cfg(not(feature = "exception-self-test"))]
 mod paging;
 mod serial;
@@ -34,7 +40,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
 
     // UEFI provides a valid system table and image handle at entry.
     let services = unsafe { (*table).boot_services };
-    unsafe { hardware::report(services) };
+    let _inventory = unsafe { hardware::report(services) };
     let framebuffer = unsafe { framebuffer::Framebuffer::discover(table, services) };
 
     #[cfg(not(feature = "exception-self-test"))]
@@ -44,6 +50,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
         Ok(memory_map) => kernel_main(
             memory_map,
             framebuffer,
+            #[cfg(feature = "nvme-self-test")]
+            _inventory.qemu_nvme_bar,
             #[cfg(not(feature = "exception-self-test"))]
             executable,
         ),
@@ -57,6 +65,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
 fn kernel_main(
     memory_map: uefi::MemoryMap,
     framebuffer: Option<framebuffer::Framebuffer>,
+    #[cfg(feature = "nvme-self-test")] nvme_bar: Option<usize>,
     #[cfg(not(feature = "exception-self-test"))] executable: Result<&[u8], boot_file::ReadError>,
 ) -> ! {
     // External interrupts stay disabled during bootstrap.
@@ -83,6 +92,8 @@ fn kernel_main(
     } else {
         serial::write(b"sysVoid: no supported GOP framebuffer at 1920x1080 or higher\r\n");
     }
+    #[cfg(feature = "nvme-self-test")]
+    nvme::verify_read(&mut frames, nvme_bar);
     let timer_verified = timer::verify_interrupts();
     if timer_verified {
         serial::write(b"sysVoid: verified three local APIC timer interrupts\r\n");

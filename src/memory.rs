@@ -86,19 +86,19 @@ pub struct Frame {
 }
 
 impl Frame {
-    #[cfg(not(feature = "exception-self-test"))]
+    #[cfg(any(not(feature = "exception-self-test"), feature = "nvme-self-test"))]
     pub fn address(&self) -> u64 {
         self.base as u64
     }
 
-    #[cfg(not(feature = "exception-self-test"))]
+    #[cfg(any(not(feature = "exception-self-test"), feature = "nvme-self-test"))]
     pub fn clear(&mut self) {
         for index in 0..PAGE_SIZE / size_of::<u64>() {
             self.write_word(index, 0);
         }
     }
 
-    #[cfg(not(feature = "exception-self-test"))]
+    #[cfg(any(not(feature = "exception-self-test"), feature = "nvme-self-test"))]
     pub fn write_word(&mut self, index: usize, value: u64) {
         assert!(index < PAGE_SIZE / size_of::<u64>());
         let word = without_provenance_mut::<u64>(self.base + index * size_of::<u64>());

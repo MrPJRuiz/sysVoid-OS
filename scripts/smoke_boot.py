@@ -6,12 +6,18 @@ import hashlib
 import json
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
+import uuid
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+NVME_READ = b"sysVoid: native NVMe verified GPT and all 1024 bytes of SYSVOID.TXT from FAT32"
+NVME_FAT_ERROR = b"sysVoid: NVMe probe failed: FAT32 file chain is longer than its declared size"
+NVME_GPT_ERROR = b"sysVoid: NVMe probe failed: GPT partition array checksum mismatch"
 PCI_DISPLAY = b"sysVoid: PCI display vendor="
 PCI_STORAGE = b"sysVoid: PCI storage vendor="
 KERNEL = b"sysVoid: kernel entered after ExitBootServices"
@@ -73,6 +79,12 @@ def boot_outcome(output: bytes, mode: str) -> str | None:
         fault = INVALID_OPCODE.search(output)
         if fault and int(fault[1], 16) != 0:
             return "invalid-opcode handler reported the faulting instruction"
+    elif mode == "nvme-fat-error":
+        if NVME_FAT_ERROR in output and NVME_READ not in output:
+            return "native FAT32 reader rejected a cyclic file cluster chain"
+    elif mode == "nvme-gpt-error":
+        if NVME_GPT_ERROR in output and NVME_READ not in output:
+            return "native NVMe read rejected a GPT partition array with a bad checksum"
     elif mode in ("rejected", "missing"):
         marker = ELF_REJECTED if mode == "rejected" else ELF_MISSING
         if marker in output and ELF_VALIDATED not in output and PAGING not in output:
@@ -99,9 +111,98 @@ def boot_outcome(output: bytes, mode: str) -> str | None:
                 forced = (b"1", b"preempted")
                 if forced in events and events.index(forced) < events.index((b"2", b"yielded")) < events.index((b"1", b"yielded")):
                     return "timer preempted a busy ring-3 task and another task ran before it yielded"
+            elif mode == "nvme":
+                if NVME_READ in output:
+                    return "native NVMe verified GPT and read all 1024 bytes of a fragmented FAT32 file"
             else:
                 return "two ring-3 tasks yielded, resumed, exited with statuses 42 and 7, and reclaimed frames"
     return None
+
+
+def make_nvme_fixture(path: Path, mode: str) -> None:
+    block_size = 512
+    blocks = 73_728
+    esp_start = 2048
+    esp_sectors = 70_000
+    table = bytearray(128 * 128)
+    struct.pack_into(
+        "<16s16sQQQ", table, 0, uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le,
+        uuid.UUID(int=2).bytes_le, esp_start, esp_start + esp_sectors - 1, 0,
+    )
+    table_crc = zlib.crc32(table)
+    table_blocks = len(table) // block_size
+    backup = blocks - 1
+
+    def header(address: int, alternate: int, entries: int) -> bytes:
+        value = bytearray(block_size)
+        struct.pack_into(
+            "<8sIIIIQQQQ16sQIII", value, 0, b"EFI PART", 0x10000, 92, 0, 0,
+            address, alternate, 2 + table_blocks, backup - table_blocks - 1,
+            uuid.UUID(int=1).bytes_le, entries, 128, 128, table_crc,
+        )
+        struct.pack_into("<I", value, 16, zlib.crc32(value[:92]))
+        return value
+
+    mbr = bytearray(block_size)
+    struct.pack_into("<B3sB3sII", mbr, 446, 0, b"\0\x02\0", 0xEE, b"\xff" * 3, 1, backup)
+    mbr[510:] = b"\x55\xaa"
+    with path.open("wb") as disk:
+        disk.truncate(blocks * block_size)
+        disk.write(mbr)
+        disk.write(header(1, backup, 2))
+        primary = bytearray(table)
+        if mode == "nvme-gpt-error":
+            primary[56] ^= 1
+        disk.write(primary)
+        make_fat32_fixture(disk, esp_start, esp_sectors, mode == "nvme-fat-error")
+        disk.seek((backup - table_blocks) * block_size)
+        disk.write(primary)
+        disk.write(header(backup, 1, backup - table_blocks))
+
+
+def make_fat32_fixture(disk, start: int, sectors: int, cyclic: bool) -> None:
+    block_size = 512
+    reserved = 32
+    fat_sectors = 550
+    data = start + reserved + 2 * fat_sectors
+
+    def write_sector(lba: int, content: bytes) -> None:
+        disk.seek(lba * block_size)
+        disk.write(content)
+
+    boot = bytearray(block_size)
+    boot[:11] = b"\xeb\x58\x90SYSVOID "
+    struct.pack_into("<HBHBHHBHHHII", boot, 11, block_size, 1, reserved, 2, 0, 0, 0xF8, 0, 63, 255, start, sectors)
+    struct.pack_into("<IHHIHH", boot, 36, fat_sectors, 0, 0, 2, 1, 6)
+    struct.pack_into("<BBBI11s8s", boot, 64, 0x80, 0, 0x29, 1, b"SYSVOIDTEST", b"FAT32   ")
+    boot[510:] = b"\x55\xaa"
+    write_sector(start, boot)
+    write_sector(start + 6, boot)
+
+    fsinfo = bytearray(block_size)
+    struct.pack_into("<I", fsinfo, 0, 0x41615252)
+    struct.pack_into("<IIII", fsinfo, 484, 0x61417272, 0xFFFFFFFF, 0xFFFFFFFF, 0xAA550000)
+    write_sector(start + 1, fsinfo)
+    write_sector(start + 7, fsinfo)
+
+    fat = bytearray(block_size)
+    # Root spans clusters 2 and 6. The file spans noncontiguous clusters 3 and 5.
+    struct.pack_into("<7I", fat, 0, 0x0FFFFFF8, 0x0FFFFFFF, 6, 5, 0,
+                     3 if cyclic else 0x0FFFFFFF, 0x0FFFFFFF)
+    write_sector(start + reserved, fat)
+    write_sector(start + reserved + fat_sectors, fat)
+
+    first_root = bytearray(block_size)
+    first_root[::32] = b"\xe5" * (block_size // 32)
+    write_sector(data, first_root)
+    entry = bytearray(block_size)
+    entry[:11] = b"SYSVOID TXT"
+    entry[11] = 0x20
+    struct.pack_into("<HI", entry, 26, 3, 1024)
+    write_sector(data + 4, entry)
+    for index, cluster in enumerate((3, 5)):
+        content = bytes(((offset * 37) & 0xff) ^ index ^ 0xA5 for offset in range(block_size))
+        write_sector(data + cluster - 2, content)
 
 
 def smoke(
@@ -129,6 +230,13 @@ def smoke(
                 executable.parent.mkdir()
                 shutil.copyfile(program, executable)
             boot_media = ["-drive", "format=raw,file=fat:rw:esp"]
+        nvme_media = []
+        if mode in ("nvme", "nvme-gpt-error", "nvme-fat-error"):
+            make_nvme_fixture(work / "nvme.img", mode)
+            nvme_media = [
+                "-drive", "if=none,id=nvme-disk,format=raw,readonly=on,file=nvme.img",
+                "-device", "nvme,drive=nvme-disk,serial=sysvoid-test",
+            ]
         shutil.copyfile(code, work / "code.fd")
         shutil.copyfile(variables, work / "vars.fd")
         log = work / "serial.log"
@@ -138,6 +246,7 @@ def smoke(
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd",
             *boot_media,
+            *nvme_media,
             "-vga", "std", "-display", "none",
             "-serial", "file:serial.log", "-monitor", "none", "-qmp", "stdio",
             "-nic", "none", "-no-reboot",
@@ -152,11 +261,13 @@ def smoke(
                     if log.exists():
                         output = log.read_bytes()
                     outcome = boot_outcome(output, mode)
-                    if outcome and all(
-                        marker in output for marker in (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, TIMER, PCI_DISPLAY, PCI_STORAGE)
-                    ):
+                    markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
+                    if mode not in ("nvme-gpt-error", "nvme-fat-error"):
+                        markers += (TIMER,)
+                    if outcome and all(marker in output for marker in markers):
                         verify_display(process, work / "screen.ppm")
-                        print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
+                        if mode not in ("nvme-gpt-error", "nvme-fat-error"):
+                            print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
                         print(f"PASS: {outcome}")
                         return
                     if process.poll() is not None:
@@ -202,6 +313,12 @@ def main() -> None:
                              const="missing", help="Verify boot behavior without an ELF")
     expectation.add_argument("--expect-preemption", dest="mode", action="store_const",
                              const="preemption", help="Verify the preemption-self-test build")
+    expectation.add_argument("--expect-nvme", dest="mode", action="store_const", const="nvme",
+                             help="Verify a native read from a disposable emulated NVMe disk")
+    expectation.add_argument("--expect-nvme-gpt-error", dest="mode", action="store_const",
+                             const="nvme-gpt-error", help="Verify rejection of a corrupt GPT")
+    expectation.add_argument("--expect-nvme-fat-error", dest="mode", action="store_const",
+                             const="nvme-fat-error", help="Verify rejection of a cyclic FAT32 chain")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     if args.iso_usb and args.iso is None:
