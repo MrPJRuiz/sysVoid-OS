@@ -30,6 +30,8 @@ def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
         if ppm.readline().strip() != b"P6":
             raise SystemExit("QEMU screenshot is not a binary PPM")
         width, height = map(int, ppm.readline().split())
+        if width < 1920 or height < 1080:
+            raise SystemExit(f"QEMU framebuffer is below 1920x1080: {width}x{height}")
         if ppm.readline().strip() != b"255":
             raise SystemExit("QEMU screenshot is not 8-bit RGB")
         pixels = ppm.read()

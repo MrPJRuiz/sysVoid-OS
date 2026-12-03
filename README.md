@@ -21,7 +21,7 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 
 ## Status
 
-The first-boot prototype targets x86-64 UEFI with Rust 1.100.1. It exits UEFI boot services, writes a serial marker from the kernel, and draws a cyan stripe on compatible firmware framebuffers. See the [platform notes](docs/platform.md) for the graphics design and hardware validation status.
+The first-boot prototype targets x86-64 UEFI with Rust 1.100.1. It exits UEFI boot services, writes a serial marker from the kernel, and draws a cyan stripe on compatible firmware framebuffers at 1920 × 1080 or higher. If firmware offers no suitable mode, the kernel still boots with serial diagnostics where available. See the [platform notes](docs/platform.md) for the graphics design and hardware validation status.
 
 ### Build and smoke test
 

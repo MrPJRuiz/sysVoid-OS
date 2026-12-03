@@ -34,7 +34,9 @@ pub struct BootServices {
     header: [u64; 3],
     before_get_memory_map: [usize; 4],
     get_memory_map: GetMemoryMap,
-    before_handle_protocol: [usize; 11],
+    allocate_pool: usize,
+    pub free_pool: extern "efiapi" fn(*mut c_void) -> Status,
+    before_handle_protocol: [usize; 9],
     handle_protocol: Protocol,
     before_exit_boot_services: [usize; 9],
     exit_boot_services: extern "efiapi" fn(*mut c_void, usize) -> Status,
@@ -45,6 +47,7 @@ pub struct BootServices {
 const _: () = {
     assert!(core::mem::offset_of!(SystemTable, boot_services) == 96);
     assert!(core::mem::offset_of!(BootServices, get_memory_map) == 56);
+    assert!(core::mem::offset_of!(BootServices, free_pool) == 72);
     assert!(core::mem::offset_of!(BootServices, handle_protocol) == 152);
     assert!(core::mem::offset_of!(BootServices, exit_boot_services) == 232);
     assert!(core::mem::offset_of!(BootServices, locate_protocol) == 320);

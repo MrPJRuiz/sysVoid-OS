@@ -1,4 +1,9 @@
-use crate::uefi::{self, BootServices, Guid, SystemTable};
+use core::ptr::null_mut;
+
+use crate::uefi::{self, BootServices, Guid, Status, SystemTable};
+
+const MIN_WIDTH: u32 = 1920;
+const MIN_HEIGHT: u32 = 1080;
 
 const GOP: Guid = Guid(
     0x9042a9de,
@@ -9,7 +14,10 @@ const GOP: Guid = Guid(
 
 #[repr(C)]
 struct GraphicsOutput {
-    methods: [usize; 3],
+    query_mode:
+        extern "efiapi" fn(*mut GraphicsOutput, u32, *mut usize, *mut *mut ModeInfo) -> Status,
+    set_mode: extern "efiapi" fn(*mut GraphicsOutput, u32) -> Status,
+    blt: usize,
     mode: *const Mode,
 }
 
@@ -33,6 +41,15 @@ struct ModeInfo {
     stride: u32,
 }
 
+impl ModeInfo {
+    fn supported(&self) -> bool {
+        self.width >= MIN_WIDTH
+            && self.height >= MIN_HEIGHT
+            && self.stride >= self.width
+            && matches!(self.format, 0 | 1)
+    }
+}
+
 pub struct Framebuffer {
     base: *mut u32,
     width: usize,
@@ -47,16 +64,42 @@ impl Framebuffer {
         services: *const BootServices,
     ) -> Option<Self> {
         let interface = unsafe { uefi::find_protocol(table, services, &GOP)? };
-        let mode = unsafe { (*interface.cast::<GraphicsOutput>()).mode.as_ref()? };
+        let output = interface.cast::<GraphicsOutput>();
+        let max_mode = unsafe { (*output).mode.as_ref()?.max_mode };
+        if let Some(framebuffer) = unsafe { Self::active(output) } {
+            return Some(framebuffer);
+        }
+
+        for index in 0..max_mode {
+            let mut size = 0;
+            let mut info = null_mut();
+            let status = unsafe { ((*output).query_mode)(output, index, &mut size, &mut info) };
+            if status != 0 || info.is_null() {
+                continue;
+            }
+
+            let supported =
+                size >= core::mem::size_of::<ModeInfo>() && unsafe { (*info).supported() };
+            // QueryMode allocates the information buffer from the firmware pool.
+            unsafe { ((*services).free_pool)(info.cast()) };
+            if supported && unsafe { ((*output).set_mode)(output, index) } == 0 {
+                if let Some(framebuffer) = unsafe { Self::active(output) } {
+                    return Some(framebuffer);
+                }
+            }
+        }
+        None
+    }
+
+    unsafe fn active(output: *const GraphicsOutput) -> Option<Self> {
+        let mode = unsafe { (*output).mode.as_ref()? };
         if mode.info_size < core::mem::size_of::<ModeInfo>() {
             return None;
         }
         let info = unsafe { mode.info.as_ref()? };
-        let blue_first = match info.format {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
+        if !info.supported() {
+            return None;
+        }
         let (width, height, stride) = (
             info.width as usize,
             info.height as usize,
@@ -64,10 +107,7 @@ impl Framebuffer {
         );
         let base = mode.framebuffer_base as usize;
         let bytes = stride.checked_mul(height)?.checked_mul(4)?;
-        if width == 0
-            || height == 0
-            || stride < width
-            || base == 0
+        if base == 0
             || base % 4 != 0
             || bytes > mode.framebuffer_size
             || bytes > isize::MAX as usize
@@ -80,7 +120,7 @@ impl Framebuffer {
             width,
             height,
             stride,
-            blue_first,
+            blue_first: info.format == 1,
         })
     }
 

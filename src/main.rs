@@ -40,7 +40,7 @@ fn kernel_main(framebuffer: Option<framebuffer::Framebuffer>) -> ! {
         framebuffer.paint();
         serial::write(b"sysVoid: painted GOP framebuffer\r\n");
     } else {
-        serial::write(b"sysVoid: no supported linear GOP framebuffer\r\n");
+        serial::write(b"sysVoid: no supported GOP framebuffer at 1920x1080 or higher\r\n");
     }
     halt()
 }

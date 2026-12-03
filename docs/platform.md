@@ -15,7 +15,7 @@ Versions checked December 3, 2026. The build pins the newest stable Rust release
 
 The first supported architecture is x86-64 with 64-bit UEFI firmware. Both Intel and AMD CPUs are in scope. The first image keeps the baseline x86-64 instruction set so later CPU feature requirements can be driven by measured needs. The layout is UEFI-only and has no 32-bit boot path.
 
-For early display output, sysVoid discovers the firmware's active linear GOP mode and saves its address, dimensions, row pitch, and pixel format before handing control to the kernel. The CPU writes the boot graphic after firmware services exit. A GOP mode exposed by the firmware can be backed by integrated or discrete graphics. The prototype handles the standard 32-bit RGB and BGR formats. Without a usable mode, it continues to the kernel with serial diagnostics where a COM1 UART is available.
+For early display output, sysVoid keeps the firmware's active linear GOP mode if it is at least 1920 × 1080, or selects a compatible mode meeting that minimum and saves its address, dimensions, row pitch, and pixel format before handing control to the kernel. The CPU writes the boot graphic after firmware services exit. A GOP mode exposed by the firmware can be backed by integrated or discrete graphics. The prototype handles the standard 32-bit RGB and BGR formats. Without a usable mode, it continues to the kernel with serial diagnostics where a COM1 UART is available.
 
 | Hardware | Initial display requirement | Native driver research |
 | --- | --- | --- |
@@ -25,4 +25,4 @@ For early display output, sysVoid discovers the firmware's active linear GOP mod
 
 The upstream Linux kernel modules depend on interfaces sysVoid does not have. Native support needs PCI enumeration, resource mapping, DMA and IOMMU management, interrupts, firmware loading, display mode-setting, and GPU memory and command submission. Develop the shared device infrastructure before selecting one reference PCI device per GPU family. Qualify hybrid graphics separately for output routing and adapter selection.
 
-The hardware matrix should record PCI IDs, firmware revision, physical display output, basic boot, native mode-setting, and acceleration separately. The QEMU 11.1.4 smoke test with OVMF stable202611 verified the firmware handoff and the 1280 × 800 emulated boot graphic. Hardware validation is pending for every physical GPU family. The prototype boots with Secure Boot disabled. Signing and the Secure Boot release chain are future work.
+The hardware matrix should record PCI IDs, firmware revision, physical display output, basic boot, native mode-setting, and acceleration separately. The QEMU 11.1.4 smoke test with OVMF stable202611 verified the firmware handoff and the 1920 × 1080 emulated boot graphic. Hardware validation is pending for every physical GPU family. The prototype boots with Secure Boot disabled. Signing and the Secure Boot release chain are future work.
