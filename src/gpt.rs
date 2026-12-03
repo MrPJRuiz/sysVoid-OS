@@ -79,12 +79,31 @@ pub fn find_partitions(
         #[cfg(feature = "nvme-write-self-test")]
         scratch: None,
     };
+    let mut occupied = [None::<Partition>; MAX_ENTRIES];
+    let mut used = 0;
     for index in 0..table_blocks {
         read(start + index, &mut block)?;
         let bytes = (length - index as usize * BLOCK_SIZE).min(BLOCK_SIZE);
         crc = crc32_extend(crc, &block[..bytes]);
         for entry in block[..bytes].chunks_exact(ENTRY_SIZE) {
             let kind: [u8; 16] = entry[..16].try_into().unwrap();
+            if kind == [0; 16] {
+                continue;
+            }
+            let first = qword(entry, 32);
+            let last = qword(entry, 40);
+            if first < first_usable || first > last || last > last_usable {
+                return Err(b"GPT partition exceeds usable disk bounds");
+            }
+            if occupied[..used]
+                .iter()
+                .flatten()
+                .any(|other| first <= other.last && other.first <= last)
+            {
+                return Err(b"GPT partitions overlap");
+            }
+            occupied[used] = Some(Partition { first, last });
+            used += 1;
             let partition = match kind {
                 EFI_SYSTEM_PARTITION => &mut partitions.efi,
                 LINUX_FILESYSTEM => &mut partitions.linux,
@@ -92,11 +111,7 @@ pub fn find_partitions(
                 SYSVOID_TEST_PARTITION => &mut partitions.scratch,
                 _ => continue,
             };
-            let first = qword(entry, 32);
-            let last = qword(entry, 40);
-            if first_usable <= first && first <= last && last <= last_usable {
-                partition.get_or_insert(Partition { first, last });
-            }
+            partition.get_or_insert(Partition { first, last });
         }
     }
     if !crc != table_crc {

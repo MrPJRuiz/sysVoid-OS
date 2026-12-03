@@ -28,7 +28,7 @@ def main() -> None:
 
     cases = {
         "nvme-self-test": [
-            ("nvme", []), ("nvme-gpt-error", []), ("nvme-fat-error", []),
+            ("nvme", []), ("nvme-gpt-overlap", []), ("nvme-gpt-error", []), ("nvme-fat-error", []),
             *(("nvme-ext4-error", ["--ext4-damage", kind])
               for kind in ("superblock", "group", "inode", "directory")),
         ],
