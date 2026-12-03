@@ -14,6 +14,8 @@ import uuid
 import zlib
 from pathlib import Path
 
+from journal_fixture import make_journal_fixture
+
 ROOT = Path(__file__).resolve().parents[1]
 EXT4_READ = b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4"
 EXT4_ERRORS = {
@@ -28,8 +30,11 @@ NVME_WRITE = b"sysVoid: native NVMe write, flush, and guard-sector readback veri
 NVME_WRITE_GUARD = b"sysVoid: NVMe probe failed: NVMe write fixture signature or guard-sector mismatch"
 WRITE_MODES = ("nvme-write", "ext4-write")
 WRITE_GUARD_MODES = ("nvme-write-guard", "ext4-write-guard")
-NVME_FAILURE_MODES = ("nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", *WRITE_GUARD_MODES)
-NVME_MODES = ("nvme", *WRITE_MODES, *NVME_FAILURE_MODES)
+JOURNAL_MODES = ("ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt")
+JOURNAL_COMMITTED = b"sysVoid: JBD2 recovered committed file data in memory"
+JOURNAL_UNCOMMITTED = b"sysVoid: JBD2 ignored uncommitted file data"
+NVME_FAILURE_MODES = ("ext4-journal-corrupt", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", *WRITE_GUARD_MODES)
+NVME_MODES = frozenset(("nvme", *WRITE_MODES, *JOURNAL_MODES, *NVME_FAILURE_MODES))
 SCRATCH_START = 140_000
 EXT4_START = 73_728
 EXT4_SECTORS = 65_536
@@ -98,6 +103,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
         fault = INVALID_OPCODE.search(output)
         if fault and int(fault[1], 16) != 0:
             return "invalid-opcode handler reported the faulting instruction"
+    elif mode == "ext4-journal-corrupt":
+        if b"sysVoid: NVMe probe failed: JBD2 data checksum mismatch" in output:
+            return "JBD2 rejected corrupted transaction data"
     elif mode in WRITE_GUARD_MODES:
         if EXT4_READ in output and NVME_WRITE_GUARD in output and NVME_WRITE not in output and EXT4_WRITE not in output:
             return "NVMe refused writes without the scratch-partition signature"
@@ -137,6 +145,15 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 forced = (b"1", b"preempted")
                 if forced in events and events.index(forced) < events.index((b"2", b"yielded")) < events.index((b"1", b"yielded")):
                     return "timer preempted a busy ring-3 task and another task ran before it yielded"
+            elif mode == "ext4-journal-tail":
+                if JOURNAL_COMMITTED in output:
+                    return "latest committed JBD2 data survived a later uncommitted transaction"
+            elif mode == "ext4-journal":
+                if JOURNAL_COMMITTED in output:
+                    return "committed JBD2 transaction recovered in memory, matching e2fsck"
+            elif mode == "ext4-journal-uncommitted":
+                if JOURNAL_UNCOMMITTED in output:
+                    return "uncommitted JBD2 transaction ignored, matching e2fsck"
             elif mode == "ext4-write":
                 if EXT4_READ in output and EXT4_WRITE in output:
                     return "ext4 file overwrite persisted; e2fsck and full disk comparison passed"
@@ -200,8 +217,10 @@ def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
             primary[56] ^= 1
         disk.write(primary)
         make_fat32_fixture(disk, esp_start, esp_sectors, mode == "nvme-fat-error")
-        if mode in ("nvme", "nvme-ext4-error") or write_mode:
+        if mode in ("nvme", "nvme-ext4-error", *JOURNAL_MODES) or write_mode:
             ext4 = make_ext4_fixture(path.parent, root_sectors, ext4_damage if mode == "nvme-ext4-error" else None)
+            if mode in JOURNAL_MODES:
+                make_journal_fixture(ext4, mode, ext4_tool("debugfs"), ext4_tool("e2fsck"))
             disk.seek(root_start * block_size)
             with ext4.open("rb") as source:
                 shutil.copyfileobj(source, disk)
@@ -393,6 +412,9 @@ def smoke(
             writable = mode in (*WRITE_MODES, *WRITE_GUARD_MODES)
             if writable:
                 expected_disk_digest = expected_write_digest(path, mode)
+            elif mode in JOURNAL_MODES:
+                with path.open("rb") as disk:
+                    expected_disk_digest = hashlib.file_digest(disk, "sha256").digest()
             access = "cache=writeback" if writable else "readonly=on"
             serial = "sysvoid-write-test" if writable else "sysvoid-test"
             nvme_media = [
@@ -499,6 +521,14 @@ def main() -> None:
                              const="ext4-write", help="Verify a guarded overwrite inside an existing ext4 file")
     expectation.add_argument("--expect-ext4-write-guard", dest="mode", action="store_const",
                              const="ext4-write-guard", help="Verify ext4 refuses writes without the fixture marker")
+    expectation.add_argument("--expect-ext4-journal", dest="mode", action="store_const",
+                             const="ext4-journal", help="Verify committed JBD2 recovery in memory")
+    expectation.add_argument("--expect-ext4-journal-uncommitted", dest="mode", action="store_const",
+                             const="ext4-journal-uncommitted", help="Verify ignoring uncommitted data")
+    expectation.add_argument("--expect-ext4-journal-corrupt", dest="mode", action="store_const",
+                             const="ext4-journal-corrupt", help="Verify rejection of corrupted journal data")
+    expectation.add_argument("--expect-ext4-journal-tail", dest="mode", action="store_const",
+                             const="ext4-journal-tail", help="Verify an uncommitted tail cannot overwrite committed data")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     if args.iso_usb and args.iso is None:

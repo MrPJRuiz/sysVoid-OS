@@ -6,7 +6,7 @@ The bootable ISO is a live developer preview. It boots the kernel and the two-ta
 
 The first installed-system target is GPT with a FAT32 EFI System Partition and an ext4 root partition. The FAT32 partition holds the UEFI boot files. The ext4 partition will hold the installed system and local user data.
 
-The ext4 reader currently supports clean filesystems with 4 KiB blocks, 256-byte inodes, 64-byte group descriptors, and CRC32C metadata checksums. It validates the superblock, group descriptors, inodes, and linear directory blocks. The first implementation reads regular files from the root directory using extents stored in the inode. Indexed directories, external extent trees, sparse files, journal replay, and writes remain pending.
+The ext4 reader currently supports clean filesystems with 4 KiB blocks, 256-byte inodes, 64-byte group descriptors, and CRC32C metadata checksums. It validates the superblock, group descriptors, inodes, and linear directory blocks. The first implementation reads regular files from the root directory using extents stored in the inode. Indexed directories, external extent trees, sparse files, and general-purpose journal replay and writes remain pending.
 
 ## Installer and local sign-in
 
@@ -71,6 +71,20 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 ```
 
 Use `--expect-ext4-write-guard` to verify the entire disk stays unchanged when the fixture marker is invalid. This test covers an existing data extent. Creating, deleting, or resizing files still requires allocation metadata updates and journal recovery.
+
+### Read-only ext4 journal recovery test
+
+The `ext4-journal-self-test` build reads the internal JBD2 journal on an ext4 fixture marked for recovery. It checks the journal superblock, descriptor, commit, and journal data CRC32C before overlaying committed data for one file block in memory. A later uncommitted transaction leaves the earlier committed data in place. The normal ext4 reader still rejects volumes that need recovery. The reader processes a bounded log with one 64-bit checksum-v3 tag per transaction, all targeting the test file block. Revocations and fast commits are outside this subset.
+
+The harness independently replays a copy using `e2fsck` and compares the recovered file contents. QEMU attaches the original fixture read-only, and a full-image digest verifies it stayed unchanged.
+
+```sh
+cargo build --release --locked --offline --features ext4-journal-self-test --target-dir target/ext4-journal-self-test
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/ext4-journal-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-ext4-journal
+```
+
+Use `--expect-ext4-journal-uncommitted` to confirm that data without a commit record is ignored, or `--expect-ext4-journal-corrupt` to confirm that data with a bad checksum is rejected. Use `--expect-ext4-journal-tail` to check that an uncommitted tail leaves earlier committed data intact. Persisting replay on disk and handling revocations and multiple target blocks are later milestones.
 
 ## NVMe TRIM plan
 

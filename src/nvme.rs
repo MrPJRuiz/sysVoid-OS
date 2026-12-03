@@ -161,13 +161,19 @@ impl BlockIo<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "nvme-write-self-test")]
+    #[cfg(all(
+        feature = "nvme-write-self-test",
+        not(feature = "ext4-journal-self-test")
+    ))]
     fn write(&mut self, lba: u64, block: &[u8; BLOCK_SIZE]) -> Result<(), &'static [u8]> {
         self.data.copy_bytes(block);
         self.transfer(0x01, lba) // NVM Write.
     }
 
-    #[cfg(feature = "nvme-write-self-test")]
+    #[cfg(all(
+        feature = "nvme-write-self-test",
+        not(feature = "ext4-journal-self-test")
+    ))]
     fn flush(&mut self) -> Result<(), &'static [u8]> {
         self.queue
             .submit(self.registers, command(0x00, NAMESPACE, 0, 0, 0))
@@ -191,7 +197,10 @@ impl BlockIo<'_> {
     }
 }
 
-#[cfg(feature = "nvme-write-self-test")]
+#[cfg(all(
+    feature = "nvme-write-self-test",
+    not(feature = "ext4-journal-self-test")
+))]
 fn check_scratch(
     io: &mut BlockIo<'_>,
     scratch: gpt::Partition,
@@ -217,7 +226,8 @@ fn check_scratch(
 
 #[cfg(all(
     feature = "nvme-write-self-test",
-    not(feature = "ext4-write-self-test")
+    not(feature = "ext4-write-self-test"),
+    not(feature = "ext4-journal-self-test")
 ))]
 fn verify_scratch_write(
     io: &mut BlockIo<'_>,
@@ -231,7 +241,10 @@ fn verify_scratch_write(
     Ok(())
 }
 
-#[cfg(feature = "ext4-write-self-test")]
+#[cfg(all(
+    feature = "ext4-write-self-test",
+    not(feature = "ext4-journal-self-test")
+))]
 fn verify_ext4_overwrite(
     io: &mut BlockIo<'_>,
     root: gpt::Partition,
@@ -294,7 +307,10 @@ fn run_storage_probe(
     registers.write(CC, (4 << 20) | (6 << 16) | 1);
     registers.wait_ready(true)?;
 
-    #[cfg(feature = "nvme-write-self-test")]
+    #[cfg(all(
+        feature = "nvme-write-self-test",
+        not(feature = "ext4-journal-self-test")
+    ))]
     {
         // Identify Controller (CNS 1). Arm writes only for the named QEMU fixture.
         admin.submit(registers, command(0x06, 0, data.address(), 1, 0))?;
@@ -355,36 +371,74 @@ fn run_storage_probe(
     let root = partitions
         .linux
         .ok_or(b"GPT has no usable Linux filesystem partition" as &[u8])?;
-    let mut file = [0; 8193];
-    let count = ext4::read_root_file(root, b"SYSVOID.TXT", &mut file, &mut read_block)?;
-    if count != file.len()
-        || !file.iter().copied().enumerate().all(|(index, byte)| {
-            byte == (index as u8).wrapping_mul(41) ^ (index / 4096) as u8 ^ 0x5a
-        })
+    #[cfg(feature = "ext4-journal-self-test")]
+    verify_journal(root, &mut read_block)?;
+    #[cfg(not(feature = "ext4-journal-self-test"))]
     {
-        return Err(b"ext4 file did not match the QEMU fixture");
-    }
-    serial::write(
-        b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4\r\n",
-    );
-
-    #[cfg(feature = "nvme-write-self-test")]
-    {
-        let scratch = partitions
-            .scratch
-            .ok_or(b"GPT has no usable NVMe write fixture partition" as &[u8])?;
-        if scratch.last - scratch.first != 2
-            || scratch.first <= partition.last
-            || scratch.first <= root.last
+        let mut file = [0; 8193];
+        let count = ext4::read_root_file(root, b"SYSVOID.TXT", &mut file, &mut read_block)?;
+        if count != file.len()
+            || !file.iter().copied().enumerate().all(|(index, byte)| {
+                byte == (index as u8).wrapping_mul(41) ^ (index / 4096) as u8 ^ 0x5a
+            })
         {
-            return Err(b"invalid NVMe write fixture partition bounds");
+            return Err(b"ext4 file did not match the QEMU fixture");
         }
-        check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
-        #[cfg(feature = "ext4-write-self-test")]
-        verify_ext4_overwrite(&mut blocks, root, scratch, file)?;
-        #[cfg(not(feature = "ext4-write-self-test"))]
-        verify_scratch_write(&mut blocks, scratch)?;
+        serial::write(
+            b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4\r\n",
+        );
+
+        #[cfg(all(
+            feature = "nvme-write-self-test",
+            not(feature = "ext4-journal-self-test")
+        ))]
+        {
+            let scratch = partitions
+                .scratch
+                .ok_or(b"GPT has no usable NVMe write fixture partition" as &[u8])?;
+            if scratch.last - scratch.first != 2
+                || scratch.first <= partition.last
+                || scratch.first <= root.last
+            {
+                return Err(b"invalid NVMe write fixture partition bounds");
+            }
+            check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
+            #[cfg(all(
+                feature = "ext4-write-self-test",
+                not(feature = "ext4-journal-self-test")
+            ))]
+            verify_ext4_overwrite(&mut blocks, root, scratch, file)?;
+            #[cfg(not(feature = "ext4-write-self-test"))]
+            verify_scratch_write(&mut blocks, scratch)?;
+        }
     }
+
+    Ok(())
+}
+
+#[cfg(feature = "ext4-journal-self-test")]
+fn verify_journal(
+    root: gpt::Partition,
+    read: impl FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]>,
+) -> Result<(), &'static [u8]> {
+    let mut file = [0; 8193];
+    let committed = ext4::read_journal_fixture(root, &mut file, read)?;
+    for (index, byte) in file.into_iter().enumerate() {
+        let expected = if committed && (4096..8192).contains(&index) {
+            (index as u8).wrapping_mul(79) ^ 0x33
+        } else {
+            (index as u8).wrapping_mul(41) ^ (index / 4096) as u8 ^ 0x5a
+        };
+        if byte != expected {
+            return Err(b"JBD2 recovered file did not match its expected contents");
+        }
+    }
+    let marker: &[u8] = if committed {
+        b"sysVoid: JBD2 recovered committed file data in memory\r\n"
+    } else {
+        b"sysVoid: JBD2 ignored uncommitted file data\r\n"
+    };
+    serial::write(marker);
     Ok(())
 }
 

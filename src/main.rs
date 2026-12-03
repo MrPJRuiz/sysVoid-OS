@@ -17,6 +17,8 @@ mod framebuffer;
 #[cfg(feature = "nvme-self-test")]
 mod gpt;
 mod hardware;
+#[cfg(feature = "ext4-journal-self-test")]
+mod jbd2;
 mod memory;
 #[cfg(feature = "nvme-self-test")]
 mod nvme;

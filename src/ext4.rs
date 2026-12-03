@@ -21,6 +21,8 @@ struct Volume {
     inodes_per_group: u32,
     blocks_per_group: u32,
     checksum_seed: u32,
+    #[cfg(feature = "ext4-journal-self-test")]
+    uuid: [u8; 16],
 }
 
 struct Inode {
@@ -33,6 +35,7 @@ struct Inode {
 impl Volume {
     fn read(
         partition: Partition,
+        recovery: bool,
         sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
     ) -> Result<Self> {
         let mut superblock = [0; 1024];
@@ -64,14 +67,21 @@ impl Volume {
         let compatible = dword(&superblock, 0x5c);
         let incompatible = dword(&superblock, 0x60);
         let read_only = dword(&superblock, 0x64);
-        // File types, extents, and 64-bit descriptors. Recovery is excluded.
-        if incompatible != 0xc2
+        let required = if recovery { 0xc6 } else { 0xc2 };
+        if incompatible != required
             || compatible & !0x2c != 0
             || read_only & !0x46b != 0
             || read_only & 0x400 == 0
             || word(&superblock, 0x3a) != 1
         {
             return Err(b"ext4 volume is dirty or uses unsupported features");
+        }
+        if recovery
+            && (compatible & 4 == 0
+                || dword(&superblock, 0xe0) != 8
+                || dword(&superblock, 0xe4) != 0)
+        {
+            return Err(b"unsupported ext4 internal journal");
         }
         let blocks =
             u64::from(dword(&superblock, 4)) | (u64::from(dword(&superblock, 0x150)) << 32);
@@ -97,6 +107,8 @@ impl Volume {
             inodes_per_group,
             blocks_per_group,
             checksum_seed: crc32c(!0, &superblock[0x68..0x78]),
+            #[cfg(feature = "ext4-journal-self-test")]
+            uuid: superblock[0x68..0x78].try_into().unwrap(),
         })
     }
 
@@ -269,14 +281,17 @@ impl Volume {
     }
 }
 
-#[cfg(feature = "ext4-write-self-test")]
+#[cfg(all(
+    feature = "ext4-write-self-test",
+    not(feature = "ext4-journal-self-test")
+))]
 pub fn existing_file_sector(
     partition: Partition,
     name: &[u8],
     logical_sector: u32,
     mut sector: impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
 ) -> Result<u64> {
-    let volume = Volume::read(partition, &mut sector)?;
+    let volume = Volume::read(partition, false, &mut sector)?;
     let mut block = [0; BLOCK_SIZE];
     let inode = volume.root_file(name, &mut block, &mut sector)?;
     let logical_sector = u64::from(logical_sector);
@@ -288,13 +303,14 @@ pub fn existing_file_sector(
     Ok(partition.first + physical * SECTORS_PER_BLOCK + logical_sector % SECTORS_PER_BLOCK)
 }
 
+#[cfg(not(feature = "ext4-journal-self-test"))]
 pub fn read_root_file(
     partition: Partition,
     name: &[u8],
     output: &mut [u8],
     mut sector: impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
 ) -> Result<usize> {
-    let volume = Volume::read(partition, &mut sector)?;
+    let volume = Volume::read(partition, false, &mut sector)?;
     let mut block = [0; BLOCK_SIZE];
     let inode = volume.root_file(name, &mut block, &mut sector)?;
     if inode.size > output.len() as u64 {
@@ -306,6 +322,41 @@ pub fn read_root_file(
         chunk.copy_from_slice(&block[..chunk.len()]);
     }
     Ok(len)
+}
+
+#[cfg(feature = "ext4-journal-self-test")]
+pub fn read_journal_fixture(
+    partition: Partition,
+    output: &mut [u8; 8193],
+    mut sector: impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+) -> Result<bool> {
+    let volume = Volume::read(partition, true, &mut sector)?;
+    let mut block = [0; BLOCK_SIZE];
+    let inode = volume.root_file(b"SYSVOID.TXT", &mut block, &mut sector)?;
+    if inode.size != output.len() as u64 {
+        return Err(b"JBD2 test file has unexpected length");
+    }
+    for (logical, chunk) in output.chunks_mut(BLOCK_SIZE).enumerate() {
+        volume.file_block(&inode, logical as u32, &mut block, &mut sector)?;
+        chunk.copy_from_slice(&block[..chunk.len()]);
+    }
+
+    let target = volume.file_block_address(&inode, 1)?;
+    let journal = volume.inode(8, &mut block, &mut sector)?;
+    if journal.mode != REGULAR || !journal.size.is_multiple_of(BLOCK_SIZE as u64) {
+        return Err(b"unsupported ext4 journal inode");
+    }
+    let committed = crate::jbd2::recover_block(
+        target,
+        journal.size / BLOCK_SIZE as u64,
+        &volume.uuid,
+        &mut block,
+        |logical, block| volume.file_block(&journal, logical, block, &mut sector),
+    )?;
+    if committed {
+        output[BLOCK_SIZE..BLOCK_SIZE * 2].copy_from_slice(&block);
+    }
+    Ok(committed)
 }
 
 fn directory_lookup(root: &Inode, block: &[u8; BLOCK_SIZE], name: &[u8]) -> Result<Option<u32>> {
@@ -343,7 +394,7 @@ fn dword(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
-fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
     for &byte in bytes {
         crc ^= u32::from(byte);
         for _ in 0..8 {
