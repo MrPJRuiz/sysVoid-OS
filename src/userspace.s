@@ -2,7 +2,7 @@
 
 .globl sysvoid_enter_user
 sysvoid_enter_user:
-    // Preserve the caller's nonvolatile state across the ring-3 run.
+    // Preserve the kernel ABI's nonvolatile state while the task is active.
     push rbx
     push rbp
     push rdi
@@ -14,60 +14,72 @@ sysvoid_enter_user:
     sub rsp, 520
     fxsave64 [rsp]
     mov [rip + sysvoid_kernel_rsp], rsp
+    mov [rip + sysvoid_running_context], rcx
 
-    fninit
-    ldmxcsr [rip + sysvoid_user_mxcsr]
-    .irp register, xmm0,xmm1,xmm2,xmm3,xmm4,xmm5,xmm6,xmm7,xmm8,xmm9,xmm10,xmm11,xmm12,xmm13,xmm14,xmm15
-        pxor \register, \register
-    .endr
-
-    // The ring-3 program starts with interrupts masked and IOPL zero.
-    push {user_data}
-    push rdx
-    push 2
-    push {user_code}
-    push rcx
-    mov rsi, r8
-    mov rdi, r9
-    xor eax, eax
-    xor ebx, ebx
-    xor ecx, ecx
-    xor edx, edx
-    xor ebp, ebp
-    xor r8d, r8d
-    xor r9d, r9d
-    xor r10d, r10d
-    xor r11d, r11d
-    xor r12d, r12d
-    xor r13d, r13d
-    xor r14d, r14d
-    xor r15d, r15d
+sysvoid_resume_user:
+    mov rsi, [rip + sysvoid_running_context]
+    fxrstor64 [rsi]
+    add rsi, {register_offset}
+    sub rsp, {frame_bytes}
+    mov rdi, rsp
+    mov ecx, {frame_qwords}
+    cld
+    rep movsq
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rbx
+    pop rdx
+    pop rcx
+    pop rax
     iretq
 
 .globl sysvoid_syscall_entry
 sysvoid_syscall_entry:
-    cld
-    push rbp
-    mov rbp, rsp
+    // The CPU pushed RIP, CS, RFLAGS, RSP and SS on the ring-0 stack.
+    push rax
+    push rcx
+    push rdx
     push rbx
-    mov rbx, rax
-    mov rcx, rax
-    mov rdx, rdi
-    mov r8, [rbp + 16]
-    sub rsp, 40
+    push rbp
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rsi, rsp
+    mov rdi, [rip + sysvoid_running_context]
+    fxsave64 [rdi]
+    add rdi, {register_offset}
+    mov ecx, {frame_qwords}
+    cld
+    rep movsq
+    mov rcx, [rip + sysvoid_running_context]
+    sub rsp, 32
     call sysvoid_syscall
-    cmp rbx, 1
-    je sysvoid_leave_user
-    mov rbx, [rbp - 8]
-    mov rsp, rbp
-    pop rbp
-    iretq
+    add rsp, 32 + {frame_bytes}
+    test eax, eax
+    jz sysvoid_resume_user
 
-sysvoid_leave_user:
+    // Yield and exit both return to the suspended kernel invocation.
     mov dx, {kernel_data}
     mov ss, dx
     mov ds, dx
     mov es, dx
+    mov qword ptr [rip + sysvoid_running_context], 0
     mov rsp, [rip + sysvoid_kernel_rsp]
     fxrstor64 [rsp]
     add rsp, 520
@@ -85,8 +97,5 @@ sysvoid_leave_user:
 .p2align 3
 sysvoid_kernel_rsp:
     .quad 0
-
-.section .rdata,"dr"
-.p2align 2
-sysvoid_user_mxcsr:
-    .long 0x1f80
+sysvoid_running_context:
+    .quad 0

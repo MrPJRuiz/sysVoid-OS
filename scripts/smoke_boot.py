@@ -20,11 +20,13 @@ TIMER = b"sysVoid: verified three local APIC timer interrupts"
 ELF_VALIDATED = b"sysVoid: validated external x86-64 ELF"
 ELF_REJECTED = b"sysVoid: rejected boot executable ELF"
 ELF_MISSING = b"sysVoid: could not read boot executable (UEFI status 0x800000000000000e)"
-PAGING = b"sysVoid: switched to kernel-owned page-table root"
-USER_EXIT = (
-    b"sysVoid: ring-3 program exited with status=0x000000000000002a\r\n",
-    b"sysVoid: ring-3 program exited with status=0x0000000000000007\r\n",
-    b"sysVoid: completed two sequential ring-3 launches with reclaimed frames\r\n",
+PAGING = b"sysVoid: switched to kernel-owned page-table roots for two tasks"
+TASK_TRACE = re.compile(
+    rb"sysVoid: task 0x0000000000000001 yielded\r\n"
+    rb"sysVoid: task 0x0000000000000002 yielded\r\n"
+    rb"sysVoid: task 0x0000000000000001 exited with status=0x000000000000002a\r\n"
+    rb"sysVoid: task 0x0000000000000002 exited with status=0x0000000000000007\r\n"
+    rb"sysVoid: completed two cooperative ring-3 tasks with reclaimed frames\r\n"
 )
 USER_PAGE_FAULT = re.compile(
     rb"sysVoid: CPU exception vector=0x000000000000000e error=0x0000000000000005 "
@@ -81,10 +83,10 @@ def boot_outcome(output: bytes, mode: str) -> str | None:
         if ELF_VALIDATED in output and PAGING in output and fault and int(fault[1], 16) and int(fault[2], 16):
             return "ring 3 was denied access to a supervisor page"
     elif (
-        ELF_VALIDATED in output and output.count(PAGING) == 2 and all(marker in output for marker in USER_EXIT)
+        ELF_VALIDATED in output and PAGING in output and TASK_TRACE.search(output)
         and b"sysVoid: CPU exception vector=" not in output
     ):
-        return "two ring-3 launches exited with statuses 42 and 7 and reused reclaimed frames"
+        return "two ring-3 tasks yielded, resumed, exited with statuses 42 and 7, and reclaimed frames"
     return None
 
 

@@ -20,7 +20,21 @@ _start:
     mov [rip + boot_check_result], rax
     cmp [rip + boot_check_result], rbx
     jne 2f
-    mov rdi, rax
+    // Keep task-specific state in a GPR, the stack, and XMM0 across yield.
+    push rax
+    movq xmm0, rax
+    mov eax, 3
+    int 0x80
+    test rax, rax
+    jne 2f
+    pop rdi
+    cmp rdi, rbx
+    jne 2f
+    movq rdx, xmm0
+    cmp rdx, rdi
+    jne 2f
+    cmp [rip + boot_check_result], rdi
+    jne 2f
     jmp 3f
 2:
     mov edi, 1

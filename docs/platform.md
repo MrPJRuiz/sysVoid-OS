@@ -45,17 +45,21 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 The test expects a vector 6 diagnostic with a nonzero instruction pointer. Regular builds omit the deliberate fault.
 
-## Timer and first userspace program
+## Timer and cooperative userspace scheduling
 
 The bootstrap verifies three periodic local APIC interrupts and disables the timer after the probe. It supports the xAPIC MMIO and x2APIC MSR interfaces when firmware leaves the local APIC enabled. The timer rate is uncalibrated.
 
-The kernel creates a four-level page-table root for each launch. It inherits the lower-level firmware mappings for kernel execution with their top-level user permission cleared. The loader maps ELF segments with their requested read, write, and execute permissions, then supplies an unmapped guard page and a writable non-executable stack. The prototype requires NX and an unused PML4 slot 255 in the inherited four-level root. It uses the firmware identity mappings for page-table access.
+The kernel creates a separate four-level page-table root for each task. It inherits the lower-level firmware mappings for kernel execution with their top-level user permission cleared. The loader maps ELF segments with their requested read, write, and execute permissions, then supplies an unmapped guard page and a writable non-executable stack. The prototype requires NX and an unused PML4 slot 255 in the inherited four-level root. It uses the firmware identity mappings for page-table access.
 
 The [boot-check program](../apps/boot-check/main.s) is built separately with the pinned Rust toolchain's `x86_64-unknown-none` target. The UEFI loader reads up to 64 KiB from `\EFI\SYSVOID\BOOTCHK.ELF` on the same volume as the EFI image and closes both file handles before obtaining the final memory map. The kernel parses the bytes after the handoff.
 
 The ELF loader accepts static little-endian x86-64 `ET_EXEC` images linked into the boot program's fixed 2 MiB user range at `0x7f8000000000`. Each loadable segment must be page-aligned in the file and in memory, stay inside the program range, and occupy distinct pages. Writable-executable segments, invalid bounds, and entries outside a file-backed executable segment are rejected. The loader clears each allocated page before copying file-backed bytes, including for BSS-only pages.
 
-Boot-check enters ring 3, verifies initialized data and BSS, uses its stack, and submits a kernel call through interrupt `0x80`. The increment call returns a result to userspace. The exit call returns control to the bootstrap, which restores the previous root and reclaims the task’s frames before launching the second instance. The bootstrap verifies reuse of the first task’s code frame. The QEMU smoke test requires both exits with statuses 42 and 7. This is a single-CPU bootstrap with sequential execution. A scheduler, a general-purpose file system and dynamic linker, timer calibration, general-purpose frame freeing, and full extended CPU state management are later work.
+The bootstrap runs two boot-check tasks in round-robin order. The `int 0x80` interface takes a call number in RAX and one argument in RDI. Call 2 increments its argument and resumes the same task. Call 3 saves the task and yields with RAX set to zero on resume. Call 1 exits with the supplied status. The kernel restores its original page-table root after each yield or exit.
+
+Each context saves the general-purpose registers, the IRETQ frame, and the FXSAVE state. The smoke test checks the exact event order: task 1 yields, task 2 yields, task 1 exits with 42, and task 2 exits with 7. Both tasks check their private data, stack, general-purpose registers, and XMM0 after resuming. The kernel then reclaims both address spaces together and checks that the frame allocator can reuse the first page-table frame.
+
+The scheduler is cooperative and single-CPU. A task that never yields or exits can keep the CPU. Timer-driven preemption, scheduling arbitrary programs, per-task fault recovery, and extended state beyond FXSAVE are later work.
 
 Build the standalone ELF using the README command before running the isolation test. It uses the same launch path, then tries a ring-3 read from a supervisor-only mapping. The smoke test checks that the CPU reported a page-protection fault with the user bit set:
 

@@ -111,7 +111,11 @@ impl UserPages {
         switch_root(self.root);
     }
 
-    pub fn restore_boot_root(self) {
+    pub fn root_address(&self) -> u64 {
+        self.root
+    }
+
+    pub fn restore_boot_root(&self) {
         switch_root(self.previous_root);
     }
 }

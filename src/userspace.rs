@@ -51,20 +51,133 @@ static mut GDT: [u64; 7] = [
     0,
 ];
 
+// Field order matches the software pushes and the CPU's IRETQ frame.
+#[repr(C)]
+#[derive(Default)]
+struct Registers {
+    r15: u64,
+    r14: u64,
+    r13: u64,
+    r12: u64,
+    r11: u64,
+    r10: u64,
+    r9: u64,
+    r8: u64,
+    rdi: u64,
+    rsi: u64,
+    rbp: u64,
+    rbx: u64,
+    rdx: u64,
+    rcx: u64,
+    rax: u64,
+    rip: u64,
+    cs: u64,
+    rflags: u64,
+    rsp: u64,
+    ss: u64,
+}
+
+#[repr(C, align(16))]
+struct Context {
+    fx: [u8; 512],
+    registers: Registers,
+}
+
+impl Context {
+    fn new(pages: &UserPages, input: u64, probe: bool) -> Self {
+        let mut fx = [0; 512];
+        fx[..2].copy_from_slice(&0x037f_u16.to_le_bytes());
+        fx[24..28].copy_from_slice(&0x1f80_u32.to_le_bytes());
+        Self {
+            fx,
+            registers: Registers {
+                rip: pages.entry,
+                cs: u64::from(USER_CODE),
+                rflags: 2, // Interrupts masked, IOPL zero.
+                rsp: pages.stack_top,
+                ss: u64::from(USER_DATA),
+                rdi: input,
+                rsi: if probe { pages.supervisor_alias } else { 0 },
+                ..Registers::default()
+            },
+        }
+    }
+}
+
+const _: () = {
+    assert!(size_of::<Registers>() == 160);
+    assert!(core::mem::offset_of!(Context, registers) == 512);
+};
+
 global_asm!(
     include_str!("userspace.s"),
-    user_data = const USER_DATA,
-    user_code = const USER_CODE,
+    register_offset = const core::mem::offset_of!(Context, registers),
+    frame_bytes = const size_of::<Registers>(),
+    frame_qwords = const size_of::<Registers>() / size_of::<u64>(),
     kernel_data = const KERNEL_DATA,
 );
 
 unsafe extern "efiapi" {
-    fn sysvoid_enter_user(rip: u64, rsp: u64, initial_rsi: u64, initial_rdi: u64) -> u64;
+    fn sysvoid_enter_user(context: *mut Context) -> u32;
     pub fn sysvoid_syscall_entry();
 }
 
+struct Task {
+    pages: UserPages,
+    context: Context,
+    id: u64,
+    expected_status: u64,
+    finished: bool,
+}
+
+impl Task {
+    fn new(
+        frames: &mut FrameAllocator,
+        program: &Executable<'_>,
+        id: u64,
+        input: u64,
+    ) -> Option<Self> {
+        let pages = UserPages::build(frames, program)?;
+        let context = Context::new(&pages, input, cfg!(feature = "user-isolation-self-test"));
+        Some(Self {
+            pages,
+            context,
+            id,
+            expected_status: input + 1,
+            finished: false,
+        })
+    }
+
+    fn dispatch(&mut self) {
+        self.pages.activate();
+        let action = unsafe { sysvoid_enter_user(&mut self.context) };
+        self.pages.restore_boot_root();
+        match action {
+            1 => {
+                self.log(b" exited with status=");
+                serial::write_hex(self.context.registers.rax);
+                serial::write(b"\r\n");
+                if self.context.registers.rax != self.expected_status {
+                    serial::write(b"sysVoid: unexpected ring-3 exit status\r\n");
+                    crate::halt();
+                }
+                self.finished = true;
+            }
+            2 => {
+                self.log(b" yielded\r\n");
+            }
+            _ => crate::halt(),
+        }
+    }
+
+    fn log(&self, message: &[u8]) {
+        serial::write(b"sysVoid: task ");
+        serial::write_hex(self.id);
+        serial::write(message);
+    }
+}
+
 pub fn run(frames: &mut FrameAllocator, image: &[u8]) -> ! {
-    let probe = cfg!(feature = "user-isolation-self-test");
     let Some(program) = Executable::parse(image) else {
         serial::write(b"sysVoid: rejected boot executable ELF\r\n");
         crate::halt();
@@ -73,36 +186,40 @@ pub fn run(frames: &mut FrameAllocator, image: &[u8]) -> ! {
     install_segments();
     crate::exceptions::install();
 
-    let mut first_code_frame = None;
-    for (input, expected_status) in [(41, 42), (6, 7)] {
-        let checkpoint = frames.checkpoint();
-        let Some(pages) = UserPages::build(frames, &program) else {
-            serial::write(b"sysVoid: could not construct a four-level userspace address space\r\n");
+    let checkpoint = frames.checkpoint();
+    let first_root = {
+        let (Some(first), Some(second)) = (
+            Task::new(frames, &program, 1, 41),
+            Task::new(frames, &program, 2, 6),
+        ) else {
+            serial::write(b"sysVoid: could not construct two userspace address spaces\r\n");
             crate::halt();
         };
-        let code_frame = pages.supervisor_alias;
-        if let Some(first) = first_code_frame {
-            if first != code_frame {
-                serial::write(b"sysVoid: sequential launch did not reuse the reclaimed frame\r\n");
-                crate::halt();
-            }
-        } else {
-            first_code_frame = Some(code_frame);
-        }
-        pages.activate();
-        serial::write(b"sysVoid: switched to kernel-owned page-table root\r\n");
-        let alias = if probe { pages.supervisor_alias } else { 0 };
-        let status = unsafe { sysvoid_enter_user(pages.entry, pages.stack_top, alias, input) };
-        pages.restore_boot_root();
-        // The task has exited and its page table is no longer active. All
-        // frames allocated since the checkpoint belonged to that task.
-        unsafe { frames.rewind(checkpoint) };
-        if status != expected_status {
-            serial::write(b"sysVoid: unexpected ring-3 exit status\r\n");
+        if first.pages.supervisor_alias == second.pages.supervisor_alias {
+            serial::write(b"sysVoid: tasks received overlapping code frames\r\n");
             crate::halt();
         }
+        let first_root = first.pages.root_address();
+        let mut tasks = [first, second];
+        serial::write(b"sysVoid: switched to kernel-owned page-table roots for two tasks\r\n");
+        while tasks.iter().any(|task| !task.finished) {
+            for task in tasks.iter_mut().filter(|task| !task.finished) {
+                task.dispatch();
+            }
+        }
+        first_root
+    };
+
+    // Both tasks have exited, and the original root is active again.
+    unsafe { frames.rewind(checkpoint) };
+    if frames
+        .allocate()
+        .is_none_or(|frame| frame.address() != first_root)
+    {
+        serial::write(b"sysVoid: could not reuse reclaimed task frames\r\n");
+        crate::halt();
     }
-    serial::write(b"sysVoid: completed two sequential ring-3 launches with reclaimed frames\r\n");
+    serial::write(b"sysVoid: completed two cooperative ring-3 tasks with reclaimed frames\r\n");
     crate::halt()
 }
 
@@ -150,19 +267,28 @@ fn install_segments() {
 }
 
 #[unsafe(no_mangle)]
-extern "efiapi" fn sysvoid_syscall(number: u64, argument: u64, caller_cs: u64) -> u64 {
-    if caller_cs != u64::from(USER_CODE) {
+extern "efiapi" fn sysvoid_syscall(context: &mut Context) -> u32 {
+    let registers = &mut context.registers;
+    if registers.cs != u64::from(USER_CODE) {
         serial::write(b"sysVoid: unexpected userspace call origin\r\n");
         crate::halt();
     }
-    match number {
+    match registers.rax {
         1 => {
-            serial::write(b"sysVoid: ring-3 program exited with status=");
-            serial::write_hex(argument);
-            serial::write(b"\r\n");
-            argument
+            registers.rax = registers.rdi;
+            1 // Exit to the scheduler.
         }
-        2 => argument.wrapping_add(1),
-        _ => u64::MAX,
+        2 => {
+            registers.rax = registers.rdi.wrapping_add(1);
+            0 // Resume this task.
+        }
+        3 => {
+            registers.rax = 0;
+            2 // Yield to the scheduler.
+        }
+        _ => {
+            registers.rax = u64::MAX;
+            0
+        }
     }
 }
