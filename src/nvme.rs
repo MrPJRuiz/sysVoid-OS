@@ -343,7 +343,8 @@ fn verify_ext4_overwrite(
 
 #[cfg(all(
     feature = "nvme-trim-self-test",
-    not(feature = "ext4-journal-self-test")
+    not(feature = "ext4-journal-self-test"),
+    not(feature = "ext4-trim-self-test")
 ))]
 fn verify_scratch_trim(
     io: &mut BlockIo<'_>,
@@ -385,6 +386,44 @@ fn verify_scratch_trim(
     serial::write(b"sysVoid: NVMe DSM deallocated only the TRIM fixture range; commands=");
     serial::write_hex(u64::from(commands));
     serial::write(b"\r\n");
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "ext4-trim-self-test",
+    not(feature = "ext4-journal-self-test")
+))]
+fn verify_ext4_trim(
+    io: &mut BlockIo<'_>,
+    root: gpt::Partition,
+    scratch: gpt::Partition,
+    limit: u32,
+) -> Result<(), &'static [u8]> {
+    const SIGNATURE: &[u8] = b"SYSVOID EXT4 TRIM FIXTURE V1";
+    let mut marker = [0; BLOCK_SIZE];
+    io.read(scratch.first, &mut marker)?;
+    if !marker.starts_with(SIGNATURE) || marker[SIGNATURE.len()..].iter().any(|&byte| byte != 0) {
+        return Err(b"ext4 TRIM fixture marker mismatch");
+    }
+    let mut request = [0; BLOCK_SIZE];
+    io.read(scratch.first + 1, &mut request)?;
+    if request[8..].iter().any(|&byte| byte != 0) {
+        return Err(b"ext4 TRIM fixture request is malformed");
+    }
+    let candidate = u64::from_le_bytes(request[..8].try_into().unwrap());
+    let lba = ext4::free_block_lba(root, candidate, |lba, buffer| io.read(lba, buffer))?;
+    let sectors = (PAGE_SIZE / BLOCK_SIZE) as u32;
+    for index in 0..u64::from(sectors) {
+        io.read(lba + index, &mut request)?;
+        if request != [0x79; BLOCK_SIZE] {
+            return Err(b"ext4 TRIM fixture free block has unexpected contents");
+        }
+    }
+    io.deallocate(lba, sectors, limit)?;
+    io.flush()?;
+    serial::write(
+        b"sysVoid: NVMe deallocated an ext4 block verified free by its allocation bitmap\r\n",
+    );
     Ok(())
 }
 
@@ -558,7 +597,9 @@ fn run_storage_probe(
         ))]
         {
             let scratch = write_fixture_partition(partitions)?;
-            #[cfg(feature = "nvme-trim-self-test")]
+            #[cfg(feature = "ext4-trim-self-test")]
+            verify_ext4_trim(&mut blocks, root, scratch, trim_limit)?;
+            #[cfg(all(feature = "nvme-trim-self-test", not(feature = "ext4-trim-self-test")))]
             verify_scratch_trim(
                 &mut blocks,
                 scratch,

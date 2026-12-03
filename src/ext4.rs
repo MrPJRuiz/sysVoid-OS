@@ -133,18 +133,12 @@ impl Volume {
         Ok(())
     }
 
-    fn inode(
+    fn group_descriptor<'a>(
         &self,
-        number: u32,
-        block: &mut [u8; BLOCK_SIZE],
+        group: u32,
+        block: &'a mut [u8; BLOCK_SIZE],
         sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
-    ) -> Result<Inode> {
-        if !(1..=self.inodes).contains(&number) {
-            return Err(b"ext4 inode number exceeds the filesystem");
-        }
-        let group = (number - 1) / self.inodes_per_group;
-        let group_start = u64::from(group) * u64::from(self.blocks_per_group);
-        let group_end = (group_start + u64::from(self.blocks_per_group)).min(self.blocks);
+    ) -> Result<&'a [u8]> {
         let descriptor = u64::from(group) * DESCRIPTOR_SIZE as u64;
         self.read_block(1 + descriptor / BLOCK_SIZE as u64, block, sector)?;
         let offset = (descriptor % BLOCK_SIZE as u64) as usize;
@@ -158,6 +152,22 @@ impl Volume {
         if checksum as u16 != expected {
             return Err(b"ext4 group descriptor checksum mismatch");
         }
+        Ok(group_descriptor)
+    }
+
+    fn inode(
+        &self,
+        number: u32,
+        block: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<Inode> {
+        if !(1..=self.inodes).contains(&number) {
+            return Err(b"ext4 inode number exceeds the filesystem");
+        }
+        let group = (number - 1) / self.inodes_per_group;
+        let group_start = u64::from(group) * u64::from(self.blocks_per_group);
+        let group_end = (group_start + u64::from(self.blocks_per_group)).min(self.blocks);
+        let group_descriptor = self.group_descriptor(group, block, sector)?;
         let table = u64::from(dword(group_descriptor, 8))
             | (u64::from(dword(group_descriptor, 0x28)) << 32);
         let table_blocks = u64::from(self.inodes_per_group) * INODE_SIZE as u64 / BLOCK_SIZE as u64;
@@ -387,6 +397,48 @@ pub fn read_journal_fixture(
         #[cfg(feature = "ext4-journal-retire-self-test")]
         journal_lba: partition.first + volume.file_block_address(&journal, 0)? * SECTORS_PER_BLOCK,
     })
+}
+
+#[cfg(all(
+    feature = "ext4-trim-self-test",
+    not(feature = "ext4-journal-self-test")
+))]
+pub fn free_block_lba(
+    partition: Partition,
+    candidate: u64,
+    mut sector: impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+) -> Result<u64> {
+    let volume = Volume::read(partition, false, &mut sector)?;
+    if candidate == 0 || candidate >= volume.blocks || volume.blocks_per_group % 8 != 0 {
+        return Err(b"ext4 discard candidate is outside the validated volume");
+    }
+    let per_group = u64::from(volume.blocks_per_group);
+    let group = u32::try_from(candidate / per_group)
+        .map_err(|_| b"ext4 block group overflow" as &[u8])?;
+    let mut block = [0; BLOCK_SIZE];
+    let descriptor = volume.group_descriptor(group, &mut block, &mut sector)?;
+    let bitmap = u64::from(dword(descriptor, 0)) | (u64::from(dword(descriptor, 0x20)) << 32);
+    let group_start = u64::from(group) * per_group;
+    if word(descriptor, 0x12) & 2 != 0
+        || bitmap == 0
+        || !(group_start..(group_start + per_group).min(volume.blocks)).contains(&bitmap)
+    {
+        return Err(b"ext4 block bitmap is uninitialized or outside its group");
+    }
+    let expected = u32::from(word(descriptor, 0x18)) | (u32::from(word(descriptor, 0x38)) << 16);
+    volume.read_block(bitmap, &mut block, &mut sector)?;
+    if crc32c(
+        volume.checksum_seed,
+        &block[..volume.blocks_per_group as usize / 8],
+    ) != expected
+    {
+        return Err(b"ext4 discard rejected a bad block bitmap checksum");
+    }
+    let bit = (candidate % per_group) as usize;
+    if block[bit / 8] & (1 << (bit % 8)) != 0 {
+        return Err(b"ext4 discard rejected an allocated block");
+    }
+    Ok(partition.first + candidate * SECTORS_PER_BLOCK)
 }
 
 fn directory_lookup(root: &Inode, block: &[u8; BLOCK_SIZE], name: &[u8]) -> Result<Option<u32>> {

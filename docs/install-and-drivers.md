@@ -134,4 +134,16 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 Use `--expect-nvme-trim-guard` to verify a missing signature blocks the command and preserves the entire image. The `nvme-trim-split-self-test` build, paired with `--expect-nvme-trim-split`, imposes a two-sector test limit and verifies that four commands cover the same range.
 
-The transport test operates on disposable fixture blocks. Filesystem-bound discard and physical SSD validation remain pending. The live ISO sends no discard commands.
+### ext4 allocation-aware discard test
+
+The opt-in `ext4-trim-self-test` build takes a single candidate from a marked QEMU fixture. It requires a clean ext4 superblock, validates the group descriptor and block bitmap checksums, and checks the candidate's allocation bit before issuing NVMe Deallocate. The test harness independently confirms with `debugfs` that the positive candidate is free, then checks the entire disk image, runs `e2fsck -fn`, and extracts the live file to verify its contents.
+
+```sh
+cargo build --release --locked --offline --features ext4-trim-self-test --target-dir target/ext4-trim-self-test
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/ext4-trim-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-ext4-trim
+```
+
+Use `--expect-ext4-trim-allocated`, `--expect-ext4-trim-checksum`, and `--expect-ext4-trim-dirty` with the same build. These cases verify refusal to discard an allocated block, a block selected from a damaged bitmap, and a volume pending journal recovery. The harness verifies that each rejected case preserves the entire fixture.
+
+The test runs against an offline, disposable filesystem with a single candidate. General free-space scanning, coordination with a live allocator, periodic scheduling, and physical SSD validation remain pending. The live ISO sends no discard commands.
