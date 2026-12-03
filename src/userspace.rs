@@ -1,7 +1,7 @@
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 
-use crate::{memory::FrameAllocator, paging::UserPages, serial};
+use crate::{elf::Executable, memory::FrameAllocator, paging::UserPages, serial};
 
 const KERNEL_CODE: u16 = 0x08;
 const KERNEL_DATA: u16 = 0x10;
@@ -51,8 +51,6 @@ static mut GDT: [u64; 7] = [
     0,
 ];
 
-global_asm!(include_str!("../apps/boot-check/main.s"));
-
 global_asm!(
     include_str!("userspace.s"),
     user_data = const USER_DATA,
@@ -63,30 +61,22 @@ global_asm!(
 unsafe extern "efiapi" {
     fn sysvoid_enter_user(rip: u64, rsp: u64, initial_rsi: u64, initial_rdi: u64) -> u64;
     pub fn sysvoid_syscall_entry();
-    static sysvoid_boot_check_start: u8;
-    static sysvoid_boot_check_end: u8;
 }
 
-// mov al, [rsi]; ud2. RSI points to a supervisor-only alias of the code page.
-const ISOLATION_PROBE: &[u8] = &[0x8a, 0x06, 0x0f, 0x0b];
-
-pub fn run(frames: &mut FrameAllocator) -> ! {
+pub fn run(frames: &mut FrameAllocator, image: &[u8]) -> ! {
     let probe = cfg!(feature = "user-isolation-self-test");
-    let program = if probe {
-        ISOLATION_PROBE
-    } else {
-        // The assembly labels delimit one contiguous, position-independent blob.
-        let start = addr_of!(sysvoid_boot_check_start);
-        let end = addr_of!(sysvoid_boot_check_end);
-        unsafe { core::slice::from_raw_parts(start, end.addr() - start.addr()) }
+    let Some(program) = Executable::parse(image) else {
+        serial::write(b"sysVoid: rejected boot executable ELF\r\n");
+        crate::halt();
     };
+    serial::write(b"sysVoid: validated external x86-64 ELF\r\n");
     install_segments();
     crate::exceptions::install();
 
     let mut first_code_frame = None;
     for (input, expected_status) in [(41, 42), (6, 7)] {
         let checkpoint = frames.checkpoint();
-        let Some(pages) = UserPages::build(frames, program) else {
+        let Some(pages) = UserPages::build(frames, &program) else {
             serial::write(b"sysVoid: could not construct a four-level userspace address space\r\n");
             crate::halt();
         };
@@ -102,7 +92,7 @@ pub fn run(frames: &mut FrameAllocator) -> ! {
         pages.activate();
         serial::write(b"sysVoid: switched to kernel-owned page-table root\r\n");
         let alias = if probe { pages.supervisor_alias } else { 0 };
-        let status = unsafe { sysvoid_enter_user(pages.code, pages.stack_top, alias, input) };
+        let status = unsafe { sysvoid_enter_user(pages.entry, pages.stack_top, alias, input) };
         pages.restore_boot_root();
         // The task has exited and its page table is no longer active. All
         // frames allocated since the checkpoint belonged to that task.

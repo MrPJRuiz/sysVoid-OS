@@ -17,6 +17,9 @@ EXCEPTIONS = b"sysVoid: CPU exception table installed"
 INVALID_OPCODE = re.compile(rb"sysVoid: CPU exception vector=0x0000000000000006 error=0x0000000000000000 rip=0x([0-9a-f]{16})\r\n")
 MEMORY = b"sysVoid: verified 4096-byte physical frame"
 TIMER = b"sysVoid: verified three local APIC timer interrupts"
+ELF_VALIDATED = b"sysVoid: validated external x86-64 ELF"
+ELF_REJECTED = b"sysVoid: rejected boot executable ELF"
+ELF_MISSING = b"sysVoid: could not read boot executable (UEFI status 0x800000000000000e)"
 PAGING = b"sysVoid: switched to kernel-owned page-table root"
 USER_EXIT = (
     b"sysVoid: ring-3 program exited with status=0x000000000000002a\r\n",
@@ -69,24 +72,32 @@ def boot_outcome(output: bytes, mode: str) -> str | None:
         fault = INVALID_OPCODE.search(output)
         if fault and int(fault[1], 16) != 0:
             return "invalid-opcode handler reported the faulting instruction"
+    elif mode in ("rejected", "missing"):
+        marker = ELF_REJECTED if mode == "rejected" else ELF_MISSING
+        if marker in output and ELF_VALIDATED not in output and PAGING not in output:
+            return "boot executable was rejected before userspace entry"
     elif mode == "isolation":
         fault = USER_PAGE_FAULT.search(output)
-        if PAGING in output and fault and int(fault[1], 16) and int(fault[2], 16):
+        if ELF_VALIDATED in output and PAGING in output and fault and int(fault[1], 16) and int(fault[2], 16):
             return "ring 3 was denied access to a supervisor page"
     elif (
-        output.count(PAGING) == 2 and all(marker in output for marker in USER_EXIT)
+        ELF_VALIDATED in output and output.count(PAGING) == 2 and all(marker in output for marker in USER_EXIT)
         and b"sysVoid: CPU exception vector=" not in output
     ):
         return "two ring-3 launches exited with statuses 42 and 7 and reused reclaimed frames"
     return None
 
 
-def smoke(qemu: str, code: Path, variables: Path, image: Path, mode: str) -> None:
+def smoke(qemu: str, code: Path, variables: Path, image: Path, program: Path, mode: str) -> None:
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
         boot = work / "esp" / "EFI" / "BOOT"
         boot.mkdir(parents=True)
         shutil.copyfile(image, boot / "BOOTX64.EFI")
+        if mode not in ("exception", "missing"):
+            executable = boot.parent / "SYSVOID" / "BOOTCHK.ELF"
+            executable.parent.mkdir()
+            shutil.copyfile(program, executable)
         shutil.copyfile(code, work / "code.fd")
         shutil.copyfile(variables, work / "vars.fd")
         log = work / "serial.log"
@@ -141,17 +152,27 @@ def main() -> None:
         type=Path,
         default=ROOT / "target/x86_64-unknown-uefi/release/sysvoid.efi",
     )
+    parser.add_argument(
+        "--program",
+        type=Path,
+        default=ROOT / "target/x86_64-unknown-none/release/boot-check",
+        help="Standalone ELF to stage alongside the EFI image",
+    )
     expectation = parser.add_mutually_exclusive_group()
     expectation.add_argument("--expect-fault", dest="mode", action="store_const", const="exception",
                              help="Verify the exception-self-test build")
     expectation.add_argument("--expect-isolation-fault", dest="mode", action="store_const",
                              const="isolation", help="Verify the user-isolation-self-test build")
+    expectation.add_argument("--expect-rejected-elf", dest="mode", action="store_const",
+                             const="rejected", help="Verify that the supplied ELF is rejected")
+    expectation.add_argument("--expect-missing-elf", dest="mode", action="store_const",
+                             const="missing", help="Verify boot behavior without an ELF")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     executable = shutil.which(args.qemu)
     if executable is None:
         parser.error(f"QEMU executable not found: {args.qemu}")
-    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.mode)
+    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode)
 
 
 if __name__ == "__main__":

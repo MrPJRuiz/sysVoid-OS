@@ -49,14 +49,20 @@ The test expects a vector 6 diagnostic with a nonzero instruction pointer. Regul
 
 The bootstrap verifies three periodic local APIC interrupts and disables the timer after the probe. It supports the xAPIC MMIO and x2APIC MSR interfaces when firmware leaves the local APIC enabled. The timer rate is uncalibrated.
 
-The kernel creates a four-level page-table root for each launch. It inherits the lower-level firmware mappings for kernel execution with their top-level user permission cleared. A separate user range has a read-only executable code page, an unmapped guard page, and a writable non-executable stack page. The prototype requires NX and an unused lower-half slot in the inherited four-level root. It uses the firmware identity mappings for page-table access.
+The kernel creates a four-level page-table root for each launch. It inherits the lower-level firmware mappings for kernel execution with their top-level user permission cleared. The loader maps ELF segments with their requested read, write, and execute permissions, then supplies an unmapped guard page and a writable non-executable stack. The prototype requires NX and an unused PML4 slot 255 in the inherited four-level root. It uses the firmware identity mappings for page-table access.
 
-The [boot-check program](../apps/boot-check/main.s) enters ring 3, uses its stack, and submits a kernel call through interrupt `0x80`. The increment call returns a result to userspace. The exit call returns control to the bootstrap, which restores the previous root and reclaims the task’s frames before launching the second instance. The bootstrap verifies reuse of the first task’s code frame. The QEMU smoke test requires both exits with statuses 42 and 7. This is a single-CPU bootstrap with sequential execution. A scheduler, executable loader, timer calibration, general-purpose frame freeing, and full extended CPU state management are later work.
+The [boot-check program](../apps/boot-check/main.s) is built separately with the pinned Rust toolchain's `x86_64-unknown-none` target. The UEFI loader reads up to 64 KiB from `\EFI\SYSVOID\BOOTCHK.ELF` on the same volume as the EFI image and closes both file handles before obtaining the final memory map. The kernel parses the bytes after the handoff.
 
-The isolation test uses the same launch path, then tries a ring-3 read from a supervisor-only mapping. The smoke test checks that the CPU reported a page-protection fault with the user bit set:
+The ELF loader accepts static little-endian x86-64 `ET_EXEC` images linked into the boot program's fixed 2 MiB user range at `0x7f8000000000`. Each loadable segment must be page-aligned in the file and in memory, stay inside the program range, and occupy distinct pages. Writable-executable segments, invalid bounds, and entries outside a file-backed executable segment are rejected. The loader clears each allocated page before copying file-backed bytes, including for BSS-only pages.
+
+Boot-check enters ring 3, verifies initialized data and BSS, uses its stack, and submits a kernel call through interrupt `0x80`. The increment call returns a result to userspace. The exit call returns control to the bootstrap, which restores the previous root and reclaims the task’s frames before launching the second instance. The bootstrap verifies reuse of the first task’s code frame. The QEMU smoke test requires both exits with statuses 42 and 7. This is a single-CPU bootstrap with sequential execution. A scheduler, a general-purpose file system and dynamic linker, timer calibration, general-purpose frame freeing, and full extended CPU state management are later work.
+
+Build the standalone ELF using the README command before running the isolation test. It uses the same launch path, then tries a ring-3 read from a supervisor-only mapping. The smoke test checks that the CPU reported a page-protection fault with the user bit set:
 
 ```sh
 cargo build --release --locked --offline --features user-isolation-self-test --target-dir target/user-isolation-self-test
 uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
     --image target/user-isolation-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-isolation-fault
 ```
+
+The smoke harness also accepts `--expect-missing-elf` to omit the file, and `--expect-rejected-elf --program PATH` to stage an invalid test image. Both expect normal kernel boot diagnostics and the splash, followed by a loader diagnostic before any userspace page-table switch.

@@ -21,7 +21,7 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 
 ## Status
 
-The x86-64 UEFI prototype uses Rust 1.100.1. After the firmware handoff, it installs CPU exception diagnostics, verifies a 4 KiB physical memory frame, draws the mascot splash, and receives interrupts from the local APIC timer. It launches two sequential instances of a built-in ring-3 program, verifies their kernel calls and exit statuses, and halts. The 1080p splash is embedded in the EFI image and centered on larger modes. Without a suitable display mode, diagnostics are available over serial where the hardware provides COM1. See the [platform notes](docs/platform.md) for hardware status and test builds.
+The x86-64 UEFI prototype uses Rust 1.100.1. After the firmware handoff, it installs CPU exception diagnostics, verifies a 4 KiB physical memory frame, draws the mascot splash, and receives interrupts from the local APIC timer. It loads a standalone ring-3 ELF from the EFI boot volume and launches it twice, verifies their kernel calls and exit statuses, and halts. The 1080p splash is embedded in the EFI image and centered on larger modes. Without a suitable display mode, diagnostics are available over serial where the hardware provides COM1. See the [platform notes](docs/platform.md) for hardware status and test builds.
 
 ### Build and smoke test
 
@@ -29,10 +29,12 @@ Install [rustup](https://rustup.rs/), QEMU 11.1.4, matching x86-64 OVMF code and
 
 ```sh
 cargo build --release --locked --offline
+cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml \
+    --target x86_64-unknown-none --target-dir target
 uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd
 ```
 
-The first invocation may download the pinned Rust toolchain and UEFI target through rustup. The project has no Cargo dependencies. The smoke test stages the EFI binary at `EFI/BOOT/BOOTX64.EFI`, disables VM networking, and checks the kernel, memory, timer, and userspace messages over COM1 and verifies the rendered pixels.
+The first invocation may download the pinned Rust toolchain and both compilation targets through rustup. The project has no Cargo dependencies. The smoke test stages the EFI binary at `EFI/BOOT/BOOTX64.EFI` and the standalone ELF at `EFI/SYSVOID/BOOTCHK.ELF`, disables VM networking, and checks the kernel, memory, timer, and userspace messages over COM1 and verifies the rendered pixels.
 
 ## License
 

@@ -4,6 +4,10 @@
 #[cfg(not(all(target_arch = "x86_64", target_os = "uefi")))]
 compile_error!("sysVoid currently requires the x86_64-unknown-uefi target");
 
+#[cfg(not(feature = "exception-self-test"))]
+mod boot_file;
+#[cfg(not(feature = "exception-self-test"))]
+mod elf;
 mod exceptions;
 mod framebuffer;
 mod memory;
@@ -31,8 +35,16 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     let services = unsafe { (*table).boot_services };
     let framebuffer = unsafe { framebuffer::Framebuffer::discover(table, services) };
 
+    #[cfg(not(feature = "exception-self-test"))]
+    let executable = unsafe { boot_file::read_executable(image, services) };
+
     match unsafe { uefi::exit_boot_services(image, services) } {
-        Ok(memory_map) => kernel_main(memory_map, framebuffer),
+        Ok(memory_map) => kernel_main(
+            memory_map,
+            framebuffer,
+            #[cfg(not(feature = "exception-self-test"))]
+            executable,
+        ),
         Err(error) => {
             serial::write(b"sysVoid: firmware handoff failed\r\n");
             error
@@ -40,7 +52,11 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     }
 }
 
-fn kernel_main(memory_map: uefi::MemoryMap, framebuffer: Option<framebuffer::Framebuffer>) -> ! {
+fn kernel_main(
+    memory_map: uefi::MemoryMap,
+    framebuffer: Option<framebuffer::Framebuffer>,
+    #[cfg(not(feature = "exception-self-test"))] executable: Result<&[u8], boot_file::ReadError>,
+) -> ! {
     // External interrupts stay disabled during bootstrap.
     unsafe { asm!("cli", options(nomem, nostack)) };
     serial::write(b"sysVoid: kernel entered after ExitBootServices\r\n");
@@ -76,7 +92,24 @@ fn kernel_main(memory_map: uefi::MemoryMap, framebuffer: Option<framebuffer::Fra
     };
 
     #[cfg(not(feature = "exception-self-test"))]
-    userspace::run(&mut frames)
+    match executable {
+        Ok(image) => userspace::run(&mut frames, image),
+        Err(error) => {
+            use boot_file::ReadError;
+            serial::write(b"sysVoid: could not read boot executable");
+            match error {
+                ReadError::NoBootVolume => serial::write(b" (boot volume unavailable)"),
+                ReadError::Open(status) | ReadError::Read(status) => {
+                    serial::write(b" (UEFI status ");
+                    serial::write_hex(status as u64);
+                    serial::write(b")");
+                }
+                ReadError::TooLarge => serial::write(b" (larger than 64 KiB)"),
+            }
+            serial::write(b"\r\n");
+            halt();
+        }
+    }
 }
 
 #[panic_handler]

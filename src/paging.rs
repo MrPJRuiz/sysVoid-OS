@@ -1,6 +1,7 @@
 use core::arch::{asm, x86_64::__cpuid};
 use core::ptr::without_provenance;
 
+use crate::elf::{APERTURE_PAGES, BASE, Executable, USER_SLOT};
 use crate::memory::{FrameAllocator, PAGE_SIZE};
 
 const PRESENT: u64 = 1;
@@ -15,13 +16,13 @@ const PGE: u64 = 1 << 7;
 pub struct UserPages {
     root: u64,
     previous_root: u64,
-    pub code: u64,
+    pub entry: u64,
     pub stack_top: u64,
     pub supervisor_alias: u64,
 }
 
 impl UserPages {
-    pub fn build(frames: &mut FrameAllocator, program: &[u8]) -> Option<Self> {
+    pub fn build(frames: &mut FrameAllocator, program: &Executable<'_>) -> Option<Self> {
         let (old_root, cr4): (u64, u64);
         unsafe {
             asm!(
@@ -31,7 +32,6 @@ impl UserPages {
             );
         }
         if cr4 & LA57 != 0
-            || program.len() > PAGE_SIZE
             || __cpuid(0x8000_0000).eax < 0x8000_0001
             || __cpuid(0x8000_0001).edx & (1 << 20) == 0
         {
@@ -42,14 +42,12 @@ impl UserPages {
         let mut pdpt = frames.allocate()?;
         let mut directory = frames.allocate()?;
         let mut table = frames.allocate()?;
-        let mut code = frames.allocate()?;
         let mut stack = frames.allocate()?;
 
         let inherited = without_provenance::<u64>((old_root & ADDRESS) as usize);
-        let slot = (1..256).rev().find(|&slot| {
-            let entry = unsafe { inherited.wrapping_add(slot).read_volatile() };
-            entry & PRESENT == 0
-        })?;
+        if unsafe { inherited.wrapping_add(USER_SLOT).read_volatile() } & PRESENT != 0 {
+            return None;
+        }
         for index in 0..ENTRIES {
             let entry = unsafe { inherited.wrapping_add(index).read_volatile() };
             root.write_word(index, entry & !USER);
@@ -58,24 +56,47 @@ impl UserPages {
         pdpt.clear();
         directory.clear();
         table.clear();
-        code.clear();
         stack.clear();
-        code.copy_bytes(program);
         let branch_flags = PRESENT | WRITABLE | USER;
-        root.write_word(slot, pdpt.address() | branch_flags);
+        root.write_word(USER_SLOT, pdpt.address() | branch_flags);
         pdpt.write_word(0, directory.address() | branch_flags);
         directory.write_word(0, table.address() | branch_flags);
 
-        // Leave page 1 unmapped as a guard below the user stack.
-        table.write_word(0, code.address() | PRESENT | USER);
-        table.write_word(2, stack.address() | PRESENT | WRITABLE | USER | NX);
-        let virtual_base = (slot as u64) << 39;
+        let mut supervisor_alias = None;
+        for segment in program.segments() {
+            let first_page = (segment.address - BASE) / PAGE_SIZE;
+            let permissions = PRESENT
+                | USER
+                | if segment.writable() { WRITABLE } else { 0 }
+                | if segment.executable() { 0 } else { NX };
+            for index in 0..segment.page_count() {
+                let mut frame = frames.allocate()?;
+                frame.clear();
+                let offset = index * PAGE_SIZE;
+                if offset < segment.file.len() {
+                    frame.copy_bytes(
+                        &segment.file[offset..(offset + PAGE_SIZE).min(segment.file.len())],
+                    );
+                }
+                table.write_word(first_page + index, frame.address() | permissions);
+                let page_address = segment.address + offset;
+                if (page_address..page_address + PAGE_SIZE).contains(&program.entry) {
+                    supervisor_alias = Some(frame.address());
+                }
+            }
+        }
+
+        // The penultimate page is an unmapped guard below the stack.
+        table.write_word(
+            APERTURE_PAGES - 1,
+            stack.address() | PRESENT | WRITABLE | USER | NX,
+        );
         Some(Self {
             root: root.address(),
             previous_root: old_root,
-            code: virtual_base,
-            stack_top: virtual_base + 3 * PAGE_SIZE as u64,
-            supervisor_alias: code.address(),
+            entry: program.entry as u64,
+            stack_top: (BASE + APERTURE_PAGES * PAGE_SIZE) as u64,
+            supervisor_alias: supervisor_alias?,
         })
     }
 

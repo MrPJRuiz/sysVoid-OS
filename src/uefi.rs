@@ -59,14 +59,23 @@ pub unsafe fn find_protocol(
     services: *const BootServices,
     guid: &Guid,
 ) -> Option<*mut c_void> {
-    let mut interface = null_mut();
-    let status =
-        unsafe { ((*services).handle_protocol)((*table).console_out_handle, guid, &mut interface) };
-    if status == 0 && !interface.is_null() {
+    if let Some(interface) =
+        unsafe { protocol_on_handle(services, (*table).console_out_handle, guid) }
+    {
         return Some(interface);
     }
-    interface = null_mut();
+    let mut interface = null_mut();
     let status = unsafe { ((*services).locate_protocol)(guid, null_mut(), &mut interface) };
+    (status == 0 && !interface.is_null()).then_some(interface)
+}
+
+pub unsafe fn protocol_on_handle(
+    services: *const BootServices,
+    handle: *mut c_void,
+    guid: &Guid,
+) -> Option<*mut c_void> {
+    let mut interface = null_mut();
+    let status = unsafe { ((*services).handle_protocol)(handle, guid, &mut interface) };
     (status == 0 && !interface.is_null()).then_some(interface)
 }
 
