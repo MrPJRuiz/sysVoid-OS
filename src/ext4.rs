@@ -329,7 +329,7 @@ pub fn read_journal_fixture(
     partition: Partition,
     output: &mut [u8; 8193],
     mut sector: impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
-) -> Result<bool> {
+) -> Result<(bool, u64)> {
     let volume = Volume::read(partition, true, &mut sector)?;
     let mut block = [0; BLOCK_SIZE];
     let inode = volume.root_file(b"SYSVOID.TXT", &mut block, &mut sector)?;
@@ -356,7 +356,7 @@ pub fn read_journal_fixture(
     if committed {
         output[BLOCK_SIZE..BLOCK_SIZE * 2].copy_from_slice(&block);
     }
-    Ok(committed)
+    Ok((committed, partition.first + target * SECTORS_PER_BLOCK))
 }
 
 fn directory_lookup(root: &Inode, block: &[u8; BLOCK_SIZE], name: &[u8]) -> Result<Option<u32>> {

@@ -109,7 +109,10 @@ impl Frame {
         not(feature = "exception-self-test"),
         all(
             feature = "nvme-write-self-test",
-            not(feature = "ext4-journal-self-test")
+            any(
+                not(feature = "ext4-journal-self-test"),
+                feature = "ext4-journal-write-self-test"
+            )
         )
     ))]
     pub fn copy_bytes(&mut self, bytes: &[u8]) {

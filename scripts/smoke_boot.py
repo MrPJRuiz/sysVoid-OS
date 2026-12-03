@@ -14,7 +14,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-from journal_fixture import make_journal_fixture
+from journal_fixture import JOURNAL_PAYLOAD, make_journal_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 EXT4_READ = b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4"
@@ -28,9 +28,10 @@ NVME_READ = b"sysVoid: native NVMe verified GPT and all 1024 bytes of SYSVOID.TX
 EXT4_WRITE = b"sysVoid: ext4 file sector overwrite, flush, and full file readback verified"
 NVME_WRITE = b"sysVoid: native NVMe write, flush, and guard-sector readback verified"
 NVME_WRITE_GUARD = b"sysVoid: NVMe probe failed: NVMe write fixture signature or guard-sector mismatch"
-WRITE_MODES = ("nvme-write", "ext4-write")
+WRITE_MODES = ("nvme-write", "ext4-write", "ext4-journal-write")
 WRITE_GUARD_MODES = ("nvme-write-guard", "ext4-write-guard")
-JOURNAL_MODES = ("ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt")
+JOURNAL_MODES = ("ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt", "ext4-journal-write")
+JOURNAL_CHECKPOINT = b"sysVoid: JBD2 home block flushed, recovery marker retained"
 JOURNAL_COMMITTED = b"sysVoid: JBD2 recovered committed file data in memory"
 JOURNAL_UNCOMMITTED = b"sysVoid: JBD2 ignored uncommitted file data"
 NVME_FAILURE_MODES = ("ext4-journal-corrupt", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", *WRITE_GUARD_MODES)
@@ -145,6 +146,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 forced = (b"1", b"preempted")
                 if forced in events and events.index(forced) < events.index((b"2", b"yielded")) < events.index((b"1", b"yielded")):
                     return "timer preempted a busy ring-3 task and another task ran before it yielded"
+            elif mode == "ext4-journal-write":
+                if JOURNAL_COMMITTED in output and JOURNAL_CHECKPOINT in output:
+                    return "JBD2 checkpoint persisted across forced VM shutdown and repeat replay"
             elif mode == "ext4-journal-tail":
                 if JOURNAL_COMMITTED in output:
                     return "latest committed JBD2 data survived a later uncommitted transaction"
@@ -246,7 +250,7 @@ def expected_write_digest(path: Path, mode: str) -> bytes:
     with path.open("rb") as disk:
         if mode in WRITE_GUARD_MODES:
             return hashlib.file_digest(disk, "sha256").digest()
-        if mode == "ext4-write":
+        if mode in ("ext4-write", "ext4-journal-write"):
             physical = int(subprocess.check_output(
                 [ext4_tool("debugfs"), "-R", "bmap /SYSVOID.TXT 1", str(path.parent / "ext4.img")],
                 text=True,
@@ -254,14 +258,14 @@ def expected_write_digest(path: Path, mode: str) -> bytes:
             if not 0 < physical < EXT4_SECTORS // 8:
                 raise SystemExit("debugfs returned an invalid block for the fixture file")
             offset = EXT4_START * 512 + physical * 4096
-            replacement = EXT4_REPLACEMENT
+            replacement = JOURNAL_PAYLOAD if mode == "ext4-journal-write" else EXT4_REPLACEMENT
         else:
             offset = (SCRATCH_START + 1) * 512
             replacement = bytes(((index * 67) & 0xff) ^ 0x3C for index in range(512))
         digest = hashlib.sha256()
         while disk.tell() < offset:
             digest.update(disk.read(min(offset - disk.tell(), 1024 * 1024)))
-        disk.seek(512, 1)
+        disk.seek(len(replacement), 1)
         digest.update(replacement)
         return hashlib.file_digest(disk, lambda: digest).digest()
 
@@ -379,6 +383,32 @@ def make_fat32_fixture(disk, start: int, sectors: int, cyclic: bool) -> None:
         write_sector(data + cluster - 2, content)
 
 
+def interrupt_after_checkpoint(command: list[str], work: Path, log: Path, expected: bytes) -> None:
+    with subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as vm:
+        try:
+            deadline = time.monotonic() + 60
+            output = b""
+            while time.monotonic() < deadline and vm.poll() is None:
+                if log.exists():
+                    output = log.read_bytes()
+                if JOURNAL_CHECKPOINT in output:
+                    vm.kill()
+                    vm.wait(timeout=10)
+                    break
+                time.sleep(0.05)
+            else:
+                raise SystemExit("JBD2 checkpoint was not reached:\n" + output.decode(errors="replace"))
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+                vm.wait(timeout=10)
+
+    with (work / "nvme.img").open("rb") as disk:
+        if hashlib.file_digest(disk, "sha256").digest() != expected:
+            raise SystemExit("Journal checkpoint did not persist or altered an unexpected block")
+    log.unlink()
+
+
 def smoke(
     qemu: str, code: Path, variables: Path, image: Path, program: Path, mode: str,
     iso: Path | None = None, iso_usb: bool = False, ext4_damage: str = "superblock",
@@ -435,6 +465,9 @@ def smoke(
             "-serial", "file:serial.log", "-monitor", "none", "-qmp", "stdio",
             "-nic", "none", "-no-reboot",
         ]
+        if mode == "ext4-journal-write":
+            assert expected_disk_digest is not None
+            interrupt_after_checkpoint(command, work, log, expected_disk_digest)
         with subprocess.Popen(
             command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as process:
@@ -529,6 +562,8 @@ def main() -> None:
                              const="ext4-journal-corrupt", help="Verify rejection of corrupted journal data")
     expectation.add_argument("--expect-ext4-journal-tail", dest="mode", action="store_const",
                              const="ext4-journal-tail", help="Verify an uncommitted tail cannot overwrite committed data")
+    expectation.add_argument("--expect-ext4-journal-write", dest="mode", action="store_const",
+                             const="ext4-journal-write", help="Verify journal checkpoint persistence and repeat replay")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     if args.iso_usb and args.iso is None:

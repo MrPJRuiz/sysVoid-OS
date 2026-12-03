@@ -8,6 +8,7 @@ publish = false
 [features]
 exception-self-test = []
 ext4-journal-self-test = ["nvme-self-test"]
+ext4-journal-write-self-test = ["ext4-journal-self-test", "nvme-write-self-test"]
 ext4-write-self-test = ["nvme-write-self-test"]
 nvme-self-test = []
 nvme-write-self-test = ["nvme-self-test"]

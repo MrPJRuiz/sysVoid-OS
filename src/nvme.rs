@@ -161,6 +161,24 @@ impl BlockIo<'_> {
         Ok(())
     }
 
+    #[cfg(feature = "ext4-journal-write-self-test")]
+    fn write_page(&mut self, lba: u64, page: &[u8; PAGE_SIZE]) -> Result<(), &'static [u8]> {
+        let sectors = (PAGE_SIZE / BLOCK_SIZE) as u64;
+        if lba.checked_add(sectors).is_none_or(|end| end > self.blocks) {
+            return Err(b"NVMe checkpoint exceeds namespace");
+        }
+        self.data.copy_bytes(page);
+        let mut payload = command(
+            0x01,
+            NAMESPACE,
+            self.data.address(),
+            lba as u32,
+            (lba >> 32) as u32,
+        );
+        payload[12] = (sectors - 1) as u32;
+        self.queue.submit(self.registers, payload)
+    }
+
     #[cfg(all(
         feature = "nvme-write-self-test",
         not(feature = "ext4-journal-self-test")
@@ -172,7 +190,10 @@ impl BlockIo<'_> {
 
     #[cfg(all(
         feature = "nvme-write-self-test",
-        not(feature = "ext4-journal-self-test")
+        any(
+            not(feature = "ext4-journal-self-test"),
+            feature = "ext4-journal-write-self-test"
+        )
     ))]
     fn flush(&mut self) -> Result<(), &'static [u8]> {
         self.queue
@@ -199,7 +220,10 @@ impl BlockIo<'_> {
 
 #[cfg(all(
     feature = "nvme-write-self-test",
-    not(feature = "ext4-journal-self-test")
+    any(
+        not(feature = "ext4-journal-self-test"),
+        feature = "ext4-journal-write-self-test"
+    )
 ))]
 fn check_scratch(
     io: &mut BlockIo<'_>,
@@ -309,7 +333,10 @@ fn run_storage_probe(
 
     #[cfg(all(
         feature = "nvme-write-self-test",
-        not(feature = "ext4-journal-self-test")
+        any(
+            not(feature = "ext4-journal-self-test"),
+            feature = "ext4-journal-write-self-test"
+        )
     ))]
     {
         // Identify Controller (CNS 1). Arm writes only for the named QEMU fixture.
@@ -371,8 +398,35 @@ fn run_storage_probe(
     let root = partitions
         .linux
         .ok_or(b"GPT has no usable Linux filesystem partition" as &[u8])?;
-    #[cfg(feature = "ext4-journal-self-test")]
-    verify_journal(root, &mut read_block)?;
+    #[cfg(all(
+        feature = "ext4-journal-self-test",
+        not(feature = "ext4-journal-write-self-test")
+    ))]
+    verify_journal(root, &mut read_block, &mut [0; 8193])?;
+
+    #[cfg(feature = "ext4-journal-write-self-test")]
+    {
+        let scratch = write_fixture_partition(partitions)?;
+        check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
+        let mut file = [0; 8193];
+        let (committed, lba) =
+            verify_journal(root, |lba, block| blocks.read(lba, block), &mut file)?;
+        if !committed {
+            return Err(b"NVMe checkpoint fixture has no committed transaction");
+        }
+        let data = file[PAGE_SIZE..2 * PAGE_SIZE].try_into().unwrap();
+        blocks.write_page(lba, data)?;
+        blocks.flush()?;
+        for (index, expected) in data.chunks_exact(BLOCK_SIZE).enumerate() {
+            let mut actual = [0; BLOCK_SIZE];
+            blocks.read(lba + index as u64, &mut actual)?;
+            if actual != expected {
+                return Err(b"JBD2 checkpoint readback mismatch");
+            }
+        }
+        check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
+        serial::write(b"sysVoid: JBD2 home block flushed, recovery marker retained\r\n");
+    }
     #[cfg(not(feature = "ext4-journal-self-test"))]
     {
         let mut file = [0; 8193];
@@ -393,15 +447,7 @@ fn run_storage_probe(
             not(feature = "ext4-journal-self-test")
         ))]
         {
-            let scratch = partitions
-                .scratch
-                .ok_or(b"GPT has no usable NVMe write fixture partition" as &[u8])?;
-            if scratch.last - scratch.first != 2
-                || scratch.first <= partition.last
-                || scratch.first <= root.last
-            {
-                return Err(b"invalid NVMe write fixture partition bounds");
-            }
+            let scratch = write_fixture_partition(partitions)?;
             check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
             #[cfg(all(
                 feature = "ext4-write-self-test",
@@ -416,14 +462,36 @@ fn run_storage_probe(
     Ok(())
 }
 
+#[cfg(all(
+    feature = "nvme-write-self-test",
+    any(
+        not(feature = "ext4-journal-self-test"),
+        feature = "ext4-journal-write-self-test"
+    )
+))]
+fn write_fixture_partition(partitions: gpt::Partitions) -> Result<gpt::Partition, &'static [u8]> {
+    let scratch = partitions
+        .scratch
+        .ok_or(b"GPT has no usable NVMe write fixture partition" as &[u8])?;
+    if scratch.last - scratch.first != 2
+        || partitions.efi.is_none_or(|efi| scratch.first <= efi.last)
+        || partitions
+            .linux
+            .is_none_or(|root| scratch.first <= root.last)
+    {
+        return Err(b"invalid NVMe write fixture partition bounds");
+    }
+    Ok(scratch)
+}
+
 #[cfg(feature = "ext4-journal-self-test")]
 fn verify_journal(
     root: gpt::Partition,
     read: impl FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]>,
-) -> Result<(), &'static [u8]> {
-    let mut file = [0; 8193];
-    let committed = ext4::read_journal_fixture(root, &mut file, read)?;
-    for (index, byte) in file.into_iter().enumerate() {
+    file: &mut [u8; 8193],
+) -> Result<(bool, u64), &'static [u8]> {
+    let (committed, lba) = ext4::read_journal_fixture(root, file, read)?;
+    for (index, &byte) in file.iter().enumerate() {
         let expected = if committed && (4096..8192).contains(&index) {
             (index as u8).wrapping_mul(79) ^ 0x33
         } else {
@@ -439,7 +507,7 @@ fn verify_journal(
         b"sysVoid: JBD2 ignored uncommitted file data\r\n"
     };
     serial::write(marker);
-    Ok(())
+    Ok((committed, lba))
 }
 
 pub fn verify_read(frames: &mut FrameAllocator, bar: Option<usize>) {

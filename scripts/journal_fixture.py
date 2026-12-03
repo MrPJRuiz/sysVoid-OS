@@ -7,6 +7,7 @@ from pathlib import Path
 
 BLOCK_SIZE = 4096
 MAGIC = 0xC03B3998
+JOURNAL_PAYLOAD = bytes(((index * 79) & 0xFF) ^ 0x33 for index in range(BLOCK_SIZE))
 
 
 def crc32c(data: bytes, crc: int = 0xFFFFFFFF) -> int:
@@ -31,7 +32,7 @@ def make_journal_fixture(image: Path, mode: str, debugfs: str, e2fsck: str) -> N
     target = block_map("/SYSVOID.TXT", 1)
     if len(set([target, *journal])) != len(journal) + 1:
         raise SystemExit("Overlapping JBD2 fixture blocks")
-    payload = bytes(((index * 79) & 0xFF) ^ 0x33 for index in range(BLOCK_SIZE))
+    payload = JOURNAL_PAYLOAD
     commit_present = mode != "ext4-journal-uncommitted"
 
     with image.open("r+b") as disk:

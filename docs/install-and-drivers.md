@@ -84,7 +84,21 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
     --image target/ext4-journal-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-ext4-journal
 ```
 
-Use `--expect-ext4-journal-uncommitted` to confirm that data without a commit record is ignored, or `--expect-ext4-journal-corrupt` to confirm that data with a bad checksum is rejected. Use `--expect-ext4-journal-tail` to check that an uncommitted tail leaves earlier committed data intact. Persisting replay on disk and handling revocations and multiple target blocks are later milestones.
+Use `--expect-ext4-journal-uncommitted` to confirm that data without a commit record is ignored, or `--expect-ext4-journal-corrupt` to confirm that data with a bad checksum is rejected. Use `--expect-ext4-journal-tail` to check that an uncommitted tail leaves earlier committed data intact. The write test below persists the recovered block. Clearing the recovery state, revocations, and multiple target blocks remain pending.
+
+### Persisting a journal checkpoint
+
+The opt-in `ext4-journal-write-self-test` build adds one guarded NVMe write. It validates the same emulated-controller serial and scratch partition as the write tests, checks the complete journal transaction before copying its data to the original file block, and flushes before reporting success. It leaves the journal intact and the ext4 recovery flag set so replay can be repeated.
+
+The harness kills QEMU after the flush marker and checks the complete backing image against an independently located one-block replacement. It then starts QEMU again with the same disk and verifies repeat replay leaves the full image identical to the first checkpoint.
+
+```sh
+cargo build --release --locked --offline --features ext4-journal-write-self-test --target-dir target/ext4-journal-write-self-test
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --image target/ext4-journal-write-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-ext4-journal-write
+```
+
+The abrupt VM stop exercises the state after a completed flush. Torn writes, interruption before flush completion, and retiring the journal after replay require separate tests.
 
 ## NVMe TRIM plan
 
