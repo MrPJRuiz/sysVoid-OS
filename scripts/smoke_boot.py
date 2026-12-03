@@ -21,7 +21,7 @@ PAGING = b"sysVoid: switched to kernel-owned page-table root"
 USER_EXIT = (
     b"sysVoid: ring-3 program exited with status=0x000000000000002a\r\n",
     b"sysVoid: ring-3 program exited with status=0x0000000000000007\r\n",
-    b"sysVoid: completed two sequential ring-3 launches\r\n",
+    b"sysVoid: completed two sequential ring-3 launches with reclaimed frames\r\n",
 )
 USER_PAGE_FAULT = re.compile(
     rb"sysVoid: CPU exception vector=0x000000000000000e error=0x0000000000000005 "
@@ -77,7 +77,7 @@ def boot_outcome(output: bytes, mode: str) -> str | None:
         output.count(PAGING) == 2 and all(marker in output for marker in USER_EXIT)
         and b"sysVoid: CPU exception vector=" not in output
     ):
-        return "two ring-3 launches returned syscall results and exited with statuses 42 and 7"
+        return "two ring-3 launches exited with statuses 42 and 7 and reused reclaimed frames"
     return None
 
 

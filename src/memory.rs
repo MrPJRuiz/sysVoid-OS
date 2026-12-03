@@ -13,6 +13,12 @@ pub struct FrameAllocator {
     framebuffer: Option<Range<usize>>,
 }
 
+#[cfg(not(feature = "exception-self-test"))]
+pub struct FrameCheckpoint {
+    descriptors: core::slice::ChunksExact<'static, u8>,
+    remaining: Range<usize>,
+}
+
 impl FrameAllocator {
     pub fn new(map: crate::uefi::MemoryMap, framebuffer: Option<Range<usize>>) -> Self {
         Self {
@@ -20,6 +26,22 @@ impl FrameAllocator {
             remaining: 0..0,
             framebuffer,
         }
+    }
+
+    #[cfg(not(feature = "exception-self-test"))]
+    pub fn checkpoint(&self) -> FrameCheckpoint {
+        FrameCheckpoint {
+            descriptors: self.descriptors.clone(),
+            remaining: self.remaining.clone(),
+        }
+    }
+
+    /// The checkpoint must belong to this allocator. No mapping or owner may
+    /// continue using frames allocated since the checkpoint.
+    #[cfg(not(feature = "exception-self-test"))]
+    pub unsafe fn rewind(&mut self, checkpoint: FrameCheckpoint) {
+        self.descriptors = checkpoint.descriptors;
+        self.remaining = checkpoint.remaining;
     }
 
     pub fn allocate(&mut self) -> Option<Frame> {

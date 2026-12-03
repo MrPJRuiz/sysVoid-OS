@@ -83,22 +83,36 @@ pub fn run(frames: &mut FrameAllocator) -> ! {
     install_segments();
     crate::exceptions::install();
 
+    let mut first_code_frame = None;
     for (input, expected_status) in [(41, 42), (6, 7)] {
+        let checkpoint = frames.checkpoint();
         let Some(pages) = UserPages::build(frames, program) else {
             serial::write(b"sysVoid: could not construct a four-level userspace address space\r\n");
             crate::halt();
         };
+        let code_frame = pages.supervisor_alias;
+        if let Some(first) = first_code_frame {
+            if first != code_frame {
+                serial::write(b"sysVoid: sequential launch did not reuse the reclaimed frame\r\n");
+                crate::halt();
+            }
+        } else {
+            first_code_frame = Some(code_frame);
+        }
         pages.activate();
         serial::write(b"sysVoid: switched to kernel-owned page-table root\r\n");
         let alias = if probe { pages.supervisor_alias } else { 0 };
         let status = unsafe { sysvoid_enter_user(pages.code, pages.stack_top, alias, input) };
         pages.restore_boot_root();
+        // The task has exited and its page table is no longer active. All
+        // frames allocated since the checkpoint belonged to that task.
+        unsafe { frames.rewind(checkpoint) };
         if status != expected_status {
             serial::write(b"sysVoid: unexpected ring-3 exit status\r\n");
             crate::halt();
         }
     }
-    serial::write(b"sysVoid: completed two sequential ring-3 launches\r\n");
+    serial::write(b"sysVoid: completed two sequential ring-3 launches with reclaimed frames\r\n");
     crate::halt()
 }
 
