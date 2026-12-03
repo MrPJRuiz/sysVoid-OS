@@ -409,23 +409,28 @@ fn run_storage_probe(
         let scratch = write_fixture_partition(partitions)?;
         check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
         let mut file = [0; 8193];
-        let (committed, lba) =
-            verify_journal(root, |lba, block| blocks.read(lba, block), &mut file)?;
-        if !committed {
-            return Err(b"NVMe checkpoint fixture has no committed transaction");
-        }
-        let data = file[PAGE_SIZE..2 * PAGE_SIZE].try_into().unwrap();
-        blocks.write_page(lba, data)?;
-        blocks.flush()?;
-        for (index, expected) in data.chunks_exact(BLOCK_SIZE).enumerate() {
-            let mut actual = [0; BLOCK_SIZE];
-            blocks.read(lba + index as u64, &mut actual)?;
-            if actual != expected {
-                return Err(b"JBD2 checkpoint readback mismatch");
+        let recovery = verify_journal(root, |lba, block| blocks.read(lba, block), &mut file)?;
+        match recovery.replay {
+            crate::jbd2::Replay::Committed(sequence) => {
+                let data = file[PAGE_SIZE..2 * PAGE_SIZE].try_into().unwrap();
+                write_and_verify_page(&mut blocks, recovery.data_lba, data)?;
+                check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
+                serial::write(b"sysVoid: JBD2 home block flushed, recovery marker retained\r\n");
+
+                #[cfg(feature = "ext4-journal-retire-self-test")]
+                retire_journal(&mut blocks, root, &recovery, sequence)?;
+                #[cfg(not(feature = "ext4-journal-retire-self-test"))]
+                let _ = sequence;
+            }
+            #[cfg(feature = "ext4-journal-retire-self-test")]
+            crate::jbd2::Replay::Empty => {
+                serial::write(b"sysVoid: ext4 resumed after journal retirement\r\n");
+                finish_recovery(&mut blocks, root)?;
+            }
+            crate::jbd2::Replay::Uncommitted => {
+                return Err(b"NVMe checkpoint fixture has no committed transaction");
             }
         }
-        check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
-        serial::write(b"sysVoid: JBD2 home block flushed, recovery marker retained\r\n");
     }
     #[cfg(not(feature = "ext4-journal-self-test"))]
     {
@@ -484,15 +489,101 @@ fn write_fixture_partition(partitions: gpt::Partitions) -> Result<gpt::Partition
     Ok(scratch)
 }
 
+#[cfg(feature = "ext4-journal-write-self-test")]
+fn write_and_verify_page(
+    io: &mut BlockIo<'_>,
+    lba: u64,
+    data: &[u8; PAGE_SIZE],
+) -> Result<(), &'static [u8]> {
+    io.write_page(lba, data)?;
+    io.flush()?;
+    for (index, expected) in data.chunks_exact(BLOCK_SIZE).enumerate() {
+        let mut actual = [0; BLOCK_SIZE];
+        io.read(lba + index as u64, &mut actual)?;
+        if actual != expected {
+            return Err(b"JBD2 page readback mismatch");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ext4-journal-retire-self-test")]
+fn read_page(
+    io: &mut BlockIo<'_>,
+    lba: u64,
+    page: &mut [u8; PAGE_SIZE],
+) -> Result<(), &'static [u8]> {
+    for (index, sector) in page.as_chunks_mut::<BLOCK_SIZE>().0.iter_mut().enumerate() {
+        io.read(lba + index as u64, sector)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ext4-journal-retire-self-test")]
+fn retire_journal(
+    io: &mut BlockIo<'_>,
+    root: gpt::Partition,
+    recovery: &ext4::JournalRecovery,
+    sequence: u32,
+) -> Result<(), &'static [u8]> {
+    if recovery.journal_lba == root.first || recovery.journal_lba == recovery.data_lba {
+        return Err(b"JBD2 retirement would overlap another checkpoint block");
+    }
+    let mut page = [0; PAGE_SIZE];
+    read_page(io, recovery.journal_lba, &mut page)?;
+    crate::jbd2::retire_header(&mut page, sequence);
+    write_and_verify_page(io, recovery.journal_lba, &page)?;
+    serial::write(b"sysVoid: JBD2 journal retired, ext4 recovery flag retained\r\n");
+    if cfg!(feature = "ext4-journal-retire-interrupt-self-test") {
+        crate::halt();
+    }
+    finish_recovery(io, root)
+}
+
+#[cfg(feature = "ext4-journal-retire-self-test")]
+fn finish_recovery(io: &mut BlockIo<'_>, root: gpt::Partition) -> Result<(), &'static [u8]> {
+    let mut page = [0; PAGE_SIZE];
+    read_page(io, root.first, &mut page)?;
+    ext4::clear_recovery_flag(&mut page)?;
+    write_and_verify_page(io, root.first, &page)?;
+    let mut file = [0; 8193];
+    let size = ext4::read_root_file(root, b"SYSVOID.TXT", &mut file, |lba, block| {
+        io.read(lba, block)
+    })?;
+    if size != file.len() {
+        return Err(b"ext4 clean file has unexpected length");
+    }
+    check_recovered_file(&file, true)?;
+    serial::write(b"sysVoid: ext4 recovery flag cleared and flushed\r\n");
+    Ok(())
+}
+
 #[cfg(feature = "ext4-journal-self-test")]
 fn verify_journal(
     root: gpt::Partition,
     read: impl FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]>,
     file: &mut [u8; 8193],
-) -> Result<(bool, u64), &'static [u8]> {
-    let (committed, lba) = ext4::read_journal_fixture(root, file, read)?;
+) -> Result<ext4::JournalRecovery, &'static [u8]> {
+    use crate::jbd2::Replay;
+    let recovery = ext4::read_journal_fixture(root, file, read)?;
+    let replayed = !matches!(recovery.replay, Replay::Uncommitted);
+    check_recovered_file(file, replayed)?;
+    match recovery.replay {
+        Replay::Committed(sequence) => {
+            let _ = (sequence, recovery.data_lba);
+            serial::write(b"sysVoid: JBD2 recovered committed file data in memory\r\n");
+        }
+        Replay::Uncommitted => serial::write(b"sysVoid: JBD2 ignored uncommitted file data\r\n"),
+        #[cfg(feature = "ext4-journal-retire-self-test")]
+        Replay::Empty => {}
+    }
+    Ok(recovery)
+}
+
+#[cfg(feature = "ext4-journal-self-test")]
+fn check_recovered_file(file: &[u8; 8193], replayed: bool) -> Result<(), &'static [u8]> {
     for (index, &byte) in file.iter().enumerate() {
-        let expected = if committed && (4096..8192).contains(&index) {
+        let expected = if replayed && (4096..8192).contains(&index) {
             (index as u8).wrapping_mul(79) ^ 0x33
         } else {
             (index as u8).wrapping_mul(41) ^ (index / 4096) as u8 ^ 0x5a
@@ -501,13 +592,7 @@ fn verify_journal(
             return Err(b"JBD2 recovered file did not match its expected contents");
         }
     }
-    let marker: &[u8] = if committed {
-        b"sysVoid: JBD2 recovered committed file data in memory\r\n"
-    } else {
-        b"sysVoid: JBD2 ignored uncommitted file data\r\n"
-    };
-    serial::write(marker);
-    Ok((committed, lba))
+    Ok(())
 }
 
 pub fn verify_read(frames: &mut FrameAllocator, bar: Option<usize>) {

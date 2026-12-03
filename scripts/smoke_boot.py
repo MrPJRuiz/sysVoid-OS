@@ -14,7 +14,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-from journal_fixture import JOURNAL_PAYLOAD, make_journal_fixture
+from journal_fixture import JOURNAL_PAYLOAD, crc32c, make_journal_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 EXT4_READ = b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4"
@@ -28,10 +28,13 @@ NVME_READ = b"sysVoid: native NVMe verified GPT and all 1024 bytes of SYSVOID.TX
 EXT4_WRITE = b"sysVoid: ext4 file sector overwrite, flush, and full file readback verified"
 NVME_WRITE = b"sysVoid: native NVMe write, flush, and guard-sector readback verified"
 NVME_WRITE_GUARD = b"sysVoid: NVMe probe failed: NVMe write fixture signature or guard-sector mismatch"
-WRITE_MODES = ("nvme-write", "ext4-write", "ext4-journal-write")
+WRITE_MODES = ("nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("nvme-write-guard", "ext4-write-guard")
-JOURNAL_MODES = ("ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt", "ext4-journal-write")
+JOURNAL_MODES = ("ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt", "ext4-journal-write", "ext4-journal-retire")
 JOURNAL_CHECKPOINT = b"sysVoid: JBD2 home block flushed, recovery marker retained"
+JOURNAL_RETIRED = b"sysVoid: JBD2 journal retired, ext4 recovery flag retained"
+RETIRE_RESUMED = b"sysVoid: ext4 resumed after journal retirement"
+RECOVERY_CLEARED = b"sysVoid: ext4 recovery flag cleared and flushed"
 JOURNAL_COMMITTED = b"sysVoid: JBD2 recovered committed file data in memory"
 JOURNAL_UNCOMMITTED = b"sysVoid: JBD2 ignored uncommitted file data"
 NVME_FAILURE_MODES = ("ext4-journal-corrupt", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", *WRITE_GUARD_MODES)
@@ -146,6 +149,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 forced = (b"1", b"preempted")
                 if forced in events and events.index(forced) < events.index((b"2", b"yielded")) < events.index((b"1", b"yielded")):
                     return "timer preempted a busy ring-3 task and another task ran before it yielded"
+            elif mode == "ext4-journal-retire":
+                if RETIRE_RESUMED in output and RECOVERY_CLEARED in output:
+                    return "ext4 resumed after interrupted journal retirement and passed e2fsck"
             elif mode == "ext4-journal-write":
                 if JOURNAL_COMMITTED in output and JOURNAL_CHECKPOINT in output:
                     return "JBD2 checkpoint persisted across forced VM shutdown and repeat replay"
@@ -246,31 +252,65 @@ def ext4_tool(name: str) -> str:
     return executable
 
 
-def expected_write_digest(path: Path, mode: str) -> bytes:
+def ext4_block(image: Path, file: str, index: int) -> int:
+    physical = int(subprocess.check_output(
+        [ext4_tool("debugfs"), "-R", f"bmap {file} {index}", str(image)], text=True,
+    ).strip())
+    if not 0 < physical < EXT4_SECTORS // 8:
+        raise SystemExit("debugfs returned an invalid fixture block")
+    return physical
+
+
+def digest_with_changes(path: Path, changes: list[tuple[int, bytes]]) -> bytes:
     with path.open("rb") as disk:
-        if mode in WRITE_GUARD_MODES:
-            return hashlib.file_digest(disk, "sha256").digest()
-        if mode in ("ext4-write", "ext4-journal-write"):
-            physical = int(subprocess.check_output(
-                [ext4_tool("debugfs"), "-R", "bmap /SYSVOID.TXT 1", str(path.parent / "ext4.img")],
-                text=True,
-            ).strip())
-            if not 0 < physical < EXT4_SECTORS // 8:
-                raise SystemExit("debugfs returned an invalid block for the fixture file")
-            offset = EXT4_START * 512 + physical * 4096
-            replacement = JOURNAL_PAYLOAD if mode == "ext4-journal-write" else EXT4_REPLACEMENT
-        else:
-            offset = (SCRATCH_START + 1) * 512
-            replacement = bytes(((index * 67) & 0xff) ^ 0x3C for index in range(512))
         digest = hashlib.sha256()
-        while disk.tell() < offset:
-            digest.update(disk.read(min(offset - disk.tell(), 1024 * 1024)))
-        disk.seek(len(replacement), 1)
-        digest.update(replacement)
+        for offset, replacement in sorted(changes):
+            if disk.tell() > offset or offset + len(replacement) > path.stat().st_size:
+                raise SystemExit("Overlapping or out-of-bounds disk digest changes")
+            while disk.tell() < offset:
+                digest.update(disk.read(min(offset - disk.tell(), 1024 * 1024)))
+            disk.seek(len(replacement), 1)
+            digest.update(replacement)
         return hashlib.file_digest(disk, lambda: digest).digest()
 
 
-def verify_ext4_write(work: Path) -> None:
+def expected_write_digest(path: Path, mode: str) -> bytes:
+    if mode in WRITE_GUARD_MODES:
+        return digest_with_changes(path, [])
+    if mode in ("ext4-write", "ext4-journal-write"):
+        physical = ext4_block(path.parent / "ext4.img", "/SYSVOID.TXT", 1)
+        offset = EXT4_START * 512 + physical * 4096
+        replacement = JOURNAL_PAYLOAD if mode == "ext4-journal-write" else EXT4_REPLACEMENT
+    else:
+        offset = (SCRATCH_START + 1) * 512
+        replacement = bytes(((index * 67) & 0xff) ^ 0x3C for index in range(512))
+    return digest_with_changes(path, [(offset, replacement)])
+
+
+def retirement_digests(path: Path) -> tuple[bytes, bytes]:
+    image = path.parent / "ext4.img"
+    data = ext4_block(image, "/SYSVOID.TXT", 1)
+    journal = ext4_block(image, "<8>", 0)
+    with image.open("rb") as disk:
+        disk.seek(1024)
+        superblock = bytearray(disk.read(1024))
+        disk.seek(journal * 4096)
+        header = bytearray(disk.read(1024))
+
+    sequence, = struct.unpack_from(">I", header, 24)
+    struct.pack_into(">II", header, 24, (sequence + 1) & 0xFFFFFFFF, 0)
+    struct.pack_into(">I", header, 0xFC, 0)
+    struct.pack_into(">I", header, 0xFC, crc32c(header))
+
+    flags, = struct.unpack_from("<I", superblock, 0x60)
+    struct.pack_into("<I", superblock, 0x60, flags & ~4)
+    struct.pack_into("<I", superblock, 0x3FC, crc32c(superblock[:0x3FC]))
+    offset = EXT4_START * 512
+    before_clear = [(offset + data * 4096, JOURNAL_PAYLOAD), (offset + journal * 4096, header)]
+    return digest_with_changes(path, before_clear), digest_with_changes(path, [*before_clear, (offset + 1024, superblock)])
+
+
+def verify_ext4_write(work: Path, replacement: bytes = EXT4_REPLACEMENT) -> None:
     partition = work / "ext4-after.img"
     with (work / "nvme.img").open("rb") as disk:
         disk.seek(EXT4_START * 512)
@@ -282,7 +322,7 @@ def verify_ext4_write(work: Path) -> None:
         cwd=work, check=True,
     )
     expected = bytearray((work / "ext4-source" / "SYSVOID.TXT").read_bytes())
-    expected[EXT4_FILE_OFFSET:EXT4_FILE_OFFSET + 512] = EXT4_REPLACEMENT
+    expected[EXT4_FILE_OFFSET:EXT4_FILE_OFFSET + len(replacement)] = replacement
     if extracted.read_bytes() != expected:
         raise SystemExit("debugfs extracted unexpected file contents after the guest write")
 
@@ -383,7 +423,7 @@ def make_fat32_fixture(disk, start: int, sectors: int, cyclic: bool) -> None:
         write_sector(data + cluster - 2, content)
 
 
-def interrupt_after_checkpoint(command: list[str], work: Path, log: Path, expected: bytes) -> None:
+def interrupt_after_checkpoint(command: list[str], work: Path, log: Path, expected: bytes, marker: bytes = JOURNAL_CHECKPOINT) -> None:
     with subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as vm:
         try:
             deadline = time.monotonic() + 60
@@ -391,7 +431,7 @@ def interrupt_after_checkpoint(command: list[str], work: Path, log: Path, expect
             while time.monotonic() < deadline and vm.poll() is None:
                 if log.exists():
                     output = log.read_bytes()
-                if JOURNAL_CHECKPOINT in output:
+                if marker in output:
                     vm.kill()
                     vm.wait(timeout=10)
                     break
@@ -412,6 +452,7 @@ def interrupt_after_checkpoint(command: list[str], work: Path, log: Path, expect
 def smoke(
     qemu: str, code: Path, variables: Path, image: Path, program: Path, mode: str,
     iso: Path | None = None, iso_usb: bool = False, ext4_damage: str = "superblock",
+    interrupt_image: Path | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
@@ -428,7 +469,7 @@ def smoke(
         else:
             boot = work / "esp" / "EFI" / "BOOT"
             boot.mkdir(parents=True)
-            shutil.copyfile(image, boot / "BOOTX64.EFI")
+            shutil.copyfile(interrupt_image or image, boot / "BOOTX64.EFI")
             if mode not in ("exception", "missing"):
                 executable = boot.parent / "SYSVOID" / "BOOTCHK.ELF"
                 executable.parent.mkdir()
@@ -436,11 +477,14 @@ def smoke(
             boot_media = ["-drive", "format=raw,file=fat:rw:esp"]
         nvme_media = []
         expected_disk_digest = None
+        interrupted_digest = None
         if mode in NVME_MODES:
             path = work / "nvme.img"
             make_nvme_fixture(path, mode, ext4_damage)
             writable = mode in (*WRITE_MODES, *WRITE_GUARD_MODES)
-            if writable:
+            if mode == "ext4-journal-retire":
+                interrupted_digest, expected_disk_digest = retirement_digests(path)
+            elif writable:
                 expected_disk_digest = expected_write_digest(path, mode)
             elif mode in JOURNAL_MODES:
                 with path.open("rb") as disk:
@@ -468,6 +512,10 @@ def smoke(
         if mode == "ext4-journal-write":
             assert expected_disk_digest is not None
             interrupt_after_checkpoint(command, work, log, expected_disk_digest)
+        if mode == "ext4-journal-retire":
+            assert interrupted_digest is not None
+            interrupt_after_checkpoint(command, work, log, interrupted_digest, JOURNAL_RETIRED)
+            shutil.copyfile(image, boot / "BOOTX64.EFI")
         with subprocess.Popen(
             command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as process:
@@ -489,6 +537,8 @@ def smoke(
                                     raise SystemExit("Host-side NVMe disk contents differ from the expected image")
                         if mode == "ext4-write":
                             verify_ext4_write(work)
+                        if mode == "ext4-journal-retire":
+                            verify_ext4_write(work, JOURNAL_PAYLOAD)
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
                         print(f"PASS: {outcome}")
@@ -564,14 +614,21 @@ def main() -> None:
                              const="ext4-journal-tail", help="Verify an uncommitted tail cannot overwrite committed data")
     expectation.add_argument("--expect-ext4-journal-write", dest="mode", action="store_const",
                              const="ext4-journal-write", help="Verify journal checkpoint persistence and repeat replay")
+    expectation.add_argument("--expect-ext4-journal-retire", dest="mode", action="store_const",
+                             const="ext4-journal-retire", help="Verify restart during journal retirement")
+    parser.add_argument("--interrupt-image", type=Path, help="EFI image that pauses after journal retirement")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     if args.iso_usb and args.iso is None:
         parser.error("--iso-usb requires --iso")
+    if args.mode == "ext4-journal-retire" and (args.interrupt_image is None or args.iso is not None):
+        parser.error("journal retirement requires --interrupt-image and staged EFI files")
+    if args.interrupt_image is not None and args.mode != "ext4-journal-retire":
+        parser.error("--interrupt-image requires --expect-ext4-journal-retire")
     executable = shutil.which(args.qemu)
     if executable is None:
         parser.error(f"QEMU executable not found: {args.qemu}")
-    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage)
+    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage, args.interrupt_image)
 
 
 if __name__ == "__main__":

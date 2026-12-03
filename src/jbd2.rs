@@ -9,13 +9,20 @@ const SUPERBLOCK_V2: u32 = 4;
 const BLOCK_SIZE: usize = 4096;
 const MAX_TRANSACTIONS: usize = 16;
 
+pub enum Replay {
+    Uncommitted,
+    Committed(u32),
+    #[cfg(feature = "ext4-journal-retire-self-test")]
+    Empty,
+}
+
 pub fn recover_block(
     expected_target: u64,
     journal_blocks: u64,
     filesystem_uuid: &[u8; 16],
     data: &mut [u8; BLOCK_SIZE],
     mut read: impl FnMut(u32, &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]>,
-) -> Result<bool, &'static [u8]> {
+) -> Result<Replay, &'static [u8]> {
     let mut block = [0; BLOCK_SIZE];
     read(0, &mut block)?;
     if be(&block, 0) != MAGIC || be(&block, 4) != SUPERBLOCK_V2 {
@@ -34,9 +41,7 @@ pub fn recover_block(
     if be(&block, 12) != BLOCK_SIZE as u32
         || u64::from(end) != journal_blocks
         || first == 0
-        || cursor < first
-        || cursor >= end
-        || end - first < 4
+        || end.checked_sub(first).is_none_or(|length| length < 4)
         || be(&block, 32) != 0
         || be(&block, 36) != 0
         || be(&block, 40) != 0x12 // 64-bit block tags and checksum v3.
@@ -47,6 +52,13 @@ pub fn recover_block(
     // CRC32C.
     {
         return Err(b"unsupported JBD2 features or log geometry");
+    }
+    #[cfg(feature = "ext4-journal-retire-self-test")]
+    if cursor == 0 {
+        return Ok(Replay::Empty);
+    }
+    if !(first..end).contains(&cursor) {
+        return Err(b"JBD2 cursor lies outside the log");
     }
     let seed = crc32c(!0, filesystem_uuid);
     let advance = |position| {
@@ -64,7 +76,11 @@ pub fn recover_block(
         }
         read(cursor, &mut block)?;
         if block.iter().all(|&byte| byte == 0) {
-            return Ok(recovered);
+            return Ok(if recovered {
+                Replay::Committed(sequence)
+            } else {
+                Replay::Uncommitted
+            });
         }
         if index == MAX_TRANSACTIONS {
             break;
@@ -88,7 +104,11 @@ pub fn recover_block(
         let commit_slot = advance(data_slot);
         read(commit_slot, &mut block)?;
         if block.iter().all(|&byte| byte == 0) {
-            return Ok(recovered);
+            return Ok(if recovered {
+                Replay::Committed(sequence)
+            } else {
+                Replay::Uncommitted
+            });
         }
         verify_record(&block, COMMIT, sequence)?;
         verify_checksum(seed, &mut block, 16, b"JBD2 commit checksum mismatch")?;
@@ -103,6 +123,16 @@ pub fn recover_block(
         sequence = sequence.wrapping_add(1);
     }
     Err(b"JBD2 transaction count exceeds recovery limit")
+}
+
+#[cfg(feature = "ext4-journal-retire-self-test")]
+pub fn retire_header(block: &mut [u8; BLOCK_SIZE], sequence: u32) {
+    // This header was validated by recover_block before any disk writes.
+    block[24..28].copy_from_slice(&sequence.to_be_bytes());
+    block[28..32].fill(0);
+    block[0xfc..0x100].fill(0);
+    let checksum = crc32c(!0, &block[..1024]);
+    block[0xfc..0x100].copy_from_slice(&checksum.to_be_bytes());
 }
 
 fn be(block: &[u8], offset: usize) -> u32 {

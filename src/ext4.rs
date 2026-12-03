@@ -303,7 +303,10 @@ pub fn existing_file_sector(
     Ok(partition.first + physical * SECTORS_PER_BLOCK + logical_sector % SECTORS_PER_BLOCK)
 }
 
-#[cfg(not(feature = "ext4-journal-self-test"))]
+#[cfg(any(
+    not(feature = "ext4-journal-self-test"),
+    feature = "ext4-journal-retire-self-test"
+))]
 pub fn read_root_file(
     partition: Partition,
     name: &[u8],
@@ -325,11 +328,32 @@ pub fn read_root_file(
 }
 
 #[cfg(feature = "ext4-journal-self-test")]
+pub struct JournalRecovery {
+    pub replay: crate::jbd2::Replay,
+    pub data_lba: u64,
+    #[cfg(feature = "ext4-journal-retire-self-test")]
+    pub journal_lba: u64,
+}
+
+#[cfg(feature = "ext4-journal-retire-self-test")]
+pub fn clear_recovery_flag(block: &mut [u8; BLOCK_SIZE]) -> Result<()> {
+    let superblock = &mut block[1024..2048];
+    let flags = dword(superblock, 0x60);
+    if flags != 0xc6 || crc32c(!0, &superblock[..0x3fc]) != dword(superblock, 0x3fc) {
+        return Err(b"ext4 recovery superblock changed before retirement");
+    }
+    superblock[0x60..0x64].copy_from_slice(&(flags & !4).to_le_bytes());
+    let checksum = crc32c(!0, &superblock[..0x3fc]);
+    superblock[0x3fc..].copy_from_slice(&checksum.to_le_bytes());
+    Ok(())
+}
+
+#[cfg(feature = "ext4-journal-self-test")]
 pub fn read_journal_fixture(
     partition: Partition,
     output: &mut [u8; 8193],
     mut sector: impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
-) -> Result<(bool, u64)> {
+) -> Result<JournalRecovery> {
     let volume = Volume::read(partition, true, &mut sector)?;
     let mut block = [0; BLOCK_SIZE];
     let inode = volume.root_file(b"SYSVOID.TXT", &mut block, &mut sector)?;
@@ -346,17 +370,22 @@ pub fn read_journal_fixture(
     if journal.mode != REGULAR || !journal.size.is_multiple_of(BLOCK_SIZE as u64) {
         return Err(b"unsupported ext4 journal inode");
     }
-    let committed = crate::jbd2::recover_block(
+    let replay = crate::jbd2::recover_block(
         target,
         journal.size / BLOCK_SIZE as u64,
         &volume.uuid,
         &mut block,
         |logical, block| volume.file_block(&journal, logical, block, &mut sector),
     )?;
-    if committed {
+    if matches!(replay, crate::jbd2::Replay::Committed(_)) {
         output[BLOCK_SIZE..BLOCK_SIZE * 2].copy_from_slice(&block);
     }
-    Ok((committed, partition.first + target * SECTORS_PER_BLOCK))
+    Ok(JournalRecovery {
+        replay,
+        data_lba: partition.first + target * SECTORS_PER_BLOCK,
+        #[cfg(feature = "ext4-journal-retire-self-test")]
+        journal_lba: partition.first + volume.file_block_address(&journal, 0)? * SECTORS_PER_BLOCK,
+    })
 }
 
 fn directory_lookup(root: &Inode, block: &[u8; BLOCK_SIZE], name: &[u8]) -> Result<Option<u32>> {

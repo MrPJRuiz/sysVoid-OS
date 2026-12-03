@@ -84,7 +84,7 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
     --image target/ext4-journal-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-ext4-journal
 ```
 
-Use `--expect-ext4-journal-uncommitted` to confirm that data without a commit record is ignored, or `--expect-ext4-journal-corrupt` to confirm that data with a bad checksum is rejected. Use `--expect-ext4-journal-tail` to check that an uncommitted tail leaves earlier committed data intact. The write test below persists the recovered block. Clearing the recovery state, revocations, and multiple target blocks remain pending.
+Use `--expect-ext4-journal-uncommitted` to confirm that data without a commit record is ignored, or `--expect-ext4-journal-corrupt` to confirm that data with a bad checksum is rejected. Use `--expect-ext4-journal-tail` to check that an uncommitted tail leaves earlier committed data intact. The write test below persists the recovered block. The retirement test covers clearing recovery state for the bounded fixture. Revocations and multiple target blocks remain pending.
 
 ### Persisting a journal checkpoint
 
@@ -98,7 +98,22 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
     --image target/ext4-journal-write-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-ext4-journal-write
 ```
 
-The abrupt VM stop exercises the state after a completed flush. Torn writes, interruption before flush completion, and retiring the journal after replay require separate tests.
+The abrupt VM stop exercises the state after a completed flush. Torn writes and interruption before flush completion require separate tests.
+
+### Retiring the journal after replay
+
+The guarded retirement builds flush the recovered file block, then separately flush the updated JBD2 header. Only after that barrier does sysVoid clear the ext4 recovery bit, rewrite the superblock checksum, and flush again. The restart path validates the retired journal header and the already-checkpointed file contents before clearing the ext4 flag. Afterward, the clean-volume reader verifies the file again.
+
+The first QEMU process stops after the journal header flush and before clearing the ext4 flag. The harness kills it, checks the full intermediate disk image, then reboots the same disk with the complete recovery build. It verifies the final disk byte-for-byte against independently derived block changes, runs `e2fsck -fn`, and extracts the file with `debugfs`. This exercises one bounded recovery path and a flush-boundary interruption.
+
+```sh
+cargo build --release --locked --offline --features ext4-journal-retire-interrupt-self-test --target-dir target/ext4-journal-retire-interrupt-self-test
+cargo build --release --locked --offline --features ext4-journal-retire-self-test --target-dir target/ext4-journal-retire-self-test
+uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd \
+    --expect-ext4-journal-retire \
+    --interrupt-image target/ext4-journal-retire-interrupt-self-test/x86_64-unknown-uefi/release/sysvoid.efi \
+    --image target/ext4-journal-retire-self-test/x86_64-unknown-uefi/release/sysvoid.efi
+```
 
 ## NVMe TRIM plan
 
