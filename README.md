@@ -21,7 +21,7 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 
 ## Status
 
-The first-boot prototype targets x86-64 UEFI with Rust 1.100.1. It exits UEFI boot services, verifies a 4 KiB physical memory frame, and draws the sysVoid mascot splash on compatible firmware framebuffers at 1920 × 1080 or higher. The 1080p splash is embedded in the EFI image and centered on larger modes. If firmware offers no suitable mode, the kernel still boots with serial diagnostics where available. See the [platform notes](docs/platform.md) for the graphics design and hardware validation status.
+The x86-64 UEFI prototype uses Rust 1.100.1. After the firmware handoff, it installs CPU exception diagnostics, verifies a 4 KiB physical memory frame, draws the mascot splash, and receives interrupts from the local APIC timer. It launches two sequential instances of a built-in ring-3 program, verifies their kernel calls and exit statuses, and halts. The 1080p splash is embedded in the EFI image and centered on larger modes. Without a suitable display mode, diagnostics are available over serial where the hardware provides COM1. See the [platform notes](docs/platform.md) for hardware status and test builds.
 
 ### Build and smoke test
 
@@ -32,7 +32,7 @@ cargo build --release --locked --offline
 python3 scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd
 ```
 
-The first invocation may download the pinned Rust toolchain and UEFI target through rustup. The project has no Cargo dependencies. The smoke test stages the EFI binary at `EFI/BOOT/BOOTX64.EFI`, disables VM networking, and checks the post-handoff kernel, memory, and graphics messages over COM1 and verifies the rendered pixels.
+The first invocation may download the pinned Rust toolchain and UEFI target through rustup. The project has no Cargo dependencies. The smoke test stages the EFI binary at `EFI/BOOT/BOOTX64.EFI`, disables VM networking, and checks the kernel, memory, timer, and userspace messages over COM1 and verifies the rendered pixels.
 
 ## License
 

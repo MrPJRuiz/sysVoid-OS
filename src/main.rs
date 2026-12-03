@@ -7,9 +7,14 @@ compile_error!("sysVoid currently requires the x86_64-unknown-uefi target");
 mod exceptions;
 mod framebuffer;
 mod memory;
+#[cfg(not(feature = "exception-self-test"))]
+mod paging;
 mod serial;
 mod splash;
+mod timer;
 mod uefi;
+#[cfg(not(feature = "exception-self-test"))]
+mod userspace;
 
 use core::arch::asm;
 use core::ffi::c_void;
@@ -60,13 +65,18 @@ fn kernel_main(memory_map: uefi::MemoryMap, framebuffer: Option<framebuffer::Fra
     } else {
         serial::write(b"sysVoid: no supported GOP framebuffer at 1920x1080 or higher\r\n");
     }
+    if timer::verify_interrupts() {
+        serial::write(b"sysVoid: verified three local APIC timer interrupts\r\n");
+    } else {
+        serial::write(b"sysVoid: local APIC timer probe unavailable\r\n");
+    }
     #[cfg(feature = "exception-self-test")]
     unsafe {
         asm!("ud2", options(noreturn))
     };
 
     #[cfg(not(feature = "exception-self-test"))]
-    halt()
+    userspace::run(&mut frames)
 }
 
 #[panic_handler]

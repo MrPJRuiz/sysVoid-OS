@@ -7,6 +7,7 @@ publish = false
 
 [features]
 exception-self-test = []
+user-isolation-self-test = []
 
 [profile.dev]
 panic = "abort"

@@ -64,6 +64,33 @@ pub struct Frame {
 }
 
 impl Frame {
+    #[cfg(not(feature = "exception-self-test"))]
+    pub fn address(&self) -> u64 {
+        self.base as u64
+    }
+
+    #[cfg(not(feature = "exception-self-test"))]
+    pub fn clear(&mut self) {
+        for index in 0..PAGE_SIZE / size_of::<u64>() {
+            self.write_word(index, 0);
+        }
+    }
+
+    #[cfg(not(feature = "exception-self-test"))]
+    pub fn write_word(&mut self, index: usize, value: u64) {
+        assert!(index < PAGE_SIZE / size_of::<u64>());
+        let word = without_provenance_mut::<u64>(self.base + index * size_of::<u64>());
+        unsafe { word.write_volatile(value) };
+    }
+
+    #[cfg(not(feature = "exception-self-test"))]
+    pub fn copy_bytes(&mut self, bytes: &[u8]) {
+        assert!(bytes.len() <= PAGE_SIZE);
+        for (index, &byte) in bytes.iter().enumerate() {
+            unsafe { without_provenance_mut::<u8>(self.base + index).write_volatile(byte) };
+        }
+    }
+
     pub fn write_and_verify(&mut self) -> bool {
         let words = PAGE_SIZE / size_of::<u64>();
         let pattern = 0x5359_5356_4f49_4400_u64;

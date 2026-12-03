@@ -33,7 +33,7 @@ The kernel retains the final UEFI memory map and its descriptor stride after a s
 
 ## CPU exception diagnostics
 
-After the UEFI handoff, the kernel installs an x86-64 interrupt descriptor table for CPU exception vectors 0–31. The fatal handler reports the vector, error code, and faulting instruction pointer over COM1. Page faults also report the address from CR2. It then halts the processor. This bootstrap still uses the inherited code segment and stack. Dedicated exception stacks, external interrupts, and fault recovery remain future work.
+After the UEFI handoff, the kernel installs an x86-64 interrupt descriptor table for CPU exception vectors 0–31. The fatal handler reports the vector, error code, and faulting instruction pointer over COM1. Page faults also report the address from CR2. It then halts the processor. Initial exception handling uses the inherited code segment and stack. Before entering ring 3, sysVoid installs its own segment table and a dedicated ring-0 transition stack. Per-exception stacks and fault recovery remain future work.
 
 An opt-in test build executes an invalid instruction after the normal boot checks. From the repository root, using the same OVMF paths as the standard smoke test:
 
@@ -44,3 +44,18 @@ python3 scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd 
 ```
 
 The test expects a vector 6 diagnostic with a nonzero instruction pointer. Regular builds omit the deliberate fault.
+
+## Timer and first userspace program
+
+The bootstrap verifies three periodic local APIC interrupts and disables the timer after the probe. It supports the xAPIC MMIO and x2APIC MSR interfaces when firmware leaves the local APIC enabled. The timer rate is uncalibrated.
+
+The kernel creates a four-level page-table root for each launch. It inherits the lower-level firmware mappings for kernel execution with their top-level user permission cleared. A separate user range has a read-only executable code page, an unmapped guard page, and a writable non-executable stack page. The prototype requires NX and an unused lower-half slot in the inherited four-level root. It uses the firmware identity mappings for page-table access.
+
+The [boot-check program](../apps/boot-check/main.s) enters ring 3, uses its stack, and submits a kernel call through interrupt `0x80`. The increment call returns a result to userspace. The exit call returns control to the bootstrap, which restores the previous root before launching the second instance. The QEMU smoke test requires both exits with statuses 42 and 7. This is a single-CPU bootstrap with sequential execution. A scheduler, executable loader, timer calibration, frame reclamation, and full extended CPU state management are later work.
+
+The isolation test uses the same launch path, then tries a ring-3 read from a supervisor-only mapping. The smoke test checks that the CPU reported a page-protection fault with the user bit set:
+
+```sh
+cargo build --release --locked --offline --features user-isolation-self-test --target-dir target/user-isolation-self-test
+python3 scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd     --image target/user-isolation-self-test/x86_64-unknown-uefi/release/sysvoid.efi --expect-isolation-fault
+```

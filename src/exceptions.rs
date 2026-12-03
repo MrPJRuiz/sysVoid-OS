@@ -69,6 +69,25 @@ pub fn install() {
                 .write(Gate::interrupt(handler as usize, selector))
         };
     }
+    unsafe {
+        base.add(crate::timer::VECTOR).write(Gate::interrupt(
+            crate::timer::sysvoid_timer_interrupt as *const () as usize,
+            selector,
+        ));
+        base.add(crate::timer::SPURIOUS).write(Gate::interrupt(
+            crate::timer::sysvoid_spurious_interrupt as *const () as usize,
+            selector,
+        ));
+    }
+    #[cfg(not(feature = "exception-self-test"))]
+    unsafe {
+        let mut syscall = Gate::interrupt(
+            crate::userspace::sysvoid_syscall_entry as *const () as usize,
+            selector,
+        );
+        syscall.flags |= 3 << 5;
+        base.add(crate::userspace::SYSCALL_VECTOR).write(syscall);
+    }
     let descriptor = IdtPointer {
         limit: (size_of::<Idt>() - 1) as u16,
         base,
