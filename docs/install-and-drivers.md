@@ -147,3 +147,13 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 Use `--expect-ext4-trim-allocated`, `--expect-ext4-trim-checksum`, and `--expect-ext4-trim-dirty` with the same build. These cases verify refusal to discard an allocated block, a block selected from a damaged bitmap, and a volume pending journal recovery. The harness verifies that each rejected case preserves the entire fixture.
 
 The test runs against an offline, disposable filesystem with a single candidate. General free-space scanning, coordination with a live allocator, periodic scheduling, and physical SSD validation remain pending. The live ISO sends no discard commands.
+
+## Storage regression command
+
+Run the read, overwrite, journal checkpoint, and discard cases together using the pinned Python interpreter. The command creates disposable disk images and exits immediately if a case fails.
+
+```sh
+uv run --no-project python scripts/check_storage.py /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd --qemu qemu-system-x86_64
+```
+
+The journal retirement interruption test uses its separate command above.
