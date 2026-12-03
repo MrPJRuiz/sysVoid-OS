@@ -5,6 +5,7 @@
 compile_error!("sysVoid currently requires the x86_64-unknown-uefi target");
 
 mod framebuffer;
+mod memory;
 mod serial;
 mod splash;
 mod uefi;
@@ -25,7 +26,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     let framebuffer = unsafe { framebuffer::Framebuffer::discover(table, services) };
 
     match unsafe { uefi::exit_boot_services(image, services) } {
-        Ok(()) => kernel_main(framebuffer),
+        Ok(memory_map) => kernel_main(memory_map, framebuffer),
         Err(error) => {
             serial::write(b"sysVoid: firmware handoff failed\r\n");
             error
@@ -33,10 +34,23 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     }
 }
 
-fn kernel_main(framebuffer: Option<framebuffer::Framebuffer>) -> ! {
+fn kernel_main(memory_map: uefi::MemoryMap, framebuffer: Option<framebuffer::Framebuffer>) -> ! {
     // No interrupt handlers are installed yet.
     unsafe { asm!("cli", options(nomem, nostack)) };
     serial::write(b"sysVoid: kernel entered after ExitBootServices\r\n");
+    let reserved_display = framebuffer
+        .as_ref()
+        .map(framebuffer::Framebuffer::physical_range);
+    let mut frames = memory::FrameAllocator::new(memory_map, reserved_display);
+    let Some(mut page) = frames.allocate() else {
+        serial::write(b"sysVoid: no writable conventional memory frame\r\n");
+        halt();
+    };
+    if !page.write_and_verify() {
+        serial::write(b"sysVoid: physical frame readback failed\r\n");
+        halt();
+    }
+    serial::write(b"sysVoid: verified 4096-byte physical frame\r\n");
     if let Some(framebuffer) = framebuffer {
         framebuffer.paint();
         serial::write(b"sysVoid: painted GOP framebuffer\r\n");

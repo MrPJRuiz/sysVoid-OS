@@ -26,3 +26,7 @@ For early display output, sysVoid keeps the firmware's active linear GOP mode if
 The upstream Linux kernel modules depend on interfaces sysVoid does not have. Native support needs PCI enumeration, resource mapping, DMA and IOMMU management, interrupts, firmware loading, display mode-setting, and GPU memory and command submission. Develop the shared device infrastructure before selecting one reference PCI device per GPU family. Qualify hybrid graphics separately for output routing and adapter selection.
 
 The hardware matrix should record PCI IDs, firmware revision, physical display output, basic boot, native mode-setting, and acceleration separately. The QEMU 11.1.4 smoke test with OVMF stable202611 verified the firmware handoff and the 1920 × 1080 emulated boot graphic. Hardware validation is pending for every physical GPU family. The prototype boots with Secure Boot disabled. Signing and the Secure Boot release chain are future work.
+
+## Physical memory bring-up
+
+The kernel retains the final UEFI memory map and its descriptor stride after a successful firmware handoff. The bootstrap frame allocator uses writable conventional memory above the first MiB and explicitly excludes the framebuffer. Loader code and data, including the memory-map buffer, and all firmware-owned ranges remain reserved. The allocator uses inherited identity mappings to write and read back every word of an allocated 4 KiB frame. Page-table ownership, reclaiming firmware boot-service memory, and freeing frames are later milestones.

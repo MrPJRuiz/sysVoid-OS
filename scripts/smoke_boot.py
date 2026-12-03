@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = b"sysVoid: kernel entered after ExitBootServices"
+MEMORY = b"sysVoid: verified 4096-byte physical frame"
 GRAPHICS = b"sysVoid: painted GOP framebuffer"
 
 
@@ -46,7 +47,7 @@ def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
         splash.update(pixels[start:start + 1920 * 3])
     if splash.hexdigest() != "845195650a4ca2fc6849028ea5ab63590f0459c1dc556a9859fa798365ff3342":
         raise SystemExit("QEMU screenshot did not match the embedded boot splash")
-    print(f"PASS: x86-64 UEFI handoff and {width}x{height} GOP boot graphic")
+    print(f"PASS: x86-64 UEFI handoff, 4 KiB frame readback, and {width}x{height} GOP boot graphic")
 
 
 def smoke(qemu: str, code: Path, variables: Path, image: Path) -> None:
@@ -77,7 +78,7 @@ def smoke(qemu: str, code: Path, variables: Path, image: Path) -> None:
                 while time.monotonic() < deadline:
                     if log.exists():
                         output = log.read_bytes()
-                    if KERNEL in output and GRAPHICS in output:
+                    if all(marker in output for marker in (KERNEL, MEMORY, GRAPHICS)):
                         verify_display(process, work / "screen.ppm")
                         return
                     if process.poll() is not None:

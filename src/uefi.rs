@@ -5,6 +5,7 @@ pub type Status = usize;
 const ERROR: Status = 1 << (usize::BITS - 1);
 const INVALID_PARAMETER: Status = ERROR | 2;
 const BUFFER_TOO_SMALL: Status = ERROR | 5;
+const UNSUPPORTED: Status = ERROR | 3;
 
 #[repr(C)]
 pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
@@ -75,10 +76,21 @@ struct MapBuffer([u8; MAP_CAPACITY]);
 
 static mut MEMORY_MAP: MapBuffer = MapBuffer([0; MAP_CAPACITY]);
 
+pub struct MemoryMap {
+    bytes: &'static [u8],
+    stride: usize,
+}
+
+impl MemoryMap {
+    pub fn into_descriptors(self) -> core::slice::ChunksExact<'static, u8> {
+        self.bytes.chunks_exact(self.stride)
+    }
+}
+
 pub unsafe fn exit_boot_services(
     image: *mut c_void,
     services: *const BootServices,
-) -> Result<(), Status> {
+) -> Result<MemoryMap, Status> {
     let mut attempted_exit = false;
     // Firmware may change the map during the first ExitBootServices call.
     loop {
@@ -106,9 +118,27 @@ pub unsafe fn exit_boot_services(
             }
             return Err(status);
         }
+        if descriptor_version != 1
+            || descriptor_size < 40
+            || size == 0
+            || size > MAP_CAPACITY
+            || !size.is_multiple_of(descriptor_size)
+        {
+            if attempted_exit {
+                crate::serial::write(b"sysVoid: unsupported refreshed memory map\r\n");
+                crate::halt();
+            }
+            return Err(UNSUPPORTED);
+        }
         let status = unsafe { ((*services).exit_boot_services)(image, key) };
         if status == 0 {
-            return Ok(());
+            // Firmware has finished writing to this loader-owned buffer.
+            let bytes =
+                unsafe { core::slice::from_raw_parts(addr_of_mut!(MEMORY_MAP).cast::<u8>(), size) };
+            return Ok(MemoryMap {
+                bytes,
+                stride: descriptor_size,
+            });
         }
         if attempted_exit || status != INVALID_PARAMETER {
             crate::serial::write(b"sysVoid: ExitBootServices failed\r\n");

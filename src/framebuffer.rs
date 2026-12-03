@@ -1,3 +1,4 @@
+use core::ops::Range;
 use core::ptr::null_mut;
 
 use crate::uefi::{self, BootServices, Guid, Status, SystemTable};
@@ -54,6 +55,7 @@ impl ModeInfo {
 
 pub struct Framebuffer {
     base: *mut u32,
+    size: usize,
     width: usize,
     height: usize,
     stride: usize,
@@ -116,14 +118,20 @@ impl Framebuffer {
         {
             return None;
         }
-        base.checked_add(bytes)?;
+        base.checked_add(mode.framebuffer_size)?;
         Some(Self {
             base: base as *mut u32,
+            size: mode.framebuffer_size,
             width,
             height,
             stride,
             blue_first: info.format == 1,
         })
+    }
+
+    pub fn physical_range(&self) -> Range<usize> {
+        let base = self.base.addr();
+        base..base + self.size
     }
 
     pub fn paint(self) {
