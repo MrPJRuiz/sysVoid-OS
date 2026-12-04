@@ -3,8 +3,7 @@
 The account-service backend is implemented and exercised through native NVMe and
 ring-3 file access. This milestone supplies the local identity authority and
 first-user setup API. The [graphical setup/login prototype](graphical-sign-in.md) now exercises keyboard
-input and persistent sign-in in QEMU. Desktop session orchestration and production
-hardware input remain the next integration milestone. Normal preview images
+input and persistent sign-in in QEMU. The [desktop session prototype](desktop-sessions.md) now launches authenticated diagnostic tasks. General desktop orchestration and production hardware input remain subsequent integration work. Normal preview images
 still contain no configured accounts and do not mount the development writer.
 
 ## Persistent identities and first-user setup
@@ -86,8 +85,7 @@ nonzero task IDs, derives the complete bounded credential registry, and lends
 the mount to the scheduler while retaining the authority and its sessions. A
 failed scheduler operation requires service recovery/reopen. The native account boot proves the flow from setup to
 password verification to two distinct task identities and actual ring-3 storage
-access. Desktop task/session launch and teardown are still to be wired to the
-graphical session-ready state. Revoking an authentication capability does not magically terminate an
+access. The optional desktop build wires task launch and teardown to the live graphical account session for its diagnostic application. General application lifecycle policy remains subsequent work. Revoking an authentication capability does not magically terminate an
 already running task or revoke a copied kernel credential/previously opened
 file descriptor; the future session manager must apply its logout/termination
 policy explicitly.

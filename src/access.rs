@@ -218,6 +218,14 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
             Ok(())
         }
     }
+    /// Kernel-assigned credentials for the current task session.
+    pub fn identity(&self) -> (u32, u32, u16) {
+        (
+            self.credentials.uid,
+            self.credentials.gid,
+            self.credentials.umask,
+        )
+    }
     /// Directory cursors are scoped to this mount and namespace epoch.
     pub fn namespace_epoch(&self) -> u64 {
         *self.epoch

@@ -204,11 +204,11 @@ impl Task {
                 self.log(b" exited with status=");
                 serial::write_hex(self.context.registers.rax);
                 serial::write(b"\r\n");
+                service.close_task(self.id)?;
                 if self.context.registers.rax != self.expected_status {
                     serial::write(b"sysVoid: unexpected ring-3 exit status\r\n");
                     return Err(b"unexpected ring-3 exit status");
                 }
-                service.close_task(self.id)?;
                 self.finished = true;
             }
             2 => {
@@ -255,6 +255,20 @@ pub fn run_with_service(
     timer_verified: bool,
     service: &mut impl Service,
 ) -> Result<(), &'static [u8]> {
+    run_session(frames, image, timer_verified, 1, service)
+}
+/// Launch a pair with scheduler-owned, non-reused task IDs.
+pub fn run_session(
+    frames: &mut FrameAllocator,
+    image: &[u8],
+    timer_verified: bool,
+    first_id: u64,
+    service: &mut impl Service,
+) -> Result<(), &'static [u8]> {
+    let second_id = first_id
+        .checked_add(1)
+        .filter(|_| first_id != 0)
+        .ok_or(&b"invalid session task IDs"[..])?;
     let Some(program) = Executable::parse(image) else {
         serial::write(b"sysVoid: rejected boot executable ELF\r\n");
         return Err(b"rejected boot executable ELF");
@@ -271,8 +285,22 @@ pub fn run_with_service(
     let checkpoint = frames.checkpoint();
     let first_root = {
         let (Some(first), Some(second)) = (
-            Task::new(frames, &program, 1, 41, timer.is_some(), service.enabled()),
-            Task::new(frames, &program, 2, 6, timer.is_some(), service.enabled()),
+            Task::new(
+                frames,
+                &program,
+                first_id,
+                41,
+                timer.is_some(),
+                service.enabled(),
+            ),
+            Task::new(
+                frames,
+                &program,
+                second_id,
+                6,
+                timer.is_some(),
+                service.enabled(),
+            ),
         ) else {
             serial::write(b"sysVoid: could not construct two userspace address spaces\r\n");
             return Err(b"could not construct userspace address spaces");
@@ -290,8 +318,8 @@ pub fn run_with_service(
             || !second
                 .pages
                 .copy_from_user(second.pages.stack_top - 32, &mut second_stack)
-            || first_stack != [1; 32]
-            || second_stack != [2; 32]
+            || first_stack != [first_id as u8; 32]
+            || second_stack != [second_id as u8; 32]
         {
             serial::write(b"sysVoid: user buffer copies crossed task address spaces\r\n");
             return Err(b"user buffer address-space isolation failed");
@@ -312,10 +340,13 @@ pub fn run_with_service(
     service.idle()?;
     // Both tasks have exited, and the original root is active again.
     unsafe { frames.rewind(checkpoint) };
-    if frames
-        .allocate()
-        .is_none_or(|frame| frame.address() != first_root)
-    {
+    let probe_checkpoint = frames.checkpoint();
+    let reclaimed = frames.allocate().map(|frame| frame.address());
+    // This temporary frame has no surviving owner or mapping.
+    unsafe {
+        frames.rewind(probe_checkpoint);
+    }
+    if reclaimed != Some(first_root) {
         serial::write(b"sysVoid: could not reuse reclaimed task frames\r\n");
         return Err(b"could not reuse reclaimed task frames");
     }

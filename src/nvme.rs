@@ -1338,7 +1338,7 @@ fn verify_file_calls(
         let _ = (image, timer);
         let mut display = _display.ok_or(&b"account UI requires a framebuffer"[..])?;
         let mut mount = crate::access::Mount::new(&mut fs, false);
-        return crate::account_ui_boot::run(&mut mount, frames, &mut display, NOW);
+        return crate::account_ui_boot::run(&mut mount, frames, &mut display, NOW, image, timer);
     }
     #[cfg(not(feature = "account-ui-self-test"))]
     {

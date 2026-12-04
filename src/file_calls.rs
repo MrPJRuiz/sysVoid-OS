@@ -1,7 +1,7 @@
 //! Provisional int-0x80 file calls. RAX is the value; RDX is a separate status.
 //! The scheduler, not the caller's registers, supplies the task identity.
 pub const FIRST: u64 = 10;
-pub const LAST: u64 = 26;
+pub const LAST: u64 = 27;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum Status {
@@ -75,7 +75,7 @@ mod storage {
         now: u32,
         maintenance: crate::storage_setup::Maintenance,
         pub maintenance_checks: u32,
-        pub successes: [u32; 17],
+        pub successes: [u32; 18],
         pub faults: u32,
         pub rejected: u32,
         pub closed_tasks: u32,
@@ -102,7 +102,7 @@ mod storage {
                 now,
                 maintenance: crate::storage_setup::Maintenance::new(),
                 maintenance_checks: 0,
-                successes: [0; 17],
+                successes: [0; 18],
                 faults: 0,
                 rejected: 0,
                 closed_tasks: 0,
@@ -338,6 +338,24 @@ mod storage {
                         return Err(Status::Fault);
                     }
                     Ok(32)
+                }
+                27 => {
+                    if b != 16 || c != 0 || d != 0 {
+                        return Err(Status::Invalid);
+                    }
+                    if !memory.validate(a, 16, true) {
+                        return Err(Status::Fault);
+                    }
+                    let (uid, gid, mask) = session.identity();
+                    let mut bytes = [0; 16];
+                    bytes[..4].copy_from_slice(&uid.to_le_bytes());
+                    bytes[4..8].copy_from_slice(&gid.to_le_bytes());
+                    bytes[8..10].copy_from_slice(&mask.to_le_bytes());
+                    bytes[12..16].copy_from_slice(&1_u32.to_le_bytes());
+                    if !memory.copy_out(a, &bytes) {
+                        return Err(Status::Fault);
+                    }
+                    Ok(16)
                 }
                 26 => session
                     .trim_if_due(u64::from(self.now))

@@ -12,6 +12,8 @@ mod account_screen;
 mod accounts;
 #[path = "calls.rs"]
 mod calls;
+#[path = "../../../src/desktop.rs"]
+mod desktop;
 #[path = "../../../src/ext4.rs"]
 mod ext4;
 #[path = "../../../src/file_calls.rs"]

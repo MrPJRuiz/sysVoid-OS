@@ -4,7 +4,7 @@ The prototype now executes file calls from the external ring-3 ELF through the c
 
 ## Registers and results
 
-Invoke `int 0x80` with the operation number in RAX. The four argument registers are RDI, RSI, RDX, and R10. The return value is in RAX, with a separate status in RDX; callers must check status before interpreting the value. This preserves the complete unsigned 64-bit token/offset space without confusing a valid high-bit token with an error. Ignore RAX when status is nonzero. Calls 1–3 retain their existing exit/arithmetic/yield probe behavior.
+Invoke `int 0x80` with the operation number in RAX. The four argument registers are RDI, RSI, RDX, and R10. The return value is in RAX, with a separate status in RDX; callers must check status before interpreting the value. This preserves the complete unsigned 64-bit token/offset space without confusing a valid high-bit token with an error. Ignore RAX when status is nonzero. Call 27 returns the scheduler-assigned identity; it cannot select or change an identity. Calls 1–3 retain their existing exit/arithmetic/yield probe behavior.
 
 | Status | Meaning |
 | --- | --- |
@@ -36,6 +36,7 @@ These coarse statuses do not provide a full errno interface. Invalid handles, de
 | 24 | Change owner/group | Path pointer | Byte count | 32-bit UID | 32-bit GID | 0 |
 | 25 | Path metadata | Path pointer | Byte count | Writable output | Exactly 32 | 32 |
 | 26 | Privileged maintenance check | Unused | Unused | Unused | Unused | 0 |
+| 27 | Task identity | Writable output | Exactly 16 | Must be 0 | Must be 0 | 16 |
 
 Open modes are 0 read, 1 write, 2 read/write, 3 append, and 4 read/append. Open does not create or truncate a file. Seek origins are 0 absolute, 1 current, and 2 EOF; deltas for current/EOF are signed two's-complement 64-bit values. Invalid underflow, overflow, or offsets above the supported logical file limit leave the offset unchanged. Truncate does not move the offset. Close invalidates the token even if deferred reclamation reports an I/O error; do not retry it as though it still identified the old file. Unused argument registers are ignored except the explicitly reserved-zero creation/mode arguments. Creation is exclusive: an existing entry fails without truncation or permission changes. Mode and ownership requests enforce the existing credential policy; high bits outside the documented widths are rejected before path access. The service applies the caller's creation mask.
 
@@ -95,3 +96,12 @@ The external guest ELF checks successful operations, private user files, another
 Physical NVMe qualification, controller timeout recovery, installed-account authentication, and a production mount service remain prerequisites for enabling this on real installations.
 
 The [account-storage readiness gate](storage-readiness.md) documents the completed storage prerequisites and the separate hardware/deployment limits.
+
+## Task identity record
+
+Call 27 returns 16 initialized little-endian bytes: UID at 0 (u32), primary GID
+at 4 (u32), creation mask at 8 (u16), zero reserved bytes at 10–11, and version 1
+at 12 (u32). The complete destination is preflighted before copying. Values come
+from the kernel-owned task registry, not caller registers or a supplied username.
+This discloses neither account verifiers nor authentication capabilities and does
+not grant administrator elevation or filesystem root access.

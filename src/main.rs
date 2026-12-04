@@ -25,6 +25,11 @@ mod account_ui_boot;
 mod accounts;
 #[cfg(not(feature = "exception-self-test"))]
 mod boot_file;
+#[cfg(all(
+    feature = "desktop-session-self-test",
+    not(feature = "exception-self-test")
+))]
+mod desktop;
 #[cfg(not(feature = "exception-self-test"))]
 mod elf;
 mod exceptions;
@@ -53,6 +58,8 @@ mod memory;
 mod nvme;
 #[cfg(not(feature = "exception-self-test"))]
 mod paging;
+#[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
+mod password_memory;
 mod serial;
 mod splash;
 #[cfg(feature = "ext4-mutation")]

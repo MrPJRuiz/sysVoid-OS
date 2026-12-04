@@ -15,20 +15,27 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('code',type=Path);p.add_argument('vars',type=Path)
     p.add_argument('--qemu',default='qemu-system-x86_64')
+    p.add_argument('--desktop',action='store_true')
+    p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
-    run('cargo','build','--release','--locked','--offline','--features','account-ui-self-test','--target-dir','target/account-ui-self-test')
-    run('cargo','build','--release','--locked','--offline','--manifest-path','apps/boot-check/Cargo.toml','--target','x86_64-unknown-none','--target-dir','target')
+    if args.desktop_abort:args.desktop=True
+    feature='desktop-session-self-test'if args.desktop else 'account-ui-self-test'
+    application='session-check'if args.desktop else 'boot-check'
+    run('cargo','build','--release','--locked','--offline','--features',feature,'--target-dir','target/'+feature)
+    run('cargo','build','--release','--locked','--offline','--manifest-path',f'apps/{application}/Cargo.toml','--target','x86_64-unknown-none','--target-dir','target')
     run('cargo','build','--release','--locked','--offline','--manifest-path','tools/storage-check/Cargo.toml','--target','x86_64-unknown-linux-gnu','--target-dir','target/accounts-host')
     account_binary=ROOT/'target/accounts-host/x86_64-unknown-linux-gnu/release/sysvoid-storage-check'
     captures=ROOT/'target/account-ui-captures';captures.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='sysvoid-account-ui-')as directory:
         work=Path(directory);boot=work/'esp/EFI/BOOT';boot.mkdir(parents=True)
-        shutil.copyfile(ROOT/'target/account-ui-self-test/x86_64-unknown-uefi/release/sysvoid.efi',boot/'BOOTX64.EFI')
-        program=boot.parent/'SYSVOID';program.mkdir();shutil.copyfile(ROOT/'target/x86_64-unknown-none/release/boot-check',program/'BOOTCHK.ELF')
+        shutil.copyfile(ROOT/f'target/{feature}/x86_64-unknown-uefi/release/sysvoid.efi',boot/'BOOTX64.EFI')
+        program=boot.parent/'SYSVOID';program.mkdir();shutil.copyfile(ROOT/f'target/x86_64-unknown-none/release/{application}',program/'BOOTCHK.ELF')
+        if args.desktop_abort:
+            executable=program/'BOOTCHK.ELF';payload=executable.read_bytes();marker=b'SYSVOID DESKTOP ABORT V1'+bytes(1);assert payload.count(marker)==1;executable.write_bytes(payload.replace(marker,marker[:-1]+bytes([1])))
         disk=work/'nvme.img';make_nvme_fixture(disk,'file-syscalls','superblock');outside=outside_root_digest(disk)
         shutil.copyfile(args.code,work/'code.fd')
         password='correct horse sysvoid battery'
-        for reboot in (False,True):
+        for reboot in ((False,)if args.desktop_abort else (False,True)):
             shutil.copyfile(args.vars,work/'vars.fd');log=work/'serial.log';log.unlink(missing_ok=True)
             command=[args.qemu,'-machine','q35,accel=tcg','-cpu','max','-m','256M','-drive','if=pflash,format=raw,readonly=on,file=code.fd','-drive','if=pflash,format=raw,file=vars.fd','-drive','format=raw,file=fat:rw:esp','-drive','if=none,id=nvme-disk,format=raw,cache=writeback,discard=unmap,file=nvme.img','-device','nvme,drive=nvme-disk,serial=sysvoid-write-test','-vga','std','-display','none','-serial','file:serial.log','-monitor','none','-qmp','stdio','-nic','none','-no-reboot']
             with subprocess.Popen(command,cwd=work,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)as vm:
@@ -75,8 +82,19 @@ def main():
                     else:
                         assert b'account UI setup ready'not in log.read_bytes();text('guest');key('tab')
                     text('another private passphrase'if reboot else password);key('ret');wait(b'account UI authenticated');wait(b'uid=0x00000000000003e9'if reboot else b'uid=0x00000000000003e8');capture('session-reboot'if reboot else 'session')
-                    key('esc');wait(b'account UI logged out');capture('logged-out')
-                    key('f10');wait(b'graphical account workflow finished and NVMe quiesced')
+                    if args.desktop:
+                        key('ret')
+                        if args.desktop_abort:
+                            wait(b'account UI unavailable');wait(b'file-call NVMe controller quiesced')
+                            assert b'desktop application completed'not in log.read_bytes()
+                        else:
+                            wait(b'desktop application completed',1);capture('desktop-complete')
+                            key('ret');wait(b'desktop application completed',2);capture('desktop-repeated')
+                            assert b'task 0x0000000000000003'in log.read_bytes()
+                            assert b'task 0x0000000000000004'in log.read_bytes()
+                    if not args.desktop_abort:
+                        key('esc');wait(b'account UI logged out');capture('logged-out')
+                        key('f10');wait(b'graphical account workflow finished and NVMe quiesced')
                     qmp('quit');vm.wait(timeout=10)
                     assert password.encode()not in log.read_bytes()
                 finally:
@@ -87,12 +105,15 @@ def main():
                 source.seek(EXT4_START*512);target.write(source.read(EXT4_SECTORS*512))
             run('e2fsck','-fn',str(root))
             record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
-            if not reboot:
+            if not reboot and not args.desktop_abort:
                 run(str(account_binary),str(root),'accounts-test','create')
                 with disk.open('r+b')as target:
                     target.seek(EXT4_START*512);target.write(root.read_bytes())
-            print(f'PASS: graphical setup/login, real keyboard, logout, persistence and e2fsck; reboot={reboot}',flush=True)
-        print('PASS: native offline graphical account workflow and reboot')
+            if args.desktop:
+                listing=run('debugfs','-R',f'ls -p /home/{1001 if reboot else 1000}',str(root)).stdout
+                assert 'session-'not in listing
+            print(f'PASS: native account/desktop workflow and e2fsck; reboot={reboot}, aborted={args.desktop_abort}',flush=True)
+        print('PASS: aborted desktop task cleanup and fail-closed UI'if args.desktop_abort else 'PASS: native offline graphical account workflow and reboot')
 
 
 if __name__=='__main__':main()

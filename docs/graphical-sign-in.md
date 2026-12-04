@@ -18,7 +18,7 @@ Existing stores open sign-in directly. The screen accepts any existing local
 username, reports generic failed-login/throttle states, and derives credentials
 only from successful authentication. Its authenticated screen identifies the
 signed-in user; Enter/Escape logs out through the authority and clears the form.
-This screen is a session-ready milestone, not a desktop or application launcher.
+The optional [desktop session build](desktop-sessions.md) connects authentication to a keyboard-operated launcher and ring-3 diagnostic application. The sign-in-only build retains its session-ready screen.
 There are no online accounts, network requests or telemetry in this flow.
 
 Tab/Shift-Tab moves focus; Enter submits; Backspace edits; Ctrl-U clears the
@@ -90,8 +90,7 @@ cargo build --release --locked --offline --features account-ui-preview \
 ```
 
 Do not treat this as a physical-machine installer. A graphical installer, native
-USB/HID and pointer input, disk qualification, and launching/tearing down desktop
-tasks from the live authenticated session are the next integration work. The
+USB/HID and pointer input, disk qualification, and a general desktop process/window manager remain subsequent integration work. The optional desktop build now launches and tears down its diagnostic tasks from a live authenticated session. The
 normal preview ISO continues to use its existing read-only boot path.
 
 Qualification on 2026-12-04 passed both native graphical boots (first setup and

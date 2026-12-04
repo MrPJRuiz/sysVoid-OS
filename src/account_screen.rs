@@ -66,7 +66,7 @@ fn glyph(byte: u8) -> [u8; 7] {
         _ => [31, 17, 1, 2, 4, 0, 4],
     }
 }
-fn text(c: &mut impl Canvas, x: usize, y: usize, b: &[u8], s: usize, color: [u8; 3]) {
+pub(crate) fn text(c: &mut impl Canvas, x: usize, y: usize, b: &[u8], s: usize, color: [u8; 3]) {
     for (i, &b) in b.iter().enumerate() {
         for (row, bits) in glyph(b).iter().enumerate() {
             for col in 0..5 {

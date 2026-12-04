@@ -427,6 +427,31 @@ pub fn run(fs: &mut Filesystem<'_, Disk>) -> Result<()> {
         Status::Ok
     );
     assert_eq!(memory.bytes[8216], 2);
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 27, [BASE + 8192, 16, 0, 0]).status,
+        Status::Ok
+    );
+    assert_eq!(&memory.bytes[8192..8196], &1000_u32.to_le_bytes());
+    assert_eq!(&memory.bytes[8202..8204], &[0, 0]);
+    assert_eq!(&memory.bytes[8204..8208], &1_u32.to_le_bytes());
+    let before = memory.bytes.clone();
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 27, [BASE + 4096, 16, 0, 0]).status,
+        Status::Fault
+    );
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 27, [BASE + 8192, 17, 0, 0]).status,
+        Status::Invalid
+    );
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 27, [BASE + 8192, 16, 1, 0]).status,
+        Status::Invalid
+    );
+    assert_eq!(
+        call(&mut service, &mut memory, 99, 27, [BASE + 8192, 16, 0, 0]).status,
+        Status::Operation
+    );
+    assert_eq!(memory.bytes, before);
     assert!(service.successes.iter().all(|&n| n > 0));
     service.update_time(1_796_342_400 + 3600);
     service.idle()?;
