@@ -6,6 +6,8 @@ license = "Apache-2.0"
 publish = false
 
 [features]
+ext4-mutation-self-test = ["ext4-mutation", "nvme-trim-self-test"]
+ext4-mutation = ["nvme-self-test"]
 exception-self-test = []
 ext4-journal-retire-self-test = ["ext4-journal-write-self-test"]
 ext4-journal-retire-interrupt-self-test = ["ext4-journal-retire-self-test"]

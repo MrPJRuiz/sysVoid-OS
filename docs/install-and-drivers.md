@@ -123,6 +123,30 @@ The regression command tests single-block and two-block publication. Each test f
 
 These tests use a prevalidated filesystem with its recovery marker already set and a fixed, empty journal region. Mount-time journal initialization, live log-space management, metadata allocation transactions, and arbitrary device power failures remain outside this development subset.
 
+## Shared journaled filesystem API
+
+The opt-in `ext4-mutation` module provides synchronous file and directory creation, dense file growth and overwrite, shrinking/truncation, unlink/rmdir, rename with atomic regular-file replacement, ownership/mode updates, metadata queries, directory enumeration, file reads, explicit sync, and free-space TRIM. UID/GID fields support their full 32-bit values. It stores ordinary ext4 metadata with CRC32C checksums; the future VFS must authorize access before calling this kernel API.
+
+The backend borrows its entire partition exclusively. It checks allocation bitmap checksums, counter consistency, reserved inode and metadata allocation, dense extent coverage, physical extent overlap, journal bounds, and transaction size before publishing writes. Each mutation journals its data and metadata together, flushes the commit before writing home blocks, flushes home blocks before retiring the log, and clears the ext4 recovery flag last. An uncertain write/flush/discard failure poisons the mounted instance; callers must quiesce the device and reopen for recovery before further operations. There is no background writeback or concurrent allocator in this version.
+
+TRIM scans the current checksummed free-block bitmap while holding the same exclusive partition borrow as allocation. The NVMe adapter translates each range into partition-bounded sectors and uses the controller's Dataset Management limits. It refuses unsupported discard and never schedules discard before journal recovery. Periodic scheduling belongs to the future mounted-filesystem service; the current API implements an explicit synchronous trim operation.
+
+### Validation
+
+Run the shared Rust implementation against disposable ext4 images on a Linux development host:
+
+```sh
+uv run --no-project python scripts/check_mutations.py
+```
+
+This builds `tools/storage-check` without external Rust dependencies. It checks specified file contents and modes, runs `e2fsck`, injects failures before writes and persistence/flush events under both write-back and write-through models, then reopens and verifies an entirely old or entirely new namespace. It also interrupts recovery itself, expands directories, reuses freed inodes, checks 32-bit ownership, verifies that TRIM preserves all allocated blocks, and rejects damaged metadata without changing the image. The model persists whole 4 KiB pages; torn-sector and physical-controller tests remain separate requirements.
+
+The `ext4-mutation-self-test` build runs the same no_std code through the native NVMe transport in QEMU. Its disposable, named disk and guard partition are required before writes. The test creates a private file and directory, changes ownership, grows and reads the file, renames and truncates it, removes the file and directory, then trims free ranges. The harness verifies all sectors outside the root partition and checks the resulting ext4 filesystem with `e2fsck`.
+
+### Current format limits
+
+Mutations deliberately require one fully initialized block group (at most 128 MiB with 4 KiB blocks), 256-byte inodes, 64-byte descriptors, linear directories, and dense inline extent trees with at most four extents. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have eight home-block slots and fail before disk writes if they cannot fit. External attributes, sparse files, indexed directories, external extent trees, hard-link removal and replacement of an existing directory are unsupported. The normal preview ISO does not enable this write-test feature.
+
 ## NVMe TRIM plan
 
 1. Expose discard as a namespace capability only when Identify reports support for Dataset Management. Read the controller's advertised range limits, translate filesystem extents into namespace LBAs, and split batches to fit those limits. Use the [NVMe NVM Command Set specification](https://nvmexpress.org/specification/nvm-command-set-specification/) as the command reference.
@@ -168,4 +192,4 @@ The suite also builds the interrupt image and runs the journal retirement test a
 
 ## Remaining installed-storage work
 
-The QEMU storage suite validates the implemented development subset. Completing installed storage still requires general file creation, allocation, deletion, truncation, directory updates, and integration of the bounded journal writer with metadata operations. Nested relative paths are implemented for the bounded read-only extent subset. Recovery now validates up to eight authorized blocks per transaction, restores escaped data, and stages every block until all transaction checksums pass. QEMU fixtures cover multi-block commits, uncommitted tails, data corruption in a later block, journal wraparound, and transaction sequence rollover; e2fsck independently verifies the valid fixtures. General metadata replay, revocation records, and interruptions during arbitrary writes remain pending. The block layer needs device discovery after firmware exit, error reporting, timeout recovery, and physical-controller qualification. Periodic TRIM needs synchronization with a live allocator. These capabilities are required before the installer can safely persist accounts or user files.
+The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires multiple block groups and lazy bitmap initialization, larger extent trees and indexed directories, mount/VFS integration with per-user authorization, periodic TRIM scheduling, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.

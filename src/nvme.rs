@@ -161,7 +161,10 @@ impl BlockIo<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "ext4-journal-write-self-test")]
+    #[cfg(any(
+        feature = "ext4-journal-write-self-test",
+        feature = "ext4-mutation-self-test"
+    ))]
     fn write_page(&mut self, lba: u64, page: &[u8; PAGE_SIZE]) -> Result<(), &'static [u8]> {
         let sectors = (PAGE_SIZE / BLOCK_SIZE) as u64;
         if lba.checked_add(sectors).is_none_or(|end| end > self.blocks) {
@@ -253,7 +256,8 @@ impl BlockIo<'_> {
     feature = "nvme-write-self-test",
     any(
         not(feature = "nvme-trim-self-test"),
-        feature = "ext4-journal-write-self-test"
+        feature = "ext4-journal-write-self-test",
+        feature = "ext4-mutation-self-test"
     ),
     any(
         not(feature = "ext4-journal-self-test"),
@@ -542,6 +546,20 @@ fn run_storage_probe(
     let root = partitions
         .linux
         .ok_or(b"GPT has no usable Linux filesystem partition" as &[u8])?;
+    #[cfg(feature = "ext4-mutation-self-test")]
+    if true {
+        #[cfg(all(
+            feature = "nvme-trim-self-test",
+            not(feature = "ext4-journal-self-test")
+        ))]
+        let limit = Some(trim_limit);
+        #[cfg(not(all(
+            feature = "nvme-trim-self-test",
+            not(feature = "ext4-journal-self-test")
+        )))]
+        let limit = None;
+        return verify_mutations(&mut blocks, root, partitions, limit);
+    }
     #[cfg(all(
         feature = "ext4-journal-self-test",
         not(feature = "ext4-journal-write-self-test")
@@ -651,7 +669,8 @@ fn write_fixture_partition(partitions: gpt::Partitions) -> Result<gpt::Partition
         .ok_or(b"GPT has no usable NVMe write fixture partition" as &[u8])?;
     let expected_span = if cfg!(all(
         feature = "nvme-trim-self-test",
-        not(feature = "ext4-journal-self-test")
+        not(feature = "ext4-journal-self-test"),
+        not(feature = "ext4-mutation-self-test")
     )) {
         16
     } else {
@@ -856,4 +875,149 @@ fn publish_journal(
     write_and_verify_page(io, plan.slots[plan.count + 1], &commit)?;
     serial::write(b"sysVoid: JBD2 new commit record flushed\r\n");
     crate::halt();
+}
+
+#[cfg(feature = "ext4-mutation-self-test")]
+struct MountedNvme<'a, 'b> {
+    io: &'a mut BlockIo<'b>,
+    partition: gpt::Partition,
+    trim_limit: Option<u32>,
+}
+
+#[cfg(feature = "ext4-mutation-self-test")]
+impl ext4::write::Device for MountedNvme<'_, '_> {
+    fn sectors(&self) -> u64 {
+        self.partition.last - self.partition.first + 1
+    }
+    fn read_sector(&mut self, lba: u64, out: &mut [u8; 512]) -> Result<(), &'static [u8]> {
+        if lba >= self.sectors() {
+            return Err(b"filesystem read exceeds partition");
+        }
+        self.io.read(self.partition.first + lba, out)
+    }
+    fn write_page(&mut self, block: u64, data: &[u8; 4096]) -> Result<(), &'static [u8]> {
+        if block
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(8))
+            .is_none_or(|end| end > self.sectors())
+        {
+            return Err(b"filesystem write exceeds partition");
+        }
+        self.io.write_page(self.partition.first + block * 8, data)
+    }
+    fn supports_discard(&self) -> bool {
+        cfg!(all(
+            feature = "nvme-trim-self-test",
+            not(feature = "ext4-journal-self-test")
+        )) && self.trim_limit.is_some()
+    }
+    fn discard(&mut self, first: u64, count: u64) -> Result<(), &'static [u8]> {
+        if first
+            .checked_add(count)
+            .and_then(|n| n.checked_mul(8))
+            .is_none_or(|end| end > self.sectors())
+        {
+            return Err(b"filesystem discard exceeds partition");
+        }
+        #[cfg(all(
+            feature = "nvme-trim-self-test",
+            not(feature = "ext4-journal-self-test")
+        ))]
+        {
+            let sectors = u32::try_from(count.checked_mul(8).ok_or(b"discard overflow" as &[u8])?)
+                .map_err(|_| b"discard is too large" as &[u8])?;
+            self.io.deallocate(
+                self.partition.first + first * 8,
+                sectors,
+                self.trim_limit.ok_or(b"discard unsupported" as &[u8])?,
+            )?;
+            Ok(())
+        }
+        #[cfg(not(all(
+            feature = "nvme-trim-self-test",
+            not(feature = "ext4-journal-self-test")
+        )))]
+        Err(b"discard unsupported")
+    }
+    fn flush(&mut self) -> Result<(), &'static [u8]> {
+        self.io.flush()
+    }
+}
+
+#[cfg(feature = "ext4-mutation-self-test")]
+fn verify_mutations(
+    io: &mut BlockIo<'_>,
+    root: gpt::Partition,
+    partitions: gpt::Partitions,
+    trim_limit: Option<u32>,
+) -> Result<(), &'static [u8]> {
+    let scratch = write_fixture_partition(partitions)?;
+    check_scratch(io, scratch, &[0x69; 512])?;
+    let mut mounted = MountedNvme {
+        io,
+        partition: root,
+        trim_limit,
+    };
+    let mut fs = ext4::write::Filesystem::open(&mut mounted)?;
+    const NOW: u32 = 1_796_342_400;
+    fs.create(b"native.dat", false, 1000, 1000, 0o600, NOW)?;
+    fs.create(b"users", true, 1000, 1000, 0o700, NOW)?;
+    let attributes = fs.metadata(b"native.dat")?;
+    if attributes.uid != 1000
+        || attributes.gid != 1000
+        || attributes.mode != 0o600
+        || attributes.directory
+        || attributes.links != 1
+        || attributes.size != 0
+    {
+        return Err(b"native inode ownership or permissions did not persist");
+    }
+    fs.set_metadata(b"native.dat", 1001, 1002, 0o640, NOW)?;
+    if fs.metadata(b"native.dat")?.uid != 1001 {
+        return Err(b"native ownership update failed");
+    }
+    fs.write_at(b"native.dat", 0, &[0x73; 4096], NOW)?;
+    fs.write_at(b"native.dat", 4096, &[0x47; 4096], NOW)?;
+    fs.rename(b"native.dat", b"users/native.dat", NOW)?;
+    let mut entries = 0;
+    let mut listed_file = false;
+    fs.read_dir(b"users", 0, |entry| {
+        entries += 1;
+        if entry.name == b"native.dat" && entry.inode >= 11 && entry.file_type == 1 {
+            listed_file = true;
+        }
+        true
+    })?;
+    if entries != 3 || !listed_file {
+        return Err(b"native directory enumeration failed");
+    }
+    let mut contents = [0; 8192];
+    if fs.read(b"users/native.dat", 0, &mut contents)? != 8192
+        || contents[..4096] != [0x73; 4096]
+        || contents[4096..] != [0x47; 4096]
+    {
+        return Err(b"native filesystem API readback mismatch");
+    }
+    fs.truncate(b"users/native.dat", 37, NOW)?;
+    if fs.len(b"users/native.dat")? != 37 {
+        return Err(b"native truncate failed");
+    }
+    fs.remove(b"users/native.dat", NOW)?;
+    fs.remove(b"users", NOW)?;
+    if trim_limit.is_some() {
+        if fs.trim()? == 0 {
+            return Err(b"no free filesystem ranges were discarded");
+        }
+        serial::write(
+            b"sysVoid: filesystem free ranges trimmed while allocation held exclusively\r\n",
+        );
+    } else if fs.trim().is_ok() {
+        return Err(b"unexpected discard support in the mutation adapter");
+    }
+    fs.sync()?;
+    check_scratch(io, scratch, &[0x69; 512])?;
+    serial::write(
+        b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed\r\n",
+    );
+    Ok(())
 }

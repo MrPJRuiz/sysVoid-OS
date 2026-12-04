@@ -17,7 +17,10 @@ pub enum Replay {
     Empty,
 }
 
-#[cfg(not(feature = "ext4-journal-multi-self-test"))]
+#[cfg(all(
+    feature = "ext4-journal-self-test",
+    not(feature = "ext4-journal-multi-self-test")
+))]
 pub fn recover_block(
     expected_target: u64,
     journal_blocks: u64,
@@ -49,7 +52,7 @@ pub fn recover_blocks(
         || expected_targets
             .iter()
             .enumerate()
-            .any(|(index, target)| *target == 0 || expected_targets[..index].contains(target))
+            .any(|(index, target)| expected_targets[..index].contains(target))
     {
         return Err(b"invalid JBD2 authorized recovery targets");
     }
@@ -246,7 +249,7 @@ fn verify_checksum(
 
 /// Encode a bounded transaction. The caller must flush descriptor/data before
 /// writing the commit record, then flush again before checkpointing home blocks.
-#[cfg(feature = "ext4-journal-publish-self-test")]
+#[cfg(any(feature = "ext4-journal-publish-self-test", feature = "ext4-mutation"))]
 pub fn encode_transaction(
     uuid: &[u8; 16],
     sequence: u32,
@@ -263,7 +266,7 @@ pub fn encode_transaction(
         || targets
             .iter()
             .enumerate()
-            .any(|(index, target)| *target == 0 || targets[..index].contains(target))
+            .any(|(index, target)| targets[..index].contains(target))
     {
         return Err(b"invalid JBD2 transaction targets");
     }

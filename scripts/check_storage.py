@@ -32,6 +32,7 @@ def main() -> None:
             *(("nvme-ext4-error", ["--ext4-damage", kind])
               for kind in ("superblock", "group", "inode", "directory")),
         ],
+        "ext4-mutation-self-test": [("ext4-mutation", [])],
         "nvme-write-self-test": [("nvme-write", []), ("nvme-write-guard", [])],
         "ext4-write-self-test": [("ext4-write", []), ("ext4-write-guard", [])],
         "ext4-journal-self-test": [

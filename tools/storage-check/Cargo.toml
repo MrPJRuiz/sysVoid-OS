@@ -1,0 +1,18 @@
+[package]
+name = "sysvoid-storage-check"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = ["ext4-mutation"]
+ext4-mutation = []
+ext4-journal-self-test = []
+ext4-journal-publish-self-test = []
+ext4-journal-multi-self-test = []
+ext4-journal-retire-self-test = []
+ext4-trim-self-test = []
+ext4-write-self-test = []
+nvme-trim-self-test = []
+nvme-write-self-test = []

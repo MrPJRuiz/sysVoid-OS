@@ -1,4 +1,8 @@
-//! Read-only subset for clean, checksummed, 4 KiB ext4 volumes.
+//! Checksummed 4 KiB ext4 reader and an opt-in journaled mutation API.
+
+#[cfg(feature = "ext4-mutation")]
+#[path = "ext4/write.rs"]
+pub mod write;
 
 use crate::gpt::{BLOCK_SIZE as SECTOR_SIZE, Partition};
 
@@ -21,7 +25,7 @@ struct Volume {
     inodes_per_group: u32,
     blocks_per_group: u32,
     checksum_seed: u32,
-    #[cfg(feature = "ext4-journal-self-test")]
+    #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
     uuid: [u8; 16],
 }
 
@@ -107,7 +111,7 @@ impl Volume {
             inodes_per_group,
             blocks_per_group,
             checksum_seed: crc32c(!0, &superblock[0x68..0x78]),
-            #[cfg(feature = "ext4-journal-self-test")]
+            #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
             uuid: superblock[0x68..0x78].try_into().unwrap(),
         })
     }
@@ -263,16 +267,17 @@ impl Volume {
         self.read_block(self.file_block_address(inode, logical)?, block, sector)
     }
 
-    fn root_file(
+    fn resolve(
         &self,
         path: &[u8],
         block: &mut [u8; BLOCK_SIZE],
         sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
-    ) -> Result<Inode> {
+    ) -> Result<(u32, Inode)> {
         if path.is_empty() || path.len() > 1024 {
             return Err(b"invalid ext4 path length");
         }
-        let mut inode = self.inode(ROOT_INODE, block, sector)?;
+        let mut current = ROOT_INODE;
+        let mut inode = self.inode(current, block, sector)?;
         let mut components = path.split(|&byte| byte == b'/').peekable();
         let mut depth = 0;
         while let Some(name) = components.next() {
@@ -301,14 +306,21 @@ impl Volume {
                     break;
                 }
             }
-            inode = self.inode(
-                number.ok_or(b"ext4 path entry is missing" as &[u8])?,
-                block,
-                sector,
-            )?;
-            if components.peek().is_none() && inode.mode != REGULAR {
-                return Err(b"ext4 path does not resolve to a regular file");
-            }
+            current = number.ok_or(b"ext4 path entry is missing" as &[u8])?;
+            inode = self.inode(current, block, sector)?;
+        }
+        Ok((current, inode))
+    }
+
+    fn root_file(
+        &self,
+        path: &[u8],
+        block: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<Inode> {
+        let (_, inode) = self.resolve(path, block, sector)?;
+        if inode.mode != REGULAR {
+            return Err(b"ext4 path does not resolve to a regular file");
         }
         Ok(inode)
     }
