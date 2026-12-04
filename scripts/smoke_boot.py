@@ -47,7 +47,7 @@ RETIRE_RESUMED = b"sysVoid: ext4 resumed after journal retirement"
 RECOVERY_CLEARED = b"sysVoid: ext4 recovery flag cleared and flushed"
 JOURNAL_COMMITTED = b"sysVoid: JBD2 recovered committed file data in memory"
 JOURNAL_UNCOMMITTED = b"sysVoid: JBD2 ignored uncommitted file data"
-NVME_FAILURE_MODES = ("nvme-gpt-overlap", "ext4-journal-corrupt", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", *WRITE_GUARD_MODES)
+NVME_FAILURE_MODES = ("nvme-gpt-bounds", "nvme-gpt-overlap", "ext4-journal-corrupt", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", *WRITE_GUARD_MODES)
 NVME_MODES = frozenset(("nvme", *WRITE_MODES, *JOURNAL_MODES, *NVME_FAILURE_MODES))
 SCRATCH_START = 140_000
 EXT4_START = 73_728
@@ -137,6 +137,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
     elif mode == "nvme-fat-error":
         if NVME_FAT_ERROR in output and NVME_READ not in output:
             return "native FAT32 reader rejected a cyclic file cluster chain"
+    elif mode == "nvme-gpt-bounds":
+        if b"sysVoid: NVMe probe failed: GPT partition exceeds usable disk bounds" in output:
+            return "GPT rejected a partition extending beyond usable disk space"
     elif mode == "nvme-gpt-overlap":
         if b"sysVoid: NVMe probe failed: GPT partitions overlap" in output and NVME_READ not in output:
             return "GPT rejected an overlapping partition of an unknown type"
@@ -235,6 +238,8 @@ def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
             "<16s16sQQQ", table, 384, uuid.UUID(int=99).bytes_le,
             uuid.UUID(int=100).bytes_le, esp_start + 8, esp_start + 15, 0,
         )
+    if mode == "nvme-gpt-bounds":
+        struct.pack_into("<Q", table, 128 + 40, blocks - 1)
     table_crc = zlib.crc32(table)
     table_blocks = len(table) // block_size
     backup = blocks - 1
@@ -712,6 +717,8 @@ def main() -> None:
                              const="ext4-trim-dirty", help="Verify discard rejects a volume pending journal recovery")
     expectation.add_argument("--expect-nvme-gpt-overlap", dest="mode", action="store_const",
                              const="nvme-gpt-overlap", help="Verify rejection of overlapping GPT partitions")
+    expectation.add_argument("--expect-nvme-gpt-bounds", dest="mode", action="store_const",
+                             const="nvme-gpt-bounds", help="Verify rejection of out-of-bounds GPT partitions")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
     if args.iso_usb and args.iso is None:

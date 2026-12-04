@@ -157,3 +157,7 @@ uv run --no-project python scripts/check_storage.py /path/to/OVMF_CODE_4M.fd /pa
 ```
 
 The suite also builds the interrupt image and runs the journal retirement test across two QEMU boots. Use `--case ext4-journal-retire` to run that case alone, or repeat `--case` to select several cases. The `nvme-ext4-error` case runs all four metadata corruption variants.
+
+## Remaining installed-storage work
+
+The QEMU storage suite validates the implemented development subset. Completing installed storage still requires general file creation, allocation, deletion, truncation, nested paths, directory updates, and a journal writer. Recovery must handle multiple metadata blocks, revocation records, journal wraparound, and interruptions during writes. The block layer needs device discovery after firmware exit, error reporting, timeout recovery, and physical-controller qualification. Periodic TRIM needs synchronization with a live allocator. These capabilities are required before the installer can safely persist accounts or user files.
