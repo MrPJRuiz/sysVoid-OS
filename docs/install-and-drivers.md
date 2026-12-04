@@ -17,8 +17,8 @@ The [local account authority](local-accounts.md) now implements the persistent a
 Remaining installation/session integration:
 
 1. Add a graphical installer that identifies disks, proposes partition changes and requires explicit confirmation before writing to the selected disk. Physical block-device qualification remains necessary.
-2. Connect graphical first-user setup to the completed account authority, with password confirmation and an available secure platform entropy source.
-3. Connect the login screen to authentication, trusted monotonic time and task launch/teardown. Apply an explicit policy for already running programs and open files at logout or account disable.
+2. Integrate the [completed graphical setup/sign-in prototype](graphical-sign-in.md) with installer provisioning and native USB/HID input. The QEMU flow already uses password confirmation and hardware entropy.
+3. Connect the authenticated graphical session to desktop task launch/teardown and qualify the production platform clock. Apply an explicit policy for already running programs and open files at logout or account disable.
 
 ## Credential-bound filesystem access
 

@@ -18,7 +18,7 @@ impl Entropy for FixtureEntropy {
         Ok(())
     }
 }
-fn with_workspace<T>(
+pub(crate) fn with_workspace<T>(
     frames: &mut FrameAllocator,
     operation: impl FnOnce(&mut [argon2::Block]) -> Result<T, &'static [u8]>,
 ) -> Result<T, &'static [u8]> {
@@ -57,6 +57,7 @@ fn with_workspace<T>(
     }
     result
 }
+#[cfg_attr(feature = "account-ui-self-test", allow(dead_code))]
 pub fn run<D: Device>(
     mount: &mut Mount<'_, '_, D>,
     frames: &mut FrameAllocator,

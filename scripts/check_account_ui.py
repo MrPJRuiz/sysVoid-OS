@@ -1,0 +1,98 @@
+"""Drive actual QEMU keyboard events through graphical setup/login and reboot."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+import select
+import subprocess
+import tempfile
+import time
+from smoke_boot import make_nvme_fixture,outside_root_digest,EXT4_START,EXT4_SECTORS
+from check_mutations import ROOT,run
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('code',type=Path);p.add_argument('vars',type=Path)
+    p.add_argument('--qemu',default='qemu-system-x86_64')
+    args=p.parse_args()
+    run('cargo','build','--release','--locked','--offline','--features','account-ui-self-test','--target-dir','target/account-ui-self-test')
+    run('cargo','build','--release','--locked','--offline','--manifest-path','apps/boot-check/Cargo.toml','--target','x86_64-unknown-none','--target-dir','target')
+    run('cargo','build','--release','--locked','--offline','--manifest-path','tools/storage-check/Cargo.toml','--target','x86_64-unknown-linux-gnu','--target-dir','target/accounts-host')
+    account_binary=ROOT/'target/accounts-host/x86_64-unknown-linux-gnu/release/sysvoid-storage-check'
+    captures=ROOT/'target/account-ui-captures';captures.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='sysvoid-account-ui-')as directory:
+        work=Path(directory);boot=work/'esp/EFI/BOOT';boot.mkdir(parents=True)
+        shutil.copyfile(ROOT/'target/account-ui-self-test/x86_64-unknown-uefi/release/sysvoid.efi',boot/'BOOTX64.EFI')
+        program=boot.parent/'SYSVOID';program.mkdir();shutil.copyfile(ROOT/'target/x86_64-unknown-none/release/boot-check',program/'BOOTCHK.ELF')
+        disk=work/'nvme.img';make_nvme_fixture(disk,'file-syscalls','superblock');outside=outside_root_digest(disk)
+        shutil.copyfile(args.code,work/'code.fd')
+        password='correct horse sysvoid battery'
+        for reboot in (False,True):
+            shutil.copyfile(args.vars,work/'vars.fd');log=work/'serial.log';log.unlink(missing_ok=True)
+            command=[args.qemu,'-machine','q35,accel=tcg','-cpu','max','-m','256M','-drive','if=pflash,format=raw,readonly=on,file=code.fd','-drive','if=pflash,format=raw,file=vars.fd','-drive','format=raw,file=fat:rw:esp','-drive','if=none,id=nvme-disk,format=raw,cache=writeback,discard=unmap,file=nvme.img','-device','nvme,drive=nvme-disk,serial=sysvoid-write-test','-vga','std','-display','none','-serial','file:serial.log','-monitor','none','-qmp','stdio','-nic','none','-no-reboot']
+            with subprocess.Popen(command,cwd=work,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)as vm:
+                try:
+                    def response():
+                        if not select.select([vm.stdout],[],[],10)[0]:raise RuntimeError('QMP response timeout')
+                        line=vm.stdout.readline()
+                        if not line:raise RuntimeError('QEMU exited: '+vm.stderr.read().decode())
+                        return json.loads(line)
+                    response()
+                    serial=0
+                    def qmp(execute,arguments=None):
+                        nonlocal serial
+                        serial+=1;request={'execute':execute,'id':serial}
+                        if arguments is not None:request['arguments']=arguments
+                        vm.stdin.write((json.dumps(request)+'\n').encode());vm.stdin.flush()
+                        while True:
+                            result=response()
+                            if result.get('id')==serial:
+                                if 'error'in result:raise RuntimeError(result)
+                                return result
+                    qmp('qmp_capabilities')
+                    def wait(marker,count=1):
+                        deadline=time.monotonic()+60
+                        while time.monotonic()<deadline:
+                            data=log.read_bytes()if log.exists()else b''
+                            if data.count(marker)>=count:return
+                            if b'CPU exception vector='in data or b'file syscall test failed:'in data:raise RuntimeError(data.decode())
+                            time.sleep(.05)
+                        raise RuntimeError('Timed out waiting for '+repr(marker)+'\n'+data.decode())
+                    def key(name):
+                        qmp('send-key',{'keys':[{'type':'qcode','data':name}],'hold-time':15});time.sleep(.09)
+                    def text(value):
+                        for char in value:key('spc'if char==' 'else char)
+                    def capture(name):
+                        time.sleep(.1);path=captures/(name+'.ppm');qmp('screendump',{'filename':str(path)})
+                        raw=path.read_bytes();assert raw.startswith(b'P6\n1920 1080\n255\n'),raw[:50]
+                    wait(b'account UI login ready'if reboot else b'account UI setup ready')
+                    capture('login-reboot'if reboot else 'setup')
+                    if not reboot:
+                        text('pj');key('tab');text(password);key('tab');text('different password');key('ret');wait(b'account UI confirmation rejected');capture('mismatch')
+                        text(password);key('tab');text(password);key('ret');wait(b'account UI account created');capture('created')
+                        text('wrong password');key('ret');wait(b'account UI login refused');capture('rejected')
+                    else:
+                        assert b'account UI setup ready'not in log.read_bytes();text('guest');key('tab')
+                    text('another private passphrase'if reboot else password);key('ret');wait(b'account UI authenticated');wait(b'uid=0x00000000000003e9'if reboot else b'uid=0x00000000000003e8');capture('session-reboot'if reboot else 'session')
+                    key('esc');wait(b'account UI logged out');capture('logged-out')
+                    key('f10');wait(b'graphical account workflow finished and NVMe quiesced')
+                    qmp('quit');vm.wait(timeout=10)
+                    assert password.encode()not in log.read_bytes()
+                finally:
+                    if vm.poll()is None:vm.terminate();vm.wait(timeout=10)
+            assert outside_root_digest(disk)==outside
+            root=work/'root.img'
+            with disk.open('rb')as source,root.open('wb')as target:
+                source.seek(EXT4_START*512);target.write(source.read(EXT4_SECTORS*512))
+            run('e2fsck','-fn',str(root))
+            record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
+            if not reboot:
+                run(str(account_binary),str(root),'accounts-test','create')
+                with disk.open('r+b')as target:
+                    target.seek(EXT4_START*512);target.write(root.read_bytes())
+            print(f'PASS: graphical setup/login, real keyboard, logout, persistence and e2fsck; reboot={reboot}',flush=True)
+        print('PASS: native offline graphical account workflow and reboot')
+
+
+if __name__=='__main__':main()

@@ -438,7 +438,7 @@ fn run_storage_probe(
         feature = "file-syscall-self-test",
         not(feature = "exception-self-test")
     ))]
-    file_test: Option<(&[u8], bool)>,
+    file_test: Option<(&[u8], bool, Option<crate::framebuffer::Framebuffer>)>,
 ) -> Result<(), &'static [u8]> {
     let capabilities = registers.read64(CAP);
     if capabilities & 0xffff < u64::from(DEPTH - 1)
@@ -567,8 +567,17 @@ fn run_storage_probe(
             feature = "file-syscall-self-test",
             not(feature = "exception-self-test")
         ))]
-        if let Some((image, timer)) = file_test {
-            return verify_file_calls(&mut blocks, root, partitions, limit, frames, image, timer);
+        if let Some((image, timer, display)) = file_test {
+            return verify_file_calls(
+                &mut blocks,
+                root,
+                partitions,
+                limit,
+                frames,
+                image,
+                timer,
+                display,
+            );
         }
         return verify_mutations(&mut blocks, root, partitions, limit);
     }
@@ -1265,13 +1274,19 @@ fn verify_mutations(
     feature = "file-syscall-self-test",
     not(feature = "exception-self-test")
 ))]
-pub fn verify_files(frames: &mut FrameAllocator, bar: Option<usize>, image: &[u8], timer: bool) {
+pub fn verify_files(
+    frames: &mut FrameAllocator,
+    bar: Option<usize>,
+    image: &[u8],
+    timer: bool,
+    display: Option<crate::framebuffer::Framebuffer>,
+) {
     let Some(base) = bar else {
         serial::write(b"sysVoid: missing file-test NVMe controller\r\n");
         crate::halt();
     };
     let registers = Registers(base);
-    let result = run_storage_probe(&registers, frames, Some((image, timer)));
+    let result = run_storage_probe(&registers, frames, Some((image, timer, display)));
     let stopped = registers.disable();
     if stopped.is_ok() {
         serial::write(b"sysVoid: file-call NVMe controller quiesced\r\n");
@@ -1286,7 +1301,10 @@ pub fn verify_files(frames: &mut FrameAllocator, bar: Option<usize>, image: &[u8
         serial::write(b"sysVoid: file-call stack guard failed\r\n");
         crate::halt();
     }
+    #[cfg(not(feature = "account-ui-self-test"))]
     serial::write(b"sysVoid: ring-3 file calls finished with task cleanup and quiesced NVMe\r\n");
+    #[cfg(feature = "account-ui-self-test")]
+    serial::write(b"sysVoid: graphical account workflow finished and NVMe quiesced\r\n");
 }
 #[cfg(all(
     feature = "file-syscall-self-test",
@@ -1300,6 +1318,7 @@ fn verify_file_calls(
     frames: &mut FrameAllocator,
     image: &[u8],
     timer: bool,
+    _display: Option<crate::framebuffer::Framebuffer>,
 ) -> Result<(), &'static [u8]> {
     let scratch = write_fixture_partition(partitions)?;
     check_scratch(io, scratch, &[0x69; 512])?;
@@ -1314,70 +1333,80 @@ fn verify_file_calls(
         let mut mount = crate::access::Mount::new(&mut fs, false);
         crate::storage_setup::verify_record_roundtrip(&mut mount, NOW)?;
     }
-    fs.create(b"calls", true, 0, 0, 0o777, NOW)?;
-    for (path, uid) in [(b"calls/user1.dat", 1000), (b"calls/user2.dat", 1001)] {
-        fs.create(path, false, uid, uid, 0o600, NOW)?;
-        fs.write_at(path, 0, b"seeddata", NOW)?;
-    }
+    #[cfg(feature = "account-ui-self-test")]
     {
+        let _ = (image, timer);
+        let mut display = _display.ok_or(&b"account UI requires a framebuffer"[..])?;
         let mut mount = crate::access::Mount::new(&mut fs, false);
-        #[cfg(feature = "accounts-self-test")]
-        crate::account_boot::run(&mut mount, frames, image, timer, NOW)?;
-        #[cfg(not(feature = "accounts-self-test"))]
+        return crate::account_ui_boot::run(&mut mount, frames, &mut display, NOW);
+    }
+    #[cfg(not(feature = "account-ui-self-test"))]
+    {
+        fs.create(b"calls", true, 0, 0, 0o777, NOW)?;
+        for (path, uid) in [(b"calls/user1.dat", 1000), (b"calls/user2.dat", 1001)] {
+            fs.create(path, false, uid, uid, 0o600, NOW)?;
+            fs.write_at(path, 0, b"seeddata", NOW)?;
+        }
         {
-            let identities = [
-                (1, crate::access::Credentials::new(1000, 1000, &[], 0o077)?),
-                (2, crate::access::Credentials::new(1001, 1001, &[], 0o077)?),
-            ];
-            let mut service = crate::file_calls::Files::new(&mut mount, &identities, NOW)?;
-            service.update_time(NOW);
-            crate::userspace::run_with_service(frames, image, timer, &mut service)?;
-            if service.successes[..16].iter().any(|&n| n == 0)
-                || service.faults < 8
-                || service.rejected < 4
-                || service.closed_tasks != 2
-                || service.maintenance_checks != 1
-                || service.handles_remaining() != 0
+            let mut mount = crate::access::Mount::new(&mut fs, false);
+            #[cfg(feature = "accounts-self-test")]
+            crate::account_boot::run(&mut mount, frames, image, timer, NOW)?;
+            #[cfg(not(feature = "accounts-self-test"))]
             {
-                return Err(b"incomplete guest file-call coverage or task cleanup");
+                let identities = [
+                    (1, crate::access::Credentials::new(1000, 1000, &[], 0o077)?),
+                    (2, crate::access::Credentials::new(1001, 1001, &[], 0o077)?),
+                ];
+                let mut service = crate::file_calls::Files::new(&mut mount, &identities, NOW)?;
+                service.update_time(NOW);
+                crate::userspace::run_with_service(frames, image, timer, &mut service)?;
+                if service.successes[..16].iter().any(|&n| n == 0)
+                    || service.faults < 8
+                    || service.rejected < 4
+                    || service.closed_tasks != 2
+                    || service.maintenance_checks != 1
+                    || service.handles_remaining() != 0
+                {
+                    return Err(b"incomplete guest file-call coverage or task cleanup");
+                }
             }
         }
-    }
-    for path in [
-        b"calls/user1.dat",
-        b"calls/user2.dat",
-        b"calls/move1.dat",
-        b"calls/move2.dat",
-    ] {
-        if fs.metadata(path).is_ok() {
-            return Err(b"guest file namespace cleanup failed");
+        for path in [
+            b"calls/user1.dat",
+            b"calls/user2.dat",
+            b"calls/move1.dat",
+            b"calls/move2.dat",
+        ] {
+            if fs.metadata(path).is_ok() {
+                return Err(b"guest file namespace cleanup failed");
+            }
         }
-    }
-    fs.remove(b"calls", NOW)?;
-    {
-        let mut mount = crate::access::Mount::new(&mut fs, false);
-        crate::storage_setup::prepare(&mut mount, NOW)?;
-    }
-    {
-        let mut mount = crate::access::Mount::new(&mut fs, false);
-        let mut maintenance = crate::storage_setup::Maintenance::new();
-        if maintenance.run(&mut mount, u64::from(NOW), false)?
-            != crate::storage_setup::MaintenanceResult::Busy
+        fs.remove(b"calls", NOW)?;
         {
-            return Err(b"busy storage maintenance ran unexpectedly");
+            let mut mount = crate::access::Mount::new(&mut fs, false);
+            crate::storage_setup::prepare(&mut mount, NOW)?;
         }
-        maintenance.run(&mut mount, u64::from(NOW), true)?;
-        if maintenance.run(&mut mount, u64::from(NOW) + 1, true)?
-            != crate::storage_setup::MaintenanceResult::Throttled
         {
-            return Err(b"storage maintenance throttle failed");
+            let mut mount = crate::access::Mount::new(&mut fs, false);
+            let mut maintenance = crate::storage_setup::Maintenance::new();
+            if maintenance.run(&mut mount, u64::from(NOW), false)?
+                != crate::storage_setup::MaintenanceResult::Busy
+            {
+                return Err(b"busy storage maintenance ran unexpectedly");
+            }
+            maintenance.run(&mut mount, u64::from(NOW), true)?;
+            if maintenance.run(&mut mount, u64::from(NOW) + 1, true)?
+                != crate::storage_setup::MaintenanceResult::Throttled
+            {
+                return Err(b"storage maintenance throttle failed");
+            }
+            crate::storage_setup::verify_record_contents(&mut mount)?;
         }
-        crate::storage_setup::verify_record_contents(&mut mount)?;
+        fs.remove(b"system/accounts/storage-probe", NOW)?;
+        fs.sync()?;
+        drop(fs);
+        ext4::write::Filesystem::open_read_only(&mut device)?;
+        check_scratch(io, scratch, &[0x69; 512])?;
+        Ok(())
     }
-    fs.remove(b"system/accounts/storage-probe", NOW)?;
-    fs.sync()?;
-    drop(fs);
-    ext4::write::Filesystem::open_read_only(&mut device)?;
-    check_scratch(io, scratch, &[0x69; 512])?;
-    Ok(())
 }

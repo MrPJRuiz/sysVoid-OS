@@ -4,6 +4,10 @@
 mod access;
 #[path = "accounts.rs"]
 mod account_checks;
+#[path = "../../../src/account_form.rs"]
+mod account_form;
+#[path = "../../../src/account_screen.rs"]
+mod account_screen;
 #[path = "../../../src/accounts.rs"]
 mod accounts;
 #[path = "calls.rs"]
@@ -18,6 +22,10 @@ mod gpt;
 mod handles;
 #[path = "../../../src/jbd2.rs"]
 mod jbd2;
+#[path = "../../../src/keyboard.rs"]
+mod keyboard;
+#[path = "../../../src/splash.rs"]
+mod splash;
 #[path = "../../../src/storage_setup.rs"]
 mod storage_setup;
 #[path = "../../../src/user_buffer.rs"]

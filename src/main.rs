@@ -12,6 +12,14 @@ mod account_boot;
 #[cfg(feature = "ext4-mutation")]
 #[allow(dead_code)]
 mod account_entropy;
+#[cfg(feature = "account-ui-self-test")]
+#[cfg_attr(feature = "exception-self-test", allow(dead_code))]
+mod account_form;
+#[cfg(feature = "account-ui-self-test")]
+#[cfg_attr(feature = "exception-self-test", allow(dead_code))]
+mod account_screen;
+#[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
+mod account_ui_boot;
 #[cfg(feature = "ext4-mutation")]
 #[allow(dead_code)]
 mod accounts;
@@ -37,6 +45,9 @@ mod hardware;
 #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
 mod jbd2;
 mod kernel_stack;
+#[cfg(feature = "account-ui-self-test")]
+#[cfg_attr(feature = "exception-self-test", allow(dead_code, unused_imports))]
+mod keyboard;
 mod memory;
 #[cfg(feature = "nvme-self-test")]
 mod nvme;
@@ -48,6 +59,8 @@ mod splash;
 mod storage_setup;
 mod timer;
 mod uefi;
+#[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
+mod ui_clock;
 #[cfg(not(feature = "exception-self-test"))]
 mod user_buffer;
 #[cfg(not(feature = "exception-self-test"))]
@@ -136,7 +149,7 @@ fn kernel_main(
         halt();
     }
     serial::write(b"sysVoid: verified 4096-byte physical frame\r\n");
-    if let Some(framebuffer) = framebuffer {
+    if let Some(ref framebuffer) = framebuffer {
         framebuffer.paint();
         serial::write(b"sysVoid: painted GOP framebuffer\r\n");
     } else {
@@ -171,7 +184,7 @@ fn kernel_main(
         Ok(image) => {
             #[cfg(feature = "file-syscall-self-test")]
             {
-                nvme::verify_files(&mut frames, nvme_bar, image, timer_verified);
+                nvme::verify_files(&mut frames, nvme_bar, image, timer_verified, framebuffer);
                 halt();
             }
             #[cfg(not(feature = "file-syscall-self-test"))]

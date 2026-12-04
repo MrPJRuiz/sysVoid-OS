@@ -35,7 +35,7 @@ fn fresh(entropy: &mut impl Entropy) -> Result<[u8; 16]> {
     }
     Ok(bytes)
 }
-fn name_valid(name: &[u8]) -> bool {
+pub(crate) fn name_valid(name: &[u8]) -> bool {
     (1..=32).contains(&name.len())
         && name[0].is_ascii_lowercase()
         && name
@@ -43,7 +43,7 @@ fn name_valid(name: &[u8]) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(b))
         && !matches!(name, b"root" | b"system" | b"nobody")
 }
-fn password_valid(password: &[u8]) -> bool {
+pub(crate) fn password_valid(password: &[u8]) -> bool {
     (15..=128).contains(&password.len())
         && !password.contains(&0)
         && core::str::from_utf8(password).is_ok_and(|text| text.chars().count() >= 15)

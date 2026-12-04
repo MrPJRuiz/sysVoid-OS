@@ -134,7 +134,7 @@ impl Framebuffer {
         base..base + self.size
     }
 
-    pub fn paint(self) {
+    pub fn paint(&self) {
         let left = (self.width - splash::WIDTH) / 2;
         let top = (self.height - splash::HEIGHT) / 2;
         let mut pixels = splash::pixels();
@@ -165,5 +165,21 @@ impl Framebuffer {
             [red, green, blue, 0]
         };
         u32::from_le_bytes(bytes)
+    }
+}
+
+#[cfg(feature = "account-ui-self-test")]
+impl crate::account_screen::Canvas for Framebuffer {
+    fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+    fn put(&mut self, x: usize, y: usize, rgb: [u8; 3]) {
+        if x < self.width && y < self.height {
+            unsafe {
+                self.base
+                    .add(y * self.stride + x)
+                    .write_volatile(self.pixel(rgb));
+            }
+        }
     }
 }
