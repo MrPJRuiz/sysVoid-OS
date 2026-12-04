@@ -153,9 +153,31 @@ This creates a 262 MiB image with 66 small groups, including a partial final gro
 
 After firmware exit the kernel now switches to a reserved 1 MiB bootstrap stack in its own image. It checks a 4 KiB boundary canary before entering the userspace tests. This keeps bounded journal buffers off the firmware's stack. The canary is a diagnostic boundary check; it is not a hardware guard page.
 
+### Extent trees and large files
+
+```sh
+uv run --no-project python scripts/check_extents.py
+```
+
+This suite forces conversion from four inline extents into an external leaf, fills all 340 leaf entries, splits into a second leaf, and converts back to inline extents after shrinking. It checks atomic overwrite, replacement, deletion, and allocation under injected power loss, refuses corrupted or self-aliasing leaves without disk writes, and validates results with e2fsck. A sparse host image contains a dense ext4 file larger than 4 GiB; the test verifies 64-bit sizes, offset reads/writes, appending, and the actual physical block selected by debugfs. The normal file data remain initialized extents; sparse-file support inside sysVoid is still pending.
+
+The native mutation test also creates fragmented files, reads them through their external leaves, atomically replaces another fragmented file, truncates back to inline extents, and releases both data and extent-node blocks.
+
+### Reproducible development tools
+
+On an x86-64 Linux development host with curl, make, a C compiler, dpkg-deb, and uv:
+
+```sh
+python scripts/bootstrap_tests.py
+source .test-tools/env.sh
+uv run --no-project python scripts/check_storage.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU"
+```
+
+The bootstrap keeps pinned Rust, Python, QEMU/OVMF, and e2fsprogs under the ignored `.test-tools` directory, without changing system packages. Versions follow the repository's Rust/Python pins and the bootstrap's explicit QEMU/e2fsprogs package pins. Reusing these tools keeps environment restarts from repeating downloads. Downloads and builds have separate logs in that directory.
+
 ### Current format limits
 
-Mutations support multiple block groups, sparse-superblock backup layouts, multiple descriptor-table blocks, and lazy block/inode bitmap initialization. They require 4 KiB blocks, 256-byte Linux inodes, 64-byte descriptors, group-local metadata without flex_bg/meta_bg, linear directories, and dense inline extent trees with at most four extents. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have twelve home-block slots and fail before disk writes if they cannot fit. External attributes, sparse files, indexed directories, external extent trees, hard-link removal and replacement of an existing directory are unsupported. The normal preview ISO does not enable this write-test feature.
+Mutations support multiple block groups, sparse-superblock backup layouts, multiple descriptor-table blocks, and lazy block/inode bitmap initialization. They require 4 KiB blocks, 256-byte Linux inodes, 64-byte descriptors, group-local metadata without flex_bg/meta_bg, linear directories, and dense extent trees with inline roots or one external index level. External trees can contain four checksummed leaves of 340 extents each; deeper trees remain unsupported. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have twelve home-block slots and fail before disk writes if they cannot fit. External attributes, sparse files, indexed directories, deeper extent trees, hard-link removal and replacement of an existing directory are unsupported. The normal preview ISO does not enable this write-test feature.
 
 ## NVMe TRIM plan
 
@@ -202,4 +224,4 @@ The suite also builds the interrupt image and runs the journal retirement test a
 
 ## Remaining installed-storage work
 
-The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires larger extent trees and indexed directories, mount/VFS integration with per-user authorization, periodic TRIM scheduling, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.
+The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires deeper extent trees and indexed directories, mount/VFS integration with per-user authorization, periodic TRIM scheduling, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.

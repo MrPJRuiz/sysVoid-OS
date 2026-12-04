@@ -223,10 +223,12 @@ impl Volume {
         })
     }
 
-    fn file_block_address(&self, inode: &Inode, logical: u32) -> Result<u64> {
-        let extents = &inode.extents;
+    fn leaf_address(&self, extents: &[u8], capacity: usize, logical: u32) -> Result<u64> {
         let count = usize::from(word(extents, 2));
-        if word(extents, 0) != 0xf30a || word(extents, 4) != 4 || word(extents, 6) != 0 || count > 4
+        if word(extents, 0) != 0xf30a
+            || usize::from(word(extents, 4)) != capacity
+            || word(extents, 6) != 0
+            || count > capacity
         {
             return Err(b"unsupported ext4 extent tree");
         }
@@ -257,6 +259,78 @@ impl Volume {
         physical.ok_or(b"sparse ext4 file is unsupported" as &[u8])
     }
 
+    fn file_block_address(&self, inode: &Inode, logical: u32) -> Result<u64> {
+        self.leaf_address(&inode.extents, 4, logical)
+    }
+
+    fn file_block_address_read(
+        &self,
+        inode: &Inode,
+        logical: u32,
+        scratch: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<u64> {
+        if word(&inode.extents, 6) == 0 {
+            return self.file_block_address(inode, logical);
+        }
+        let root = &inode.extents;
+        let count = usize::from(word(root, 2));
+        if word(root, 0) != 0xf30a
+            || word(root, 4) != 4
+            || word(root, 6) != 1
+            || !(1..=4).contains(&count)
+        {
+            return Err(b"unsupported ext4 extent tree depth");
+        }
+        let mut nodes = [0; 4];
+        let mut selected = None;
+        for index in 0..count {
+            let at = 12 + index * 12;
+            let key = dword(root, at);
+            let address = u64::from(dword(root, at + 4)) | u64::from(word(root, at + 8)) << 32;
+            let next = if index + 1 < count {
+                Some(dword(root, at + 12))
+            } else {
+                None
+            };
+            if (index == 0 && key != 0)
+                || next.is_some_and(|next| next <= key)
+                || address == 0
+                || address >= self.blocks
+                || word(root, at + 10) != 0
+                || nodes[..index].contains(&address)
+            {
+                return Err(b"invalid ext4 extent index");
+            }
+            nodes[index] = address;
+            if logical >= key && next.is_none_or(|next| logical < next) {
+                selected = Some((address, key, next));
+            }
+        }
+        let (address, key, next) = selected.ok_or(b"sparse ext4 extent index" as &[u8])?;
+        self.read_block(address, scratch, sector)?;
+        if crc32c(inode.checksum_seed, &scratch[..BLOCK_SIZE - 4]) != dword(scratch, BLOCK_SIZE - 4)
+        {
+            return Err(b"ext4 extent block checksum mismatch");
+        }
+        let entries = usize::from(word(scratch, 2));
+        if entries == 0 || entries > 340 || dword(scratch, 12) != key {
+            return Err(b"invalid ext4 extent leaf coverage");
+        }
+        let last = 12 + (entries - 1) * 12;
+        let end = dword(scratch, last)
+            .checked_add(u32::from(word(scratch, last + 4)))
+            .ok_or(b"extent coverage overflow" as &[u8])?;
+        if next.is_some_and(|next| end != next) {
+            return Err(b"non-dense ext4 extent leaves");
+        }
+        let physical = self.leaf_address(scratch, 340, logical)?;
+        if nodes[..count].contains(&physical) {
+            return Err(b"file data points at an extent tree block");
+        }
+        Ok(physical)
+    }
+
     fn file_block(
         &self,
         inode: &Inode,
@@ -264,7 +338,8 @@ impl Volume {
         block: &mut [u8; BLOCK_SIZE],
         sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
     ) -> Result<()> {
-        self.read_block(self.file_block_address(inode, logical)?, block, sector)
+        let address = self.file_block_address_read(inode, logical, block, sector)?;
+        self.read_block(address, block, sector)
     }
 
     fn resolve(

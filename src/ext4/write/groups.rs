@@ -499,26 +499,41 @@ impl<D: Device> Filesystem<'_, D> {
         }
         Err(b"no space left on device")
     }
-    pub(super) fn check_data_range(&mut self, mut start: u64, length: u64) -> Result<()> {
-        let end = start
-            .checked_add(length)
-            .filter(|&end| end <= self.volume.blocks)
-            .ok_or(b"data extent exceeds filesystem" as &[u8])?;
-        while start < end {
-            let group = (start / u64::from(self.volume.blocks_per_group)) as u32;
-            let layout = self.layout(group)?;
-            let stop = end.min(layout.end);
-            if self.reserved_overlap(&layout, start, stop) {
-                return Err(b"file data overlaps filesystem metadata");
-            }
-            let bitmap = self.snapshot(group, false)?;
-            for block in start..stop {
-                let bit = (block - layout.start) as usize;
-                if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
-                    return Err(b"file data references unallocated space");
+    pub(super) fn check_data_range(&mut self, start: u64, length: u64) -> Result<()> {
+        self.check_data_ranges(core::iter::once((start, length)))
+    }
+    pub(super) fn check_data_ranges(
+        &mut self,
+        ranges: impl Iterator<Item = (u64, u64)>,
+    ) -> Result<()> {
+        let mut current = None;
+        let mut bitmap = [0; PAGE];
+        let mut layout = None;
+        for (mut start, length) in ranges {
+            let end = start
+                .checked_add(length)
+                .filter(|&end| end <= self.volume.blocks)
+                .ok_or(b"data extent exceeds filesystem" as &[u8])?;
+            while start < end {
+                let group = (start / u64::from(self.volume.blocks_per_group)) as u32;
+                if current != Some(group) {
+                    layout = Some(self.layout(group)?);
+                    bitmap = self.snapshot(group, false)?;
+                    current = Some(group);
                 }
+                let group_layout = layout.as_ref().unwrap();
+                let stop = end.min(group_layout.end);
+                if self.reserved_overlap(group_layout, start, stop) {
+                    return Err(b"file data overlaps filesystem metadata");
+                }
+                for block in start..stop {
+                    let bit = (block - group_layout.start) as usize;
+                    if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+                        return Err(b"file data references unallocated space");
+                    }
+                }
+                start = stop;
             }
-            start = stop;
         }
         Ok(())
     }

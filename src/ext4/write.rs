@@ -4,6 +4,8 @@ use super::*;
 use crate::jbd2;
 #[path = "write/groups.rs"]
 mod groups;
+#[path = "write/trees.rs"]
+mod trees;
 
 pub const PAGE: usize = 4096;
 const SLOTS: usize = 12;
@@ -433,107 +435,12 @@ impl<D: Device> Filesystem<'_, D> {
         }
         Ok((number, inode, name))
     }
-    fn validate_data(&mut self, slot: usize, ino: usize, size: u64) -> Result<()> {
-        let raw = &self.pages[slot][ino..ino + 256];
-        if dword(raw, 0x68) != 0
-            || word(raw, 0x76) != 0
-            || word(raw, 0x74) != 0
-            || dword(raw, 0x6c) != 0
-            || u64::from(dword(raw, 0x1c)) != size.div_ceil(PAGE as u64) * 8
-        {
-            return Err(b"unsupported writable inode accounting or attributes");
-        }
-        let count = word(raw, 0x2a) as usize;
-        if count > 4 {
-            return Err(b"unsupported writable extent tree");
-        }
-        let extents: [u8; 60] = raw[0x28..0x64].try_into().unwrap();
-        let mut next_logical = 0_u32;
-        for i in 0..count {
-            let a = &extents[12 + i * 12..24 + i * 12];
-            let start = u64::from(dword(a, 8)) | u64::from(word(a, 6)) << 32;
-            let length = u32::from(word(a, 4));
-            if dword(a, 0) != next_logical || length == 0 || length > 0x8000 {
-                return Err(b"writable extents must be dense and initialized");
-            }
-            next_logical = next_logical
-                .checked_add(length)
-                .ok_or(b"extent size overflow" as &[u8])?;
-            let end = start + u64::from(length);
-            for j in 0..i {
-                let b = &extents[12 + j * 12..24 + j * 12];
-                let prior = u64::from(dword(b, 8)) | u64::from(word(b, 6)) << 32;
-                if start < prior + u64::from(word(b, 4)) && prior < end {
-                    return Err(b"overlapping writable extents");
-                }
-            }
-        }
-        if u64::from(next_logical) != size.div_ceil(PAGE as u64) {
-            return Err(b"extent coverage disagrees with file size");
-        }
-        for extent in extents[12..12 + count * 12].chunks_exact(12) {
-            let physical = u64::from(dword(extent, 8)) | u64::from(word(extent, 6)) << 32;
-            self.check_data_range(physical, u64::from(word(extent, 4)))?;
-        }
-        Ok(())
-    }
-    fn raw_block(&self, raw: &[u8], logical: u32) -> Result<u64> {
-        self.volume.file_block_address(
-            &Inode {
-                mode: word(raw, 0) & FILE_TYPE,
-                size: u64::from(dword(raw, 4)),
-                checksum_seed: 0,
-                extents: raw[0x28..0x64].try_into().unwrap(),
-            },
-            logical,
-        )
-    }
-    fn append_extent(
-        &mut self,
-        slot: usize,
-        offset: usize,
-        logical: u32,
-        physical: u64,
-    ) -> Result<()> {
-        let raw = &mut self.pages[slot][offset..offset + 256];
-        let count = word(raw, 0x2a) as usize;
-        if count > 4 || word(raw, 0x2e) != 0 {
-            return Err(b"unsupported writable extent tree");
-        }
-        if count > 0 {
-            let at = 0x34 + (count - 1) * 12;
-            let first = dword(raw, at);
-            let len = word(raw, at + 4);
-            let disk = u64::from(dword(raw, at + 8)) | u64::from(word(raw, at + 6)) << 32;
-            if first + u32::from(len) == logical
-                && disk + u64::from(len) == physical
-                && len < 0x8000
-            {
-                put16(raw, at + 4, len + 1);
-                return Ok(());
-            }
-        }
-        if count == 4 {
-            return Err(b"file requires an external extent tree");
-        }
-        let at = 0x34 + count * 12;
-        put32(raw, at, logical);
-        put16(raw, at + 4, 1);
-        put16(raw, at + 6, (physical >> 32) as u16);
-        put32(raw, at + 8, physical as u32);
-        put16(raw, 0x2a, count as u16 + 1);
-        Ok(())
-    }
     pub fn len(&mut self, path: &[u8]) -> Result<u64> {
-        if self.poisoned {
-            return Err(b"filesystem requires recovery after an I/O error");
-        }
+        self.begin()?;
         Ok(self.resolve(path)?.1.size)
     }
     pub fn read(&mut self, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize> {
-        if self.poisoned {
-            return Err(b"filesystem requires recovery after an I/O error");
-        }
+        self.begin()?;
         let (_, inode) = self.resolve(path)?;
         if inode.mode != REGULAR {
             return Err(b"not a regular file");
@@ -543,9 +450,7 @@ impl<D: Device> Filesystem<'_, D> {
         let mut page = [0; PAGE];
         while done < len {
             let at = offset + done as u64;
-            let block = self
-                .volume
-                .file_block_address(&inode, (at / PAGE as u64) as u32)?;
+            let block = self.file_address(&inode, (at / PAGE as u64) as u32)?;
             self.dev.read_page(block, &mut page)?;
             let start = at as usize % PAGE;
             let n = (PAGE - start).min(len - done);
@@ -569,14 +474,14 @@ impl<D: Device> Filesystem<'_, D> {
         let end = offset
             .checked_add(data.len() as u64)
             .ok_or(b"file size overflow" as &[u8])?;
-        if end > u64::from(u32::MAX) {
+        if end > u64::from(u32::MAX) * PAGE as u64 {
             return Err(b"file is too large");
         }
         if data.is_empty() {
             return Ok(0);
         }
         let (slot, ino) = self.inode_location(number)?;
-        self.validate_data(slot, ino, inode.size)?;
+        self.validate_data(slot, ino, number, inode.size)?;
         let mut done = 0;
         while done < data.len() {
             let at = offset + done as u64;
@@ -584,19 +489,15 @@ impl<D: Device> Filesystem<'_, D> {
             let start = at as usize % PAGE;
             let existing = u64::from(logical) < inode.size.div_ceil(PAGE as u64);
             let block = if existing {
-                self.raw_block(&self.pages[slot][ino..ino + 256], logical)?
+                self.mapped_block(slot, ino, number, logical)?
             } else {
                 let preferred = if logical == 0 {
                     0
                 } else {
-                    self.raw_block(&self.pages[slot][ino..ino + 256], logical - 1)? + 1
+                    self.mapped_block(slot, ino, number, logical - 1)? + 1
                 };
                 let block = self.allocate_block(preferred)?;
-                self.append_extent(slot, ino, logical, block)?;
-                let sectors = dword(&self.pages[slot], ino + 0x1c)
-                    .checked_add(8)
-                    .ok_or(b"file block count overflow" as &[u8])?;
-                put32(&mut self.pages[slot], ino + 0x1c, sectors);
+                self.append_extent(slot, ino, number, logical, block)?;
                 block
             };
             let page = self.edit(block)?;
@@ -607,7 +508,7 @@ impl<D: Device> Filesystem<'_, D> {
             self.pages[page][start..start + n].copy_from_slice(&data[done..done + n]);
             done += n;
         }
-        put32(&mut self.pages[slot], ino + 4, end.max(inode.size) as u32);
+        self.set_size(slot, ino, end.max(inode.size))?;
         put32(&mut self.pages[slot], ino + 0xc, now);
         put32(&mut self.pages[slot], ino + 0x10, now);
         self.inode_checksum(slot, ino, number);
@@ -626,7 +527,7 @@ impl<D: Device> Filesystem<'_, D> {
         }
         let mut page = [0; PAGE];
         for logical in 0..dir.size / PAGE as u64 {
-            let address = self.volume.file_block_address(dir, logical as u32)?;
+            let address = self.file_address(dir, logical as u32)?;
             if self.metadata_block(address)? {
                 return Err(b"directory overlaps filesystem metadata");
             }
@@ -659,7 +560,7 @@ impl<D: Device> Filesystem<'_, D> {
         let mut scratch = [0; PAGE];
         let mut location = None;
         for logical in 0..dir.size / PAGE as u64 {
-            let address = self.volume.file_block_address(dir, logical as u32)?;
+            let address = self.file_address(dir, logical as u32)?;
             if self.metadata_block(address)? {
                 return Err(b"directory overlaps filesystem metadata");
             }
@@ -689,16 +590,11 @@ impl<D: Device> Filesystem<'_, D> {
         } else {
             let address = self.allocate_block(0)?;
             let (slot, ino) = self.inode_location(parent)?;
-            self.append_extent(slot, ino, (dir.size / PAGE as u64) as u32, address)?;
+            self.append_extent(slot, ino, parent, (dir.size / PAGE as u64) as u32, address)?;
             put32(
                 &mut self.pages[slot],
                 ino + 4,
                 (dir.size + PAGE as u64) as u32,
-            );
-            put32(
-                &mut self.pages[slot],
-                ino + 0x1c,
-                (dir.size / PAGE as u64 * 8 + 8) as u32,
             );
             self.inode_checksum(slot, ino, parent);
             let page = self.edit(address)?;
@@ -772,7 +668,7 @@ impl<D: Device> Filesystem<'_, D> {
         put32(raw, 0x64, generation);
         if directory {
             let address = self.allocate_block(0)?;
-            self.append_extent(slot, ino, 0, address)?;
+            self.append_extent(slot, ino, number, 0, address)?;
             put32(&mut self.pages[slot], ino + 4, PAGE as u32);
             put32(&mut self.pages[slot], ino + 0x1c, 8);
             let page = self.edit(address)?;
@@ -800,46 +696,6 @@ impl<D: Device> Filesystem<'_, D> {
         self.touch(parent, now, i32::from(directory))?;
         self.commit()
     }
-    fn free_tail(&mut self, slot: usize, ino: usize, keep: u32) -> Result<()> {
-        let count = word(&self.pages[slot], ino + 0x2a) as usize;
-        if count > 4 {
-            return Err(b"unsupported extent tree");
-        }
-        let mut extents = [0; 60];
-        extents[..12].copy_from_slice(&self.pages[slot][ino + 0x28..ino + 0x34]);
-        let mut retained = 0;
-        let mut freed = 0_u32;
-        for index in 0..count {
-            let at = ino + 0x34 + index * 12;
-            let logical = dword(&self.pages[slot], at);
-            let len = u32::from(word(&self.pages[slot], at + 4));
-            let physical = u64::from(dword(&self.pages[slot], at + 8))
-                | u64::from(word(&self.pages[slot], at + 6)) << 32;
-            if len == 0
-                || len > 0x8000
-                || physical == 0
-                || physical + u64::from(len) > self.volume.blocks
-            {
-                return Err(b"invalid writable extent");
-            }
-            let take = keep.saturating_sub(logical).min(len);
-            self.release_range(physical + u64::from(take), u64::from(len - take))?;
-            freed += len - take;
-            if take > 0 {
-                extents[12 + retained * 12..24 + retained * 12]
-                    .copy_from_slice(&self.pages[slot][at..at + 12]);
-                put16(&mut extents, 16 + retained * 12, take as u16);
-                retained += 1;
-            }
-        }
-        put16(&mut extents, 2, retained as u16);
-        self.pages[slot][ino + 0x28..ino + 0x64].copy_from_slice(&extents);
-        let blocks = dword(&self.pages[slot], ino + 0x1c)
-            .checked_sub(freed * 8)
-            .ok_or(b"file block count underflow" as &[u8])?;
-        put32(&mut self.pages[slot], ino + 0x1c, blocks);
-        Ok(())
-    }
     pub fn truncate(&mut self, path: &[u8], length: u64, now: u32) -> Result<()> {
         self.begin()?;
         let (number, inode) = self.resolve(path)?;
@@ -847,17 +703,14 @@ impl<D: Device> Filesystem<'_, D> {
             return Err(b"invalid truncate");
         }
         let (slot, ino) = self.inode_location(number)?;
-        self.validate_data(slot, ino, inode.size)?;
-        self.free_tail(slot, ino, length.div_ceil(PAGE as u64) as u32)?;
+        self.validate_data(slot, ino, number, inode.size)?;
+        self.free_tail(slot, ino, number, length.div_ceil(PAGE as u64) as u32)?;
         if length % PAGE as u64 != 0 {
-            let block = self.raw_block(
-                &self.pages[slot][ino..ino + 256],
-                (length / PAGE as u64) as u32,
-            )?;
+            let block = self.mapped_block(slot, ino, number, (length / PAGE as u64) as u32)?;
             let page = self.edit(block)?;
             self.pages[page][length as usize % PAGE..].fill(0);
         }
-        put32(&mut self.pages[slot], ino + 4, length as u32);
+        self.set_size(slot, ino, length)?;
         put32(&mut self.pages[slot], ino + 0xc, now);
         put32(&mut self.pages[slot], ino + 0x10, now);
         self.inode_checksum(slot, ino, number);
@@ -874,10 +727,8 @@ impl<D: Device> Filesystem<'_, D> {
         if directory {
             let mut page = [0; PAGE];
             for logical in 0..inode.size / PAGE as u64 {
-                self.dev.read_page(
-                    self.volume.file_block_address(&inode, logical as u32)?,
-                    &mut page,
-                )?;
+                let address = self.file_address(&inode, logical as u32)?;
+                self.dev.read_page(address, &mut page)?;
                 directory_lookup(&inode, &page, b"")?;
                 let mut at = 0;
                 while at < PAGE - 12 {
@@ -894,10 +745,10 @@ impl<D: Device> Filesystem<'_, D> {
         if word(&self.pages[slot], ino + 0x1a) != if directory { 2 } else { 1 } {
             return Err(b"removing multiply linked files is unsupported");
         }
-        self.validate_data(slot, ino, inode.size)?;
-        self.free_tail(slot, ino, 0)?;
+        self.validate_data(slot, ino, number, inode.size)?;
+        self.free_tail(slot, ino, number, 0)?;
         self.map_change(true, number as usize - 1, false)?;
-        put32(&mut self.pages[slot], ino + 4, 0);
+        self.set_size(slot, ino, 0)?;
         put16(&mut self.pages[slot], ino + 0x1a, 0);
         put32(&mut self.pages[slot], ino + 0x14, now);
         self.inode_checksum(slot, ino, number);
@@ -952,10 +803,10 @@ impl<D: Device> Filesystem<'_, D> {
             if word(&self.pages[slot], ino + 0x1a) != 1 {
                 return Err(b"replacing multiply linked files is unsupported");
             }
-            self.validate_data(slot, ino, target.size)?;
-            self.free_tail(slot, ino, 0)?;
+            self.validate_data(slot, ino, replaced, target.size)?;
+            self.free_tail(slot, ino, replaced, 0)?;
             self.map_change(true, replaced as usize - 1, false)?;
-            put32(&mut self.pages[slot], ino + 4, 0);
+            self.set_size(slot, ino, 0)?;
             put16(&mut self.pages[slot], ino + 0x1a, 0);
             put32(&mut self.pages[slot], ino + 0x14, now);
             self.inode_checksum(slot, ino, replaced);
@@ -1090,7 +941,7 @@ impl<D: Device> Filesystem<'_, D> {
         let mut page = [0; PAGE];
         let mut index = 0;
         for logical in 0..dir.size / PAGE as u64 {
-            let address = self.volume.file_block_address(&dir, logical as u32)?;
+            let address = self.file_address(&dir, logical as u32)?;
             if self.metadata_block(address)? {
                 return Err(b"directory overlaps filesystem metadata");
             }

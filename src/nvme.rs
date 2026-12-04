@@ -1004,6 +1004,27 @@ fn verify_mutations(
     }
     fs.remove(b"users/native.dat", NOW)?;
     fs.remove(b"users", NOW)?;
+    fs.create(b"fragment.dat", false, 1000, 1000, 0o600, NOW)?;
+    fs.create(b"spacer.dat", false, 1000, 1000, 0o600, NOW)?;
+    for index in 0..8 {
+        fs.write_at(b"fragment.dat", index * 4096, &[0x51; 4096], NOW)?;
+        fs.write_at(b"spacer.dat", index * 4096, &[0x82; 4096], NOW)?;
+    }
+    fs.rename(b"fragment.dat", b"spacer.dat", NOW)?;
+    let mut fragmented = [0; 32768];
+    if fs.read(b"spacer.dat", 0, &mut fragmented)? != fragmented.len()
+        || fragmented.iter().any(|&byte| byte != 0x51)
+    {
+        return Err(b"native external extent read or replacement failed");
+    }
+    fs.truncate(b"spacer.dat", 77, NOW)?;
+    if fs.len(b"spacer.dat")? != 77 {
+        return Err(b"native extent conversion after truncate failed");
+    }
+    fs.remove(b"spacer.dat", NOW)?;
+    serial::write(
+        b"sysVoid: external extent growth read replacement truncate release verified\r\n",
+    );
     if trim_limit.is_some() {
         if fs.trim()? == 0 {
             return Err(b"no free filesystem ranges were discarded");

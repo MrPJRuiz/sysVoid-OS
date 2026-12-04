@@ -97,6 +97,15 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     let path = || args.get(1).map(|s| s.as_bytes()).unwrap_or(b"");
     match args.first().map(String::as_str).unwrap_or("check") {
         "check" => {}
+        "fragment" => {
+            let count: usize = args[3].parse().map_err(|_| &b"invalid count"[..])?;
+            for _ in 0..count {
+                let end = fs.len(path())?;
+                fs.write_at(path(), end, &[0x51; 4096], now)?;
+                let end = fs.len(args[2].as_bytes())?;
+                fs.write_at(args[2].as_bytes(), end, &[0x82; 4096], now)?;
+            }
+        }
         "create-many" => {
             let count: usize = args[2].parse().map_err(|_| &b"invalid count"[..])?;
             for index in 0..count {
@@ -149,6 +158,16 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
         )?,
         "remove" => fs.remove(path(), now)?,
         "rename" => fs.rename(path(), args[2].as_bytes(), now)?,
+        "read-range" => {
+            let offset: u64 = args[2].parse().map_err(|_| &b"invalid offset"[..])?;
+            let count: usize = args[3].parse().map_err(|_| &b"invalid read length"[..])?;
+            if count > 1024 * 1024 {
+                return Err(b"host range read is too large");
+            }
+            let mut out = vec![0; count];
+            let read = fs.read(path(), offset, &mut out)?;
+            std::fs::write(&args[4], &out[..read]).map_err(|_| &b"range extraction failed"[..])?;
+        }
         "read" => {
             let mut out = vec![0; fs.len(path())? as usize];
             let n = fs.read(path(), 0, &mut out)?;

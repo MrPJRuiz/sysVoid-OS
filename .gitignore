@@ -3,3 +3,5 @@
 /scripts/__pycache__/
 
 /tools/storage-check/target/
+
+/.test-tools/
