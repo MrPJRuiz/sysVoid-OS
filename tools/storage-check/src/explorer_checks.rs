@@ -128,6 +128,7 @@ pub fn run<D: Device>(
         ("welcome.txt", "Copy.txt"),
         ("binary.bin", "BinaryCopy.bin"),
         ("max.bin", "MaxCopy.bin"),
+        ("large.bin", "LargeCopy.bin"),
     ] {
         select(&mut e, a, source.as_bytes())?;
         operation(&mut e, a, Operation::Copy, dest.as_bytes(), now)?;
@@ -158,12 +159,11 @@ pub fn run<D: Device>(
     select(&mut e, a, b"OtherFolder")?;
     operation(&mut e, a, Operation::Rename, b"NewFolder", now)?;
     assert!(e.operation_completed());
-    // Copy cannot overwrite or disclose unreadable contents; large/directory
+    // Copy cannot overwrite or disclose unreadable contents; directory
     // copies are rejected before any destination is created.
     for (source, dest) in [
         ("welcome.txt", "Copy.txt"),
         ("Denied.txt", "DeniedCopy.txt"),
-        ("large.bin", "LargeCopy.bin"),
     ] {
         select(&mut e, a, source.as_bytes())?;
         operation(&mut e, a, Operation::Copy, dest.as_bytes(), now)?;
@@ -191,6 +191,7 @@ pub fn run<D: Device>(
         "Copy.txt",
         "BinaryCopy.bin",
         "MaxCopy.bin",
+        "LargeCopy.bin",
         "external.txt",
     ] {
         select(&mut e, a, name.as_bytes())?;

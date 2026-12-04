@@ -690,7 +690,7 @@ impl Explorer {
                 Message::ReadOnly => b"THIS FILESYSTEM IS READ-ONLY.",
                 Message::NotEmpty => b"ONLY EMPTY FOLDERS CAN BE DELETED.",
                 Message::UnsupportedOperation => {
-                    b"SELECT A REGULAR FILE OR FOLDER. COPY LIMIT: 64 KIB; NO FOLDERS."
+                    b"SELECT A REGULAR FILE OR FOLDER. FOLDER COPYING IS NOT AVAILABLE."
                 }
                 Message::Done => b"OPERATION COMPLETED.",
                 Message::CopyPending => {

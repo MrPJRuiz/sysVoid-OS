@@ -69,6 +69,36 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
                 now,
             )?;
         }
+        "large-copy" => {
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            let result = service.with_access(&admin, |a| {
+                use crate::explorer::{Explorer, Operation};
+                let size = a.metadata(b"home/1000/Huge.bin")?.size;
+                let mut e = Explorer::new(1000)?;
+                e.load(a)?;
+                crate::explorer_checks::select(&mut e, a, b"Huge.bin")?;
+                crate::explorer_checks::operation(
+                    &mut e,
+                    a,
+                    Operation::Copy,
+                    b"HugeCopy.bin",
+                    now,
+                )?;
+                assert!(e.operation_completed());
+                let m = a.metadata(b"home/1000/HugeCopy.bin")?;
+                assert_eq!(
+                    (m.size, m.uid, m.gid, m.mode & 0o777),
+                    (size, 1000, 1000, 0o600)
+                );
+                Ok(())
+            });
+            if result.is_err() {
+                assert!(service.profile(&admin).is_err());
+            } else {
+                service.profile(&admin)?;
+            }
+            return result;
+        }
         "recycle" | "recycle-check" | "recycle-fault" | "restore-fault" => {
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
             if args[0] == "recycle-check" {

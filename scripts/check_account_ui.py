@@ -18,11 +18,13 @@ def main():
     p.add_argument('--explorer',action='store_true')
     p.add_argument('--explorer-operations',action='store_true')
     p.add_argument('--recycle',action='store_true')
+    p.add_argument('--stream-copy',action='store_true')
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
+    if args.stream_copy:args.recycle=True
     if args.recycle:args.explorer_operations=True
     if args.explorer_operations:args.explorer=True
     if args.usb_disconnect or args.explorer:args.usb=True
@@ -168,6 +170,10 @@ def main():
                             click(200,350);click(1400,285);done()
                             click(965,235);wait(b'explorer recycle bin loaded',3)
                             click(1400,285);click(200,720);done();capture('recycle-permanently-deleted')
+                            if args.stream_copy and reboot:
+                                # Real 65,537-byte copy through native NVMe and USB.
+                                key('home');time.sleep(.25);click(650,235)
+                                click(200,640);click(1100,285);text('streamed');key('ret');done();capture('stream-copy-completed')
                             assert b'account UI unavailable'not in log.read_bytes()
                         click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
@@ -202,9 +208,16 @@ def main():
                     run(str(account_binary),str(root),'stat',home+'/'+name,ok=(1,))
                 binhome='home/1001'if reboot else 'home/1000'
                 run(str(account_binary),str(root),'stat',binhome+'/.recycle/00000001',ok=(1,))
+            if args.stream_copy and reboot:
+                listing=run(str(account_binary),str(root),'stat','home/1001/streamed').stdout
+                assert 'size=65537 'in listing and 'uid=1001'in listing,listing
+                payload=work/'streamed.bin'
+                run('debugfs','-R',f'dump /home/1001/streamed {payload}',str(root))
+                assert payload.read_bytes()==bytes((i*37+11)%256 for i in range(65537))
             if not reboot and not args.desktop_abort and not args.usb_disconnect:
                 run(str(account_binary),str(root),'accounts-test','create')
                 if args.explorer:run(str(account_binary),str(root),'explorer-fixture')
+                if args.stream_copy:run(str(account_binary),str(root),'explorer-mutation-fixture')
                 with disk.open('r+b')as target:
                     target.seek(EXT4_START*512);target.write(root.read_bytes())
             if args.desktop:

@@ -1,7 +1,7 @@
 //! Bounded same-directory mutations. Existing names are never replaced.
 use super::*;
 
-const COPY_LIMIT: usize = 64 * 1024;
+const COPY_CHUNK: usize = 4096;
 const COPY_STAGE: &[u8] = b".sysvoid-copy.part";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Operation {
@@ -248,31 +248,40 @@ impl Explorer {
                     Ok(m) => m,
                     Err(e) => return self.mutation_error(e),
                 };
-                if metadata.directory || metadata.size > COPY_LIMIT as u64 {
+                if metadata.directory {
                     self.message = Message::UnsupportedOperation;
                     return Ok(());
                 }
-                // Read the complete bounded file before creating any destination.
-                // Binary bytes are preserved; this is independent of text preview.
-                let mut data = zeroize::Zeroizing::new([0; COPY_LIMIT]);
-                let size = metadata.size as usize;
-                let read = match access.read(&source[..source_len], 0, &mut data[..size]) {
+                // Memory use is fixed regardless of file size. Read the first
+                // chunk before creating staging so ordinary read denials leave no
+                // artifact. Once staging exists every read/write failure is fatal.
+                let mut data = zeroize::Zeroizing::new([0; COPY_CHUNK]);
+                let mut offset = 0u64;
+                let mut count = metadata.size.min(COPY_CHUNK as u64) as usize;
+                let read = match access.read(&source[..source_len], offset, &mut data[..count]) {
                     Ok(n) => n,
                     Err(e) => return self.mutation_error(e),
                 };
-                if read != size {
+                if read != count {
                     return Err(b"explorer copy source read was incomplete");
                 }
-                // From this point an error must poison the authority: do not
-                // translate or blindly roll back an uncertain write result.
                 if let Err(e) = access.create(&stage[..stage_len], false, 0o600, now) {
                     return self.mutation_error(e);
                 }
-                for (index, chunk) in data[..size].chunks(4096).enumerate() {
+                while offset < metadata.size {
                     let written =
-                        access.write_at(&stage[..stage_len], (index * 4096) as u64, chunk, now)?;
-                    if written != chunk.len() {
+                        access.write_at(&stage[..stage_len], offset, &data[..count], now)?;
+                    if written != count {
                         return Err(b"explorer copy destination write was incomplete");
+                    }
+                    offset += count as u64;
+                    count = (metadata.size - offset).min(COPY_CHUNK as u64) as usize;
+                    if count != 0 {
+                        data.zeroize();
+                        if access.read(&source[..source_len], offset, &mut data[..count])? != count
+                        {
+                            return Err(b"explorer copy source read was incomplete");
+                        }
                     }
                 }
                 // Publish the final name only after all bytes are durable. A power
@@ -303,7 +312,7 @@ impl Dialog {
             Operation::CreateFile => b"CREATE EMPTY FILE",
             Operation::CreateFolder => b"CREATE FOLDER",
             Operation::Rename => b"RENAME SELECTED ITEM",
-            Operation::Copy => b"COPY FILE IN THIS FOLDER (UP TO 64 KIB)",
+            Operation::Copy => b"COPY FILE IN THIS FOLDER",
             Operation::Delete => b"DELETE FOREVER? THIS CANNOT BE UNDONE.",
             Operation::Restore => b"RESTORE SELECTED ITEM",
         };

@@ -31,11 +31,14 @@ submits; Escape or Cancel discards the dialog. Creation uses mode 0600 for files
 and 0700 for directories, owned by the live account. Existing destination names
 are always refused, including rename targets.
 
-Rename stays in the current directory. Copy handles regular files up to 64 KiB,
-including binary files, into the current directory; recursive/cross-folder copy
-is not implemented. It first reads the complete source, writes private mode-0600
-.sysvoid-copy.part in 4096-byte journaled chunks, then atomically renames that
-staging file to the requested destination. The final name is never published
+Rename stays in the current directory. Copy streams regular files, including
+binary files, into the current directory with a fixed 4096-byte data buffer.
+There is no 64 KiB Explorer size cap. File size and free space remain subject to
+the underlying filesystem. Recursive/cross-folder copy is not implemented.
+The first chunk is read before creating staging, so unreadable sources leave no
+artifact. Subsequent chunks are read and written through the authenticated access
+gate into private mode-0600 .sysvoid-copy.part. After all journaled writes are
+durable, staging is atomically renamed to the requested destination. The final name is never published
 with partial contents. A power loss or write failure may leave the staging file;
 a subsequent copy refuses to overwrite it. The user can inspect, rename or
 explicitly delete it before retrying. The staging name is reserved for copy and
@@ -141,3 +144,23 @@ Qualification on 2026-12-04 passed 34 shared Rust tests, all 15 hosted suites,
 the 32 sampled recycle/restore interruptions, read-only image preservation,
 original-location and forged-record checks, bounded-purge exhaustion, both
 USB-driven native account boots, independent filesystem checks and build checks.
+
+## Large file copy qualification
+
+    python scripts/check_large_copy.py --quick
+
+This runs the exact authenticated explorer against a real 100,000,123-byte binary
+on a disposable 512 MiB filesystem. An independent SHA-256 checks the complete
+copy and unchanged source. Interruption checks cover the middle of that large
+copy and final-name publication, comparing native journal recovery to e2fsck.
+A 128 MiB fixture exhausts available unprivileged space: the final name must remain
+absent and the private staging file must be a correct source prefix. The existing
+small-copy interruption suite still samples cached and write-through media.
+
+The --stream-copy native UI harness adds a real 65,537-byte USB-driven copy over
+native NVMe, independently comparing every resulting byte after shutdown. This
+crosses the previous cap without requiring a large native fixture.
+
+Copies are currently synchronous trusted-service operations: large copies can
+hold the interface busy until completion. Progress UI, cancellation, automatic
+partial-copy resumption and cross-folder/recursive copying are subsequent work.

@@ -195,6 +195,10 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
                 }
             }
         }
+        "large-copy-fixture" => {
+            fs.rename(b"source.bin", b"home/1000/Huge.bin", now)?;
+            fs.set_metadata(b"home/1000/Huge.bin", 1000, 1000, 0o600, now)?;
+        }
         "explorer-mutation-fixture" => {
             for uid in [1000, 1001] {
                 let home = format!("home/{uid}");
