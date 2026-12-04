@@ -20,6 +20,11 @@ def run(*args: str, ok=(0,)) -> subprocess.CompletedProcess:
     return result
 
 
+def clone_image(source: Path, destination: Path) -> None:
+    # Keep zero-filled disposable media sparse; use reflinks when supported.
+    run("cp", "--reflink=auto", "--sparse=always", "--", str(source), str(destination))
+
+
 def manifest(image: Path, work: Path) -> tuple:
     extracted = work / "extracted"
     shutil.rmtree(extracted, ignore_errors=True)
@@ -59,6 +64,7 @@ def main() -> None:
             run(str(binary), str(base), *operation)
         run("e2fsck", "-fn", str(base))
         operations = [
+            ("link", "SYSVOID.TXT", "system/config/alias"),
             ("create", "system/config/new"),
             ("mkdir", "system/config/newdir"),
             ("write", "SYSVOID.TXT", "8193", str(payload)),
@@ -82,7 +88,10 @@ def main() -> None:
             # Check the operation's specified result independently of the implementation.
             specified = {entry[0]: entry[1:] for entry in old}
             kind, path, *extra = operation
-            if kind == "create":
+            if kind == "link":
+                specified[extra[0]] = specified[path]
+                assert "links=2 " in run(str(binary), str(golden), "stat", path).stdout
+            elif kind == "create":
                 specified[path] = (hashlib.sha256(b"").hexdigest(), 0o600)
             elif kind == "mkdir":
                 specified[path] = ("directory", 0o700)

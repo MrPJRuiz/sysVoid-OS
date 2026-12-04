@@ -537,22 +537,52 @@ impl<D: Device> Filesystem<'_, D> {
         }
         Ok(())
     }
-    pub(super) fn release_range(&mut self, mut start: u64, length: u64) -> Result<()> {
-        self.check_data_range(start, length)?;
-        let end = start + length;
-        while start < end {
-            let group = (start / u64::from(self.volume.blocks_per_group)) as u32;
-            let group_start = u64::from(group) * u64::from(self.volume.blocks_per_group);
-            let stop = end.min(group_start + u64::from(self.volume.blocks_per_group));
-            let map = self.map(group, false)?;
-            for block in start..stop {
-                let bit = (block - group_start) as usize;
-                self.pages[map.slot][bit / 8] &= !(1 << (bit % 8));
+    pub(super) fn release_range(&mut self, start: u64, length: u64) -> Result<()> {
+        self.release_ranges(core::iter::once((start, length)))
+    }
+    pub(super) fn release_ranges(
+        &mut self,
+        ranges: impl Iterator<Item = (u64, u64)> + Clone,
+    ) -> Result<()> {
+        self.check_data_ranges(ranges.clone())?;
+        let mut active: Option<(Map, i64)> = None;
+        for (mut start, length) in ranges {
+            let end = start + length;
+            while start < end {
+                let group = (start / u64::from(self.volume.blocks_per_group)) as u32;
+                if active.as_ref().is_none_or(|(view, _)| view.group != group) {
+                    if let Some((view, delta)) = active.take() {
+                        self.finish_map(&view, delta)?;
+                    }
+                    active = Some((self.map(group, false)?, 0));
+                }
+                let (view, delta) = active.as_mut().unwrap();
+                let group_start = u64::from(group) * u64::from(self.volume.blocks_per_group);
+                let stop = end.min(group_start + u64::from(self.volume.blocks_per_group));
+                for block in start..stop {
+                    let bit = (block - group_start) as usize;
+                    if self.pages[view.slot][bit / 8] & (1 << (bit % 8)) == 0 {
+                        return Err(b"overlapping block release ranges");
+                    }
+                    self.pages[view.slot][bit / 8] &= !(1 << (bit % 8));
+                }
+                *delta += (stop - start) as i64;
+                start = stop;
             }
-            self.finish_map(&map, (stop - start) as i64)?;
-            start = stop;
+        }
+        if let Some((view, delta)) = active {
+            self.finish_map(&view, delta)?;
         }
         Ok(())
+    }
+    pub(super) fn inode_allocated(&mut self, number: u32) -> Result<bool> {
+        if number == 0 || number > self.volume.inodes {
+            return Err(b"inode allocation query is out of bounds");
+        }
+        let group = (number - 1) / self.volume.inodes_per_group;
+        let bit = ((number - 1) % self.volume.inodes_per_group) as usize;
+        let bitmap = self.snapshot(group, true)?;
+        Ok(bitmap[bit / 8] & (1 << (bit % 8)) != 0)
     }
     pub(super) fn change_directories(&mut self, number: u32, delta: i32) -> Result<()> {
         let group = (number - 1) / self.volume.inodes_per_group;

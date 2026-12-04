@@ -4,6 +4,8 @@ use super::*;
 use crate::jbd2;
 #[path = "write/groups.rs"]
 mod groups;
+#[path = "write/orphans.rs"]
+mod orphans;
 #[path = "write/trees.rs"]
 mod trees;
 
@@ -161,6 +163,7 @@ impl<'a, D: Device> Filesystem<'a, D> {
             fs.dev.write_page(block, &fs.header)?;
             fs.dev.flush()?;
         }
+        fs.cleanup_orphans()?;
         Ok(fs)
     }
 
@@ -699,69 +702,89 @@ impl<D: Device> Filesystem<'_, D> {
     pub fn truncate(&mut self, path: &[u8], length: u64, now: u32) -> Result<()> {
         self.begin()?;
         let (number, inode) = self.resolve(path)?;
-        if number < 11 || inode.mode != REGULAR || length > inode.size {
+        if number < self.first_inode || inode.mode != REGULAR || length > inode.size {
             return Err(b"invalid truncate");
         }
-        let (slot, ino) = self.inode_location(number)?;
-        self.validate_data(slot, ino, number, inode.size)?;
-        self.free_tail(slot, ino, number, length.div_ceil(PAGE as u64) as u32)?;
+        let (slot, offset) = self.inode_location(number)?;
+        self.validate_data(slot, offset, number, inode.size)?;
         if length % PAGE as u64 != 0 {
-            let block = self.mapped_block(slot, ino, number, (length / PAGE as u64) as u32)?;
-            let page = self.edit(block)?;
+            let address = self.mapped_block(slot, offset, number, (length / PAGE as u64) as u32)?;
+            let page = self.edit(address)?;
             self.pages[page][length as usize % PAGE..].fill(0);
         }
-        self.set_size(slot, ino, length)?;
-        put32(&mut self.pages[slot], ino + 0xc, now);
-        put32(&mut self.pages[slot], ino + 0x10, now);
-        self.inode_checksum(slot, ino, number);
-        self.commit()
+        self.enlist_orphan(slot, offset, number, length, now)?;
+        self.commit()?;
+        self.cleanup_orphans()
     }
     pub fn remove(&mut self, path: &[u8], now: u32) -> Result<()> {
         self.begin()?;
         let (parent, dir, name) = self.parent(path)?;
         let (number, inode) = self.resolve(path)?;
-        if number < 11 {
+        if number < self.first_inode {
             return Err(b"reserved inode cannot be removed");
         }
         let directory = inode.mode == DIRECTORY;
         if directory {
             let mut page = [0; PAGE];
+            let mut dot = false;
+            let mut dotdot = false;
             for logical in 0..inode.size / PAGE as u64 {
                 let address = self.file_address(&inode, logical as u32)?;
                 self.dev.read_page(address, &mut page)?;
                 directory_lookup(&inode, &page, b"")?;
                 let mut at = 0;
                 while at < PAGE - 12 {
-                    let len = word(&page, at + 4) as usize;
-                    let name = &page[at + 8..at + 8 + page[at + 6] as usize];
-                    if dword(&page, at) != 0 && name != b"." && name != b".." {
-                        return Err(b"directory is not empty");
+                    let length = usize::from(word(&page, at + 4));
+                    let referenced = dword(&page, at);
+                    let entry = &page[at + 8..at + 8 + usize::from(page[at + 6])];
+                    if referenced != 0 {
+                        if entry == b"." {
+                            if dot || referenced != number {
+                                return Err(b"invalid directory self entry");
+                            }
+                            dot = true;
+                        } else if entry == b".." {
+                            if dotdot || referenced != parent {
+                                return Err(b"invalid directory parent entry");
+                            }
+                            dotdot = true;
+                        } else {
+                            return Err(b"directory is not empty");
+                        }
                     }
-                    at += len;
+                    at += length;
                 }
             }
+            if !dot || !dotdot {
+                return Err(b"directory is missing dot entries");
+            }
         }
-        let (slot, ino) = self.inode_location(number)?;
-        if word(&self.pages[slot], ino + 0x1a) != if directory { 2 } else { 1 } {
-            return Err(b"removing multiply linked files is unsupported");
+        let (slot, offset) = self.inode_location(number)?;
+        let links = word(&self.pages[slot], offset + 0x1a);
+        if directory && links != 2 {
+            return Err(b"unsupported directory link count");
         }
-        self.validate_data(slot, ino, number, inode.size)?;
-        self.free_tail(slot, ino, number, 0)?;
-        self.map_change(true, number as usize - 1, false)?;
-        self.set_size(slot, ino, 0)?;
-        put16(&mut self.pages[slot], ino + 0x1a, 0);
-        put32(&mut self.pages[slot], ino + 0x14, now);
-        self.inode_checksum(slot, ino, number);
-        let (address, offset) = self.find_entry(&dir, name)?.ok_or(NOT_FOUND)?;
+        self.validate_data(slot, offset, number, inode.size)?;
+        let cleanup = directory || links == 1;
+        if cleanup {
+            put16(&mut self.pages[slot], offset + 0x1a, 0);
+            self.enlist_orphan(slot, offset, number, 0, now)?;
+        } else {
+            put16(&mut self.pages[slot], offset + 0x1a, links - 1);
+            put32(&mut self.pages[slot], offset + 0xc, now);
+            self.inode_checksum(slot, offset, number);
+        }
+        let (address, at) = self.find_entry(&dir, name)?.ok_or(NOT_FOUND)?;
         let page = self.edit(address)?;
-        put32(&mut self.pages[page], offset, 0);
-        self.pages[page][offset + 6] = 0;
+        put32(&mut self.pages[page], at, 0);
+        self.pages[page][at + 6] = 0;
         self.dir_checksum(page, dir.checksum_seed);
-        if directory {
-            self.change_directories(number, -1)?;
-        }
         self.touch(parent, now, -i32::from(directory))?;
-        self.commit()
+        self.commit()?;
+        if cleanup {
+            self.cleanup_orphans()?;
+        }
+        Ok(())
     }
     /// Synchronous discard holds the same exclusive borrow used by allocation.
     pub fn trim(&mut self) -> Result<u64> {
@@ -791,25 +814,27 @@ impl<D: Device> Filesystem<'_, D> {
             return Err(b"reserved inode cannot be renamed");
         }
         let directory = inode.mode == DIRECTORY;
+        let mut cleanup = false;
         if let Some((address, offset)) = destination {
             let (replaced, target) = self.resolve(new)?;
             if replaced == number {
                 return Ok(());
             }
-            if directory || target.mode != REGULAR || replaced < 11 {
+            if directory || target.mode != REGULAR || replaced < self.first_inode {
                 return Err(b"only regular-file replacement is supported");
             }
             let (slot, ino) = self.inode_location(replaced)?;
-            if word(&self.pages[slot], ino + 0x1a) != 1 {
-                return Err(b"replacing multiply linked files is unsupported");
-            }
             self.validate_data(slot, ino, replaced, target.size)?;
-            self.free_tail(slot, ino, replaced, 0)?;
-            self.map_change(true, replaced as usize - 1, false)?;
-            self.set_size(slot, ino, 0)?;
-            put16(&mut self.pages[slot], ino + 0x1a, 0);
-            put32(&mut self.pages[slot], ino + 0x14, now);
-            self.inode_checksum(slot, ino, replaced);
+            let links = word(&self.pages[slot], ino + 0x1a);
+            if links == 1 {
+                put16(&mut self.pages[slot], ino + 0x1a, 0);
+                self.enlist_orphan(slot, ino, replaced, 0, now)?;
+                cleanup = true;
+            } else {
+                put16(&mut self.pages[slot], ino + 0x1a, links - 1);
+                put32(&mut self.pages[slot], ino + 0xc, now);
+                self.inode_checksum(slot, ino, replaced);
+            }
             let page = self.edit(address)?;
             put32(&mut self.pages[page], offset, number);
             self.pages[page][offset + 7] = 1;
@@ -851,7 +876,11 @@ impl<D: Device> Filesystem<'_, D> {
         let (slot, ino) = self.inode_location(number)?;
         put32(&mut self.pages[slot], ino + 0xc, now);
         self.inode_checksum(slot, ino, number);
-        self.commit()
+        self.commit()?;
+        if cleanup {
+            self.cleanup_orphans()?;
+        }
+        Ok(())
     }
 }
 
@@ -967,5 +996,30 @@ impl<D: Device> Filesystem<'_, D> {
             }
         }
         Ok(index)
+    }
+}
+
+impl<D: Device> Filesystem<'_, D> {
+    pub fn link(&mut self, existing: &[u8], new: &[u8], now: u32) -> Result<()> {
+        self.begin()?;
+        let (number, inode) = self.resolve(existing)?;
+        if inode.mode != REGULAR || number < self.first_inode {
+            return Err(b"only regular files can be hard linked");
+        }
+        let (parent, dir, name) = self.parent(new)?;
+        if self.find_entry(&dir, name)?.is_some() {
+            return Err(b"hard-link destination already exists");
+        }
+        let (slot, offset) = self.inode_location(number)?;
+        let links = word(&self.pages[slot], offset + 0x1a);
+        if links >= 65000 {
+            return Err(b"hard-link count limit exceeded");
+        }
+        self.insert_entry(parent, &dir, name, number, false)?;
+        self.touch(parent, now, 0)?;
+        put16(&mut self.pages[slot], offset + 0x1a, links + 1);
+        put32(&mut self.pages[slot], offset + 0xc, now);
+        self.inode_checksum(slot, offset, number);
+        self.commit()
     }
 }

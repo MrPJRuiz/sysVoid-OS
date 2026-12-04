@@ -187,7 +187,10 @@ impl Volume {
         let inode_offset = ((number - 1) % self.inodes_per_group) as usize * INODE_SIZE;
         self.read_block(table + (inode_offset / BLOCK_SIZE) as u64, block, sector)?;
         let offset = inode_offset % BLOCK_SIZE;
-        let inode = &mut block[offset..offset + INODE_SIZE];
+        self.decode_inode(number, &mut block[offset..offset + INODE_SIZE], false)
+    }
+
+    fn decode_inode(&self, number: u32, inode: &mut [u8], allow_unlinked: bool) -> Result<Inode> {
         let extra = usize::from(word(inode, 0x80));
         if extra > INODE_SIZE - 128 || extra % 4 != 0 {
             return Err(b"invalid ext4 extended inode size");
@@ -211,7 +214,7 @@ impl Volume {
         let mode = word(inode, 0) & FILE_TYPE;
         if !matches!(mode, DIRECTORY | REGULAR)
             || dword(inode, 0x20) != EXTENTS
-            || word(inode, 0x1a) == 0
+            || (!allow_unlinked && word(inode, 0x1a) == 0)
         {
             return Err(b"unsupported ext4 inode type or flags");
         }

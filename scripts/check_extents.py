@@ -158,7 +158,14 @@ def main() -> None:
         run(str(binary), str(large), "write", "huge.dat", str(length), str(payload))
         assert f"size={length+4096} " in run(str(binary), str(large), "stat", "huge.dat").stdout
         run("e2fsck", "-fn", str(large))
-        cases += 3
+        run(str(binary), str(large), "truncate", "huge.dat", str(2**32+17))
+        run(str(binary), str(large), "read-range", "huge.dat", str(2**32), "4096", str(result))
+        assert result.read_bytes() == bytes([0x93])*17
+        run("e2fsck", "-fn", str(large))
+        run(str(binary), str(large), "remove", "huge.dat")
+        assert "File not found" in run("debugfs", "-R", "stat /huge.dat", str(large)).stderr
+        run("e2fsck", "-fn", str(large))
+        cases += 5
         print(f"PASS: {cases} extent-tree and large-file cases", flush=True)
 
 

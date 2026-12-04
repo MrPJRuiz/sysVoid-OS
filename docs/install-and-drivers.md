@@ -125,7 +125,7 @@ These tests use a prevalidated filesystem with its recovery marker already set a
 
 ## Shared journaled filesystem API
 
-The opt-in `ext4-mutation` module provides synchronous file and directory creation, dense file growth and overwrite, shrinking/truncation, unlink/rmdir, rename with atomic regular-file replacement, ownership/mode updates, metadata queries, directory enumeration, file reads, explicit sync, and free-space TRIM. UID/GID fields support their full 32-bit values. It stores ordinary ext4 metadata with CRC32C checksums; the future VFS must authorize access before calling this kernel API.
+The opt-in `ext4-mutation` module provides synchronous file and directory creation, dense file growth and overwrite, shrinking/truncation, unlink/rmdir, hard links, rename with atomic regular-file replacement, ownership/mode updates, metadata queries, directory enumeration, file reads, explicit sync, and free-space TRIM. UID/GID fields support their full 32-bit values. It stores ordinary ext4 metadata with CRC32C checksums; the future VFS must authorize access before calling this kernel API.
 
 The backend borrows its entire partition exclusively. It checks allocation bitmap checksums, counter consistency, reserved inode and metadata allocation, dense extent coverage, physical extent overlap, journal bounds, and transaction size before publishing writes. Each mutation journals its data and metadata together, flushes the commit before writing home blocks, flushes home blocks before retiring the log, and clears the ext4 recovery flag last. An uncertain write/flush/discard failure poisons the mounted instance; callers must quiesce the device and reopen for recovery before further operations. There is no background writeback or concurrent allocator in this version.
 
@@ -163,6 +163,18 @@ This suite forces conversion from four inline extents into an external leaf, fil
 
 The native mutation test also creates fragmented files, reads them through their external leaves, atomically replaces another fragmented file, truncates back to inline extents, and releases both data and extent-node blocks.
 
+### Bounded orphan cleanup
+
+```sh
+uv run --no-project python scripts/check_orphans.py
+```
+
+Large truncation, unlink, and replacement first publish the new file size or namespace together with the standard ext4 orphan-list record. Cleanup then reclaims one physical group's tail per committed transaction, updates extent nodes and accounting, and removes the orphan record last. This keeps large deletions within the twelve-block journal budget. A remount replays the journal, validates the orphan chain and referenced allocations, and finishes cleanup before exposing the filesystem or allowing TRIM. Cyclic, reserved, or unallocated orphan references are refused before reclamation.
+
+The reference fixture is a dense 64 KiB file with blocks scattered across sixteen allocation groups. Its mapping is constructed by e2fsprogs and checked independently. The suite injects interruptions into mutation and resumed cleanup, compares sysVoid's namespace and data with e2fsck recovery, and verifies hard-link preservation. Separate large-file checks truncate and delete a dense file beyond 4 GiB. The full orphan suite currently passes 8,929 interruption, restart, hard-link, and malformed-chain cases; this covers logical writes, persistence, and flush boundaries, not torn-sector physical failures.
+
+The backend serializes mutations and completes cleanup before returning. Retaining unlinked files for still-open userspace handles belongs to the future VFS/descriptor layer; the current kernel has no file-descriptor API. The classic orphan list is compatible with the supported format; orphan-file feature volumes remain unsupported.
+
 ### Reproducible development tools
 
 On an x86-64 Linux development host with curl, make, a C compiler, dpkg-deb, and uv:
@@ -177,7 +189,7 @@ The bootstrap keeps pinned Rust, Python, QEMU/OVMF, and e2fsprogs under the igno
 
 ### Current format limits
 
-Mutations support multiple block groups, sparse-superblock backup layouts, multiple descriptor-table blocks, and lazy block/inode bitmap initialization. They require 4 KiB blocks, 256-byte Linux inodes, 64-byte descriptors, group-local metadata without flex_bg/meta_bg, linear directories, and dense extent trees with inline roots or one external index level. External trees can contain four checksummed leaves of 340 extents each; deeper trees remain unsupported. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have twelve home-block slots and fail before disk writes if they cannot fit. External attributes, sparse files, indexed directories, deeper extent trees, hard-link removal and replacement of an existing directory are unsupported. The normal preview ISO does not enable this write-test feature.
+Mutations support multiple block groups, sparse-superblock backup layouts, multiple descriptor-table blocks, and lazy block/inode bitmap initialization. They require 4 KiB blocks, 256-byte Linux inodes, 64-byte descriptors, group-local metadata without flex_bg/meta_bg, linear directories, and dense extent trees with inline roots or one external index level. External trees can contain four checksummed leaves of 340 extents each; deeper trees remain unsupported. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have twelve home-block slots and fail before disk writes if they cannot fit. External attributes, sparse files, indexed directories, deeper extent trees, and replacement of an existing directory remain unsupported. The normal preview ISO does not enable this write-test feature.
 
 ## NVMe TRIM plan
 
@@ -210,7 +222,7 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 Use `--expect-ext4-trim-allocated`, `--expect-ext4-trim-checksum`, and `--expect-ext4-trim-dirty` with the same build. These cases verify refusal to discard an allocated block, a block selected from a damaged bitmap, and a volume pending journal recovery. The harness verifies that each rejected case preserves the entire fixture.
 
-The test runs against an offline, disposable filesystem with a single candidate. General free-space scanning, coordination with a live allocator, periodic scheduling, and physical SSD validation remain pending. The live ISO sends no discard commands.
+The test runs against an offline, disposable filesystem with a single candidate. The shared mutation backend also scans checksummed free-space bitmaps under its exclusive allocator borrow and refuses further operations after an uncertain discard. Periodic scheduling and physical SSD validation remain pending. The live ISO sends no discard commands.
 
 ## Storage regression command
 

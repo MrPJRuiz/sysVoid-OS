@@ -166,6 +166,25 @@ impl<D: Device> Filesystem<'_, D> {
         number: u32,
         size: u64,
     ) -> Result<()> {
+        self.validate_allocations(slot, offset, number, size, false)
+    }
+    pub(super) fn validate_orphan_data(
+        &mut self,
+        slot: usize,
+        offset: usize,
+        number: u32,
+        size: u64,
+    ) -> Result<()> {
+        self.validate_allocations(slot, offset, number, size, true)
+    }
+    fn validate_allocations(
+        &mut self,
+        slot: usize,
+        offset: usize,
+        number: u32,
+        size: u64,
+        allow_tail: bool,
+    ) -> Result<()> {
         let tree = self.collect_tree(slot, offset, number)?;
         let raw = &self.pages[slot][offset..offset + 256];
         let data_blocks = tree.entries[..tree.len]
@@ -175,7 +194,11 @@ impl<D: Device> Filesystem<'_, D> {
         let sectors = u64::from(dword(raw, 0x1c)) | u64::from(word(raw, 0x74)) << 32;
         if dword(raw, 0x68) != 0
             || word(raw, 0x76) != 0
-            || data_blocks != size.div_ceil(PAGE as u64)
+            || (if allow_tail {
+                data_blocks < size.div_ceil(PAGE as u64)
+            } else {
+                data_blocks != size.div_ceil(PAGE as u64)
+            })
             || sectors != (data_blocks + tree.node_count as u64) * 8
         {
             return Err(b"unsupported writable inode accounting or attributes");
@@ -308,27 +331,83 @@ impl<D: Device> Filesystem<'_, D> {
         })?;
         self.store_tree(slot, offset, number, &mut tree)
     }
-    pub(super) fn free_tail(
+    fn cut_tree(
+        &mut self,
+        slot: usize,
+        offset: usize,
+        number: u32,
+        tree: &mut Tree,
+        keep: u32,
+    ) -> Result<()> {
+        let mut released = [(0_u64, 0_u64); MAX];
+        let mut releases = 0;
+        let mut retained = 0;
+        for index in 0..tree.len {
+            let mut extent = tree.entries[index];
+            let take = keep.saturating_sub(extent.logical).min(extent.length);
+            if take < extent.length {
+                released[releases] = (
+                    extent.physical + u64::from(take),
+                    u64::from(extent.length - take),
+                );
+                releases += 1;
+            }
+            if take > 0 {
+                extent.length = take;
+                tree.entries[retained] = extent;
+                retained += 1;
+            }
+        }
+        released[..releases].sort_unstable_by_key(|range| range.0);
+        self.release_ranges(released[..releases].iter().copied())?;
+        tree.len = retained;
+        self.store_tree(slot, offset, number, tree)
+    }
+    /// Free a suffix from one physical group. Orphan tracking keeps the desired
+    /// final size durable while subsequent transactions release the remaining tail.
+    pub(super) fn trim_orphan_batch(
         &mut self,
         slot: usize,
         offset: usize,
         number: u32,
         keep: u32,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut tree = self.collect_tree(slot, offset, number)?;
-        let mut retained = 0;
-        for index in 0..tree.len {
-            let mut e = tree.entries[index];
-            let take = keep.saturating_sub(e.logical).min(e.length);
-            self.release_range(e.physical + u64::from(take), u64::from(e.length - take))?;
-            if take > 0 {
-                e.length = take;
-                tree.entries[retained] = e;
-                retained += 1;
+        if tree.len == 0 {
+            return Ok(false);
+        }
+        let last = tree.entries[tree.len - 1];
+        let end = last
+            .logical
+            .checked_add(last.length)
+            .ok_or(b"orphan extent overflow" as &[u8])?;
+        if end <= keep {
+            return Ok(false);
+        }
+        let per = u64::from(self.volume.blocks_per_group);
+        let group = (last.physical + u64::from(last.length) - 1) / per;
+        let mut cutoff = end;
+        for extent in tree.entries[..tree.len].iter().rev() {
+            let extent_end = extent
+                .logical
+                .checked_add(extent.length)
+                .ok_or(b"orphan extent overflow" as &[u8])?;
+            if extent_end <= keep || (extent.physical + u64::from(extent.length) - 1) / per != group
+            {
+                break;
+            }
+            let take = keep.saturating_sub(extent.logical).min(extent.length);
+            let physical_cut = (extent.physical + u64::from(take)).max(group * per);
+            cutoff = extent.logical + (physical_cut - extent.physical) as u32;
+            if physical_cut > extent.physical {
+                break;
             }
         }
-        tree.len = retained;
-        self.store_tree(slot, offset, number, &mut tree)
+        if cutoff >= end {
+            return Err(b"orphan cleanup made no progress");
+        }
+        self.cut_tree(slot, offset, number, &mut tree, cutoff)?;
+        Ok(true)
     }
     pub(super) fn file_address(&mut self, inode: &Inode, logical: u32) -> Result<u64> {
         let addresses = &self.addresses[..self.used];

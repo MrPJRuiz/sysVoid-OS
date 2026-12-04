@@ -158,6 +158,7 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
         )?,
         "remove" => fs.remove(path(), now)?,
         "rename" => fs.rename(path(), args[2].as_bytes(), now)?,
+        "link" => fs.link(path(), args[2].as_bytes(), now)?,
         "read-range" => {
             let offset: u64 = args[2].parse().map_err(|_| &b"invalid offset"[..])?;
             let count: usize = args[3].parse().map_err(|_| &b"invalid read length"[..])?;

@@ -1010,7 +1010,15 @@ fn verify_mutations(
         fs.write_at(b"fragment.dat", index * 4096, &[0x51; 4096], NOW)?;
         fs.write_at(b"spacer.dat", index * 4096, &[0x82; 4096], NOW)?;
     }
-    fs.rename(b"fragment.dat", b"spacer.dat", NOW)?;
+    fs.link(b"fragment.dat", b"alias.dat", NOW)?;
+    if fs.metadata(b"fragment.dat")?.links != 2 {
+        return Err(b"native hard-link creation failed");
+    }
+    fs.remove(b"fragment.dat", NOW)?;
+    if fs.metadata(b"alias.dat")?.links != 1 {
+        return Err(b"native unlink released a live hard link");
+    }
+    fs.rename(b"alias.dat", b"spacer.dat", NOW)?;
     let mut fragmented = [0; 32768];
     if fs.read(b"spacer.dat", 0, &mut fragmented)? != fragmented.len()
         || fragmented.iter().any(|&byte| byte != 0x51)
