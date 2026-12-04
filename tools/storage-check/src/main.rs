@@ -6,6 +6,8 @@ mod access;
 mod ext4;
 #[path = "../../../src/gpt.rs"]
 mod gpt;
+#[path = "handles.rs"]
+mod handles;
 #[path = "../../../src/jbd2.rs"]
 mod jbd2;
 #[path = "../../../src/user_buffer.rs"]
@@ -28,6 +30,10 @@ struct Disk {
 }
 impl Disk {
     fn event(&mut self) -> Result<()> {
+        // Loss remains terminal even when a mount destructor tries cleanup.
+        if self.fail != 0 && self.events >= self.fail {
+            return Err(b"injected power loss");
+        }
         self.events += 1;
         if self.events == self.fail {
             Err(b"injected power loss")
@@ -98,6 +104,7 @@ impl Device for Disk {
 }
 fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     let read_only = args.first().is_some_and(|s| s == "check-ro")
+        || args.first().is_some_and(|s| s == "handles-ro")
         || (args.first().is_some_and(|s| s == "as") && args.get(5).is_some_and(|s| s == "ro"));
     let mut fs = if read_only {
         Filesystem::open_read_only(disk)?
@@ -106,6 +113,12 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     };
     if args.first().is_some_and(|s| s == "as") {
         return access_operation(&mut fs, &args[1..]);
+    }
+    if args
+        .first()
+        .is_some_and(|s| s == "handles" || s == "handles-ro")
+    {
+        return handles::run(&mut fs, &args[1], read_only);
     }
     let now = 1_796_342_400;
     let path = || args.get(1).map(|s| s.as_bytes()).unwrap_or(b"");

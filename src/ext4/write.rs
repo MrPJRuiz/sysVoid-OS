@@ -4,6 +4,9 @@ use super::*;
 use crate::jbd2;
 #[path = "write/groups.rs"]
 mod groups;
+#[path = "write/open.rs"]
+mod open;
+pub(crate) use open::Pin;
 #[path = "write/maintenance.rs"]
 mod maintenance;
 pub use maintenance::TrimOutcome;
@@ -49,6 +52,7 @@ pub struct Filesystem<'a, D: Device> {
     sparse_super: bool,
     first_inode: u32,
     read_only: bool,
+    pins: [open::Lease; 32],
 }
 
 fn put16(b: &mut [u8], at: usize, value: u16) {
@@ -135,6 +139,7 @@ impl<'a, D: Device> Filesystem<'a, D> {
             sparse_super,
             first_inode,
             read_only,
+            pins: [open::Lease::EMPTY; 32],
         };
         let block = fs.journal_block(0)?;
         fs.dev.read_page(block, &mut fs.header)?;
@@ -469,6 +474,9 @@ impl<D: Device> Filesystem<'_, D> {
     pub fn read(&mut self, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize> {
         self.begin()?;
         let (_, inode) = self.resolve(path)?;
+        self.read_inode(&inode, offset, out)
+    }
+    fn read_inode(&mut self, inode: &Inode, offset: u64, out: &mut [u8]) -> Result<usize> {
         if inode.mode != REGULAR {
             return Err(b"not a regular file");
         }
@@ -495,6 +503,19 @@ impl<D: Device> Filesystem<'_, D> {
             return Err(b"write exceeds transaction chunk size");
         }
         let (number, inode) = self.resolve(path)?;
+        self.write_inode(number, &inode, offset, data, now)
+    }
+    fn write_inode(
+        &mut self,
+        number: u32,
+        inode: &Inode,
+        offset: u64,
+        data: &[u8],
+        now: u32,
+    ) -> Result<usize> {
+        if data.len() > PAGE {
+            return Err(b"write exceeds transaction chunk size");
+        }
         if inode.mode != REGULAR || number < 11 {
             return Err(b"not a writable regular file");
         }
@@ -734,6 +755,9 @@ impl<D: Device> Filesystem<'_, D> {
     pub fn truncate(&mut self, path: &[u8], length: u64, now: u32) -> Result<()> {
         self.begin()?;
         let (number, inode) = self.resolve(path)?;
+        self.truncate_inode(number, &inode, length, now)
+    }
+    fn truncate_inode(&mut self, number: u32, inode: &Inode, length: u64, now: u32) -> Result<()> {
         if number < self.first_inode
             || inode.mode != REGULAR
             || length > u64::from(u32::MAX) * PAGE as u64
@@ -751,6 +775,16 @@ impl<D: Device> Filesystem<'_, D> {
             return self.commit();
         }
         self.zero_tail(slot, offset, number, length)?;
+        if word(&self.pages[slot], offset + 0x1a) == 0 {
+            // An open unlinked inode already belongs to the durable orphan list.
+            // Preserve its chain pointer while publishing the new logical size.
+            self.set_size(slot, offset, length)?;
+            put32(&mut self.pages[slot], offset + 0xc, now);
+            put32(&mut self.pages[slot], offset + 0x10, now);
+            self.inode_checksum(slot, offset, number);
+            self.commit()?;
+            return self.trim_pinned_inode(number, length);
+        }
         self.enlist_orphan(slot, offset, number, length, now)?;
         self.commit()?;
         self.cleanup_orphans()
@@ -807,7 +841,17 @@ impl<D: Device> Filesystem<'_, D> {
         let cleanup = directory || links == 1;
         if cleanup {
             put16(&mut self.pages[slot], offset + 0x1a, 0);
-            self.enlist_orphan(slot, offset, number, 0, now)?;
+            self.enlist_orphan(
+                slot,
+                offset,
+                number,
+                if self.is_pinned(number) {
+                    inode.size
+                } else {
+                    0
+                },
+                now,
+            )?;
         } else {
             put16(&mut self.pages[slot], offset + 0x1a, links - 1);
             put32(&mut self.pages[slot], offset + 0xc, now);
@@ -870,7 +914,17 @@ impl<D: Device> Filesystem<'_, D> {
             let links = word(&self.pages[slot], ino + 0x1a);
             if links == 1 {
                 put16(&mut self.pages[slot], ino + 0x1a, 0);
-                self.enlist_orphan(slot, ino, replaced, 0, now)?;
+                self.enlist_orphan(
+                    slot,
+                    ino,
+                    replaced,
+                    if self.is_pinned(replaced) {
+                        target.size
+                    } else {
+                        0
+                    },
+                    now,
+                )?;
                 cleanup = true;
             } else {
                 put16(&mut self.pages[slot], ino + 0x1a, links - 1);
@@ -942,6 +996,9 @@ impl<D: Device> Filesystem<'_, D> {
     pub fn metadata(&mut self, path: &[u8]) -> Result<Metadata> {
         self.begin()?;
         let (number, inode) = self.resolve(path)?;
+        self.metadata_inode(number, &inode)
+    }
+    fn metadata_inode(&mut self, number: u32, inode: &Inode) -> Result<Metadata> {
         let (slot, offset) = self.inode_location(number)?;
         let raw = &self.pages[slot][offset..offset + 256];
         Ok(Metadata {

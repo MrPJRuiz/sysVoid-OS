@@ -29,7 +29,23 @@ uv run --no-project python scripts/check_access.py
 
 The hosted suite uses separate identities, primary/supplementary groups, high 32-bit IDs, read-only mounts, private and shared directories, imported attributes, and malformed paths. Hosted access denials must leave the complete disk image unchanged and issue no write/flush events. A denied native read must also leave its output buffer unchanged. Allowed mutations are checked with e2fsprogs and interrupted at each logical write/persistence/flush event. The native mutation self-test exercises the same Rust code through QEMU NVMe, including owner creation masks, denial of another user's access, read-only enforcement, namespace changes, and privileged maintenance.
 
-This is a tested kernel-facing authorization layer. Userspace still has no file-descriptor ABI or file syscalls, and the task scheduler does not yet attach authenticated account credentials to file requests. Open-unlinked inode retention, per-task handle tables, connecting the tested user-buffer copy helpers to file syscalls, persistent account authentication, and a global mount service remain required before applications can use it.
+This is a tested kernel-facing authorization layer. Userspace still has no file-descriptor ABI or file syscalls, and the task scheduler does not yet attach authenticated account credentials to file requests. The task-bound handle service described below now retains open unlinked inodes. Connecting it and the tested user-buffer copy helpers to file syscalls, attaching authenticated scheduler identities, persistent account authentication, and a global mount service remain required before applications can use it.
+
+## Task-bound file handles
+
+The kernel-facing mount service now has thirty-two opaque handle slots shared by its tasks. `Mount::task_access` requires a trusted nonzero task ID and credentials. Open checks path search and read/write permissions, captures access rights, and leases the inode and its generation. Each handle records its task, user ID, independent offset, and access/append mode. The 64-bit token includes a slot generation; closed slots never wrap their generation and stale tokens cannot access reused slots. Tokens are local to their issuing mount and are not a POSIX descriptor ABI.
+
+Reads, writes, seeks, truncation, metadata inspection, synchronization, close, and task teardown operate on the leased inode rather than resolving its former name. Renaming a file, replacing a filename with another inode, or removing its last link does not redirect an existing handle. Multiple opens have independent offsets. Append chooses the current EOF and commits the chunk while holding the exclusive mount borrow. Rights granted by open remain valid after a later mode change; a fresh open checks the new permissions. Directory handles, duplicate/shared open descriptions, inheritance, descriptor passing, and asynchronous I/O are not implemented.
+
+Last-link removal of a leased file records its actual size and allocation in the standard orphan chain. Runtime cleanup skips live leased inodes, but can retire other entries behind them. Reads and writes continue after unlink; truncating that inode retains the orphan chain pointer while reclaiming its tail in bounded transactions. Free-space TRIM continues to treat the retained blocks as allocated. Last close drops the lease and completes reclamation; after a crash all volatile leases are gone and normal recovery reclaims the orphaned files.
+
+`close_task` invalidates all handles for the supplied task/user identity and attempts every release even if one cleanup reports an error. Explicit close reports reclamation failures and invalidates its token even on I/O error. Mount destruction also attempts to release every handle; an uncertain failure poisons the filesystem. The scheduler must close task handles before reusing a task ID or changing its authenticated identity. These lifecycle calls are tested by the kernel harness but are not yet wired into the ring-3 task scheduler.
+
+```sh
+uv run --no-project python scripts/check_handles.py
+```
+
+The suite verifies task and user isolation, closed/forged tokens, slot exhaustion/reuse, access modes, independent offsets, append, renaming/replacement, live unlinked reads/writes, large sparse truncation, external trees, orphan retirement across inode-table pages, mount/task cleanup, and TRIM preservation. It compares interrupted unlink/replacement/close against independent e2fsck recovery under writeback and write-through models. The host device treats injected loss as terminal so destructor cleanup cannot perform successful writes after simulated power failure. Native NVMe tests exercise the same handles, lifetime, rights, seek, append, and teardown paths before checking the filesystem independently.
 
 ## Driver design references
 
@@ -189,7 +205,7 @@ Large truncation, unlink, and replacement first publish the new file size or nam
 
 The reference fixture is a dense 64 KiB file with blocks scattered across sixteen allocation groups. Its mapping is constructed by e2fsprogs and checked independently. The suite injects interruptions into mutation and resumed cleanup, compares sysVoid's namespace and data with e2fsck recovery, and verifies hard-link preservation. Separate large-file checks truncate and delete a dense file beyond 4 GiB. The full orphan suite currently passes 8,929 interruption, restart, hard-link, and malformed-chain cases; this covers logical writes, persistence, and flush boundaries, not torn-sector physical failures.
 
-The backend serializes mutations and completes cleanup before returning. Retaining unlinked files for still-open userspace handles belongs to the future VFS/descriptor layer; the current kernel has no file-descriptor API. The classic orphan list is compatible with the supported format; orphan-file feature volumes remain unsupported.
+The backend serializes mutations and completes reclaimable cleanup before returning. Live inode leases defer reclamation of open unlinked files; cleanup skips those entries and can retire later orphans by updating their predecessor checksums. Last close reclaims the retained file. Crash-time remount has no surviving leases and reclaims the remaining orphan chain. The current kernel has no userspace file-descriptor syscall ABI. The classic orphan list is compatible with the supported format; orphan-file feature volumes remain unsupported.
 
 ### Sparse files and weekly maintenance
 
@@ -255,7 +271,7 @@ The test runs against an offline, disposable filesystem with a single candidate.
 
 ## Storage regression command
 
-Run every hosted suite sequentially with `uv run --no-project python scripts/check_storage_host.py`. Add `--quick` for normal operation and corruption guards without exhaustive interruption loops. Repeat `--suite` to select `mutations`, `groups`, `extents`, `orphans`, `sparse`, `maintenance`, `access`, or `buffers`. The full runs can take substantial time because each injected interruption is independently checked by e2fsprogs. All inputs are disposable regular image files.
+Run every hosted suite sequentially with `uv run --no-project python scripts/check_storage_host.py`. Add `--quick` for normal operation and corruption guards without exhaustive interruption loops. Repeat `--suite` to select `mutations`, `groups`, `extents`, `orphans`, `sparse`, `maintenance`, `access`, `buffers`, or `handles`. The full runs can take substantial time because each injected interruption is independently checked by e2fsprogs. All inputs are disposable regular image files.
 
 Run the read, overwrite, journal checkpoint, and discard cases together using the pinned Python interpreter. The command creates disposable disk images and exits immediately if a case fails.
 

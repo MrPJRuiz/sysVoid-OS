@@ -38,7 +38,7 @@ The first invocation may download the pinned Rust toolchain and both compilation
 
 ## Storage development
 
-The opt-in storage backend supports journaled ext4 mutation, restartable large-file cleanup, hard links, sparse files, a persistent weekly NVMe TRIM policy, and credential-bound access checks for private files and read-only mounts. It is exercised on disposable images; normal preview builds keep storage mutation disabled. See the [storage implementation and validation notes](docs/install-and-drivers.md) for format limits and remaining installed-system work.
+The opt-in storage backend supports journaled ext4 mutation, restartable large-file cleanup, hard links, sparse files, a persistent weekly NVMe TRIM policy, credential-bound access checks for private files and read-only mounts, and task-owned inode handles that survive rename and unlink. It is exercised on disposable images; normal preview builds keep storage mutation disabled. See the [storage implementation and validation notes](docs/install-and-drivers.md) for format limits and remaining installed-system work.
 
 ```sh
 source .test-tools/env.sh

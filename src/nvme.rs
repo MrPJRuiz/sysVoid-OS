@@ -1110,7 +1110,70 @@ fn verify_mutations(
         user.truncate(b"private/renamed", 7, NOW)?;
         user.remove(b"private/renamed", NOW)?;
     }
+    {
+        use crate::access::{OpenMode, Seek};
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        let descriptors = {
+            let mut user = mount.task_access(1, &alice)?;
+            user.create(b"private/held", false, 0o600, NOW)?;
+            let rw = user.open(b"private/held", OpenMode::ReadWrite)?;
+            user.write_file(rw, b"handle-", NOW)?;
+            [
+                rw,
+                user.open(b"private/held", OpenMode::Read)?,
+                user.open(b"private/held", OpenMode::Write)?,
+                user.open(b"private/held", OpenMode::Append)?,
+                user.open(b"private/held", OpenMode::ReadAppend)?,
+            ]
+        };
+        {
+            let mut other_task = mount.task_access(2, &alice)?;
+            let mut untouched = [0xcc; 7];
+            if other_task.read_file(descriptors[0], &mut untouched).is_ok()
+                || untouched != [0xcc; 7]
+            {
+                return Err(b"native handle crossed task identities");
+            }
+        }
+        {
+            let mut user = mount.task_access(1, &alice)?;
+            user.rename(b"private/held", b"private/moved", NOW)?;
+            user.remove(b"private/moved", NOW)?;
+            let held = user.file_metadata(descriptors[0])?;
+            if held.links != 0 || held.size != 7 {
+                return Err(b"native unlinked handle metadata failed");
+            }
+            user.seek_file(descriptors[3], Seek::Start(0))?;
+            user.write_file(descriptors[3], b"tail", NOW)?;
+            user.sync_file(descriptors[3])?;
+            user.seek_file(descriptors[0], Seek::Start(0))?;
+            let mut contents = [0; 11];
+            if user.read_file(descriptors[0], &mut contents)? != 11 || &contents != b"handle-tail" {
+                return Err(b"native open-unlinked handle or append failed");
+            }
+            user.truncate_file(descriptors[0], 7, NOW)?;
+            user.seek_file(descriptors[4], Seek::End(-2))?;
+            user.seek_file(descriptors[4], Seek::Current(-1))?;
+            let mut suffix = [0; 3];
+            if user.read_file(descriptors[4], &mut suffix)? != 3 || &suffix != b"le-" {
+                return Err(b"native open-unlinked truncate or seek failed");
+            }
+            if user.write_file(descriptors[1], b"denied", NOW).is_ok()
+                || user.read_file(descriptors[2], &mut suffix).is_ok()
+            {
+                return Err(b"native handle rights were widened");
+            }
+            user.close_file(descriptors[0])?;
+            if user.read_file(descriptors[0], &mut suffix).is_ok() {
+                return Err(b"native closed handle remained valid");
+            }
+            user.close_task()?;
+        }
+    }
     fs.remove(b"private", NOW)?;
+    serial::write(
+        b"sysVoid: task-owned handles retained renamed and unlinked inodes until close\r\n",
+    );
     serial::write(b"sysVoid: credential-bound file access and read-only mounts verified\r\n");
     if trim_limit.is_some() {
         let mut mount = crate::access::Mount::new(&mut fs, false);

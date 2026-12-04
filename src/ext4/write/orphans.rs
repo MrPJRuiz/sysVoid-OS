@@ -66,10 +66,16 @@ impl<D: Device> Filesystem<'_, D> {
             current = dword(&self.pages[slot], offset + 0x14);
         }
         current = head;
+        let mut previous: Option<u32> = None;
         while current != 0 {
             self.begin()?;
             let (slot, offset) = self.inode_location(current)?;
             let linked = word(&self.pages[slot], offset + 0x1a) != 0;
+            if !linked && self.is_pinned(current) {
+                previous = Some(current);
+                current = dword(&self.pages[slot], offset + 0x14);
+                continue;
+            }
             let size = if linked {
                 u64::from(dword(&self.pages[slot], offset + 4))
                     | u64::from(dword(&self.pages[slot], offset + 0x6c)) << 32
@@ -96,9 +102,18 @@ impl<D: Device> Filesystem<'_, D> {
                 let deleted = dword(&self.pages[slot], offset + 0xc).max(1);
                 put32(&mut self.pages[slot], offset + 0x14, deleted);
             }
-            let sb = self.edit(0)?;
-            put32(&mut self.pages[sb], HEAD, next);
-            super_checksum(&mut self.pages[sb]);
+            if let Some(prior) = previous {
+                let (prior_slot, prior_offset) = self.inode_location(prior)?;
+                if dword(&self.pages[prior_slot], prior_offset + 0x14) != current {
+                    return Err(b"orphan predecessor changed");
+                }
+                put32(&mut self.pages[prior_slot], prior_offset + 0x14, next);
+                self.inode_checksum(prior_slot, prior_offset, prior);
+            } else {
+                let sb = self.edit(0)?;
+                put32(&mut self.pages[sb], HEAD, next);
+                super_checksum(&mut self.pages[sb]);
+            }
             self.inode_checksum(slot, offset, current);
             self.commit()?;
             current = next;

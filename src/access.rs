@@ -3,6 +3,9 @@
 //! operation arguments. This is not yet a userspace descriptor or syscall ABI.
 use crate::ext4::write::{Device, DirectoryEntry, Filesystem, Metadata, TrimOutcome};
 type Result<T> = core::result::Result<T, &'static [u8]>;
+#[path = "access/handles.rs"]
+mod handles;
+pub use handles::{OpenMode, Seek};
 const DENIED: &[u8] = b"filesystem permission denied";
 const MISSING: &[u8] = b"ext4 path entry is missing";
 
@@ -59,17 +62,51 @@ impl Credentials {
 pub struct Mount<'s, 'd, D: Device> {
     fs: &'s mut Filesystem<'d, D>,
     read_only: bool,
+    handles: handles::Table,
 }
 impl<'s, 'd, D: Device> Mount<'s, 'd, D> {
     pub fn new(fs: &'s mut Filesystem<'d, D>, read_only: bool) -> Self {
         let read_only = read_only || fs.is_read_only();
-        Self { fs, read_only }
+        Self {
+            fs,
+            read_only,
+            handles: handles::Table::new(),
+        }
     }
     pub fn access<'m, 'c>(&'m mut self, credentials: &'c Credentials) -> Access<'m, 'd, 'c, D> {
         Access {
             fs: self.fs,
             credentials,
             read_only: self.read_only,
+            task: None,
+            handles: &mut self.handles,
+        }
+    }
+    /// The scheduler supplies a nonzero, non-reused task ID; never a user argument.
+    pub fn task_access<'m, 'c>(
+        &'m mut self,
+        task: u64,
+        credentials: &'c Credentials,
+    ) -> Result<Access<'m, 'd, 'c, D>> {
+        if task == 0 {
+            return Err(b"invalid filesystem task identity");
+        }
+        Ok(Access {
+            fs: self.fs,
+            credentials,
+            read_only: self.read_only,
+            task: Some(task),
+            handles: &mut self.handles,
+        })
+    }
+}
+impl<D: Device> Drop for Mount<'_, '_, D> {
+    fn drop(&mut self) {
+        // Explicit close_task reports errors; drop still releases every lease.
+        for slot in &mut self.handles.slots {
+            if let Some(file) = slot.file.take() {
+                let _ = self.fs.unpin_file(file.pin);
+            }
         }
     }
 }
@@ -79,6 +116,8 @@ pub struct Access<'s, 'd, 'c, D: Device> {
     fs: &'s mut Filesystem<'d, D>,
     credentials: &'c Credentials,
     read_only: bool,
+    task: Option<u64>,
+    handles: &'s mut handles::Table,
 }
 impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
     fn writable(&self) -> Result<()> {

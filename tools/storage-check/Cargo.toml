@@ -16,3 +16,9 @@ ext4-trim-self-test = []
 ext4-write-self-test = []
 nvme-trim-self-test = []
 nvme-write-self-test = []
+
+# Keep exhaustive checksum/recovery runs practical while retaining checked math.
+[profile.dev]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

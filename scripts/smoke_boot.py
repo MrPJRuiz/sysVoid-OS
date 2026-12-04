@@ -219,7 +219,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 if JOURNAL_UNCOMMITTED in output:
                     return "uncommitted JBD2 transaction ignored, matching e2fsck"
             elif mode in MUTATION_MODES:
-                if b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed" in output and b"sysVoid: filesystem free ranges trimmed while allocation held exclusively" in output and b"sysVoid: external extent growth read replacement truncate release verified" in output and b"sysVoid: sparse holes zero exposure and 64-bit writes verified" in output and b"sysVoid: credential-bound file access and read-only mounts verified" in output:
+                if b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed" in output and b"sysVoid: filesystem free ranges trimmed while allocation held exclusively" in output and b"sysVoid: external extent growth read replacement truncate release verified" in output and b"sysVoid: sparse holes zero exposure and 64-bit writes verified" in output and b"sysVoid: credential-bound file access and read-only mounts verified" in output and b"sysVoid: task-owned handles retained renamed and unlinked inodes until close" in output:
                     return "journaled filesystem operations passed through native NVMe and e2fsck"
             elif mode == "ext4-write":
                 if EXT4_READ in output and EXT4_WRITE in output:
