@@ -265,29 +265,52 @@ impl Volume {
 
     fn root_file(
         &self,
-        name: &[u8],
+        path: &[u8],
         block: &mut [u8; BLOCK_SIZE],
         sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
     ) -> Result<Inode> {
-        let root = self.inode(ROOT_INODE, block, sector)?;
-        let block_count = root.size / BLOCK_SIZE as u64;
-        if root.mode != DIRECTORY
-            || root.size % BLOCK_SIZE as u64 != 0
-            || !(1..=32).contains(&block_count)
-        {
-            return Err(b"unsupported ext4 root directory");
+        if path.is_empty() || path.len() > 1024 {
+            return Err(b"invalid ext4 path length");
         }
-        for logical in 0..block_count {
-            self.file_block(&root, logical as u32, block, sector)?;
-            if let Some(number) = directory_lookup(&root, block, name)? {
-                let inode = self.inode(number, block, sector)?;
-                if inode.mode != REGULAR {
-                    return Err(b"ext4 root entry is not a supported regular file");
+        let mut inode = self.inode(ROOT_INODE, block, sector)?;
+        let mut components = path.split(|&byte| byte == b'/').peekable();
+        let mut depth = 0;
+        while let Some(name) = components.next() {
+            depth += 1;
+            if depth > 16
+                || name.is_empty()
+                || name.len() > 255
+                || name == b"."
+                || name == b".."
+                || name.contains(&0)
+            {
+                return Err(b"unsupported ext4 path component");
+            }
+            let block_count = inode.size / BLOCK_SIZE as u64;
+            if inode.mode != DIRECTORY
+                || !inode.size.is_multiple_of(BLOCK_SIZE as u64)
+                || !(1..=32).contains(&block_count)
+            {
+                return Err(b"unsupported ext4 directory");
+            }
+            let mut number = None;
+            for logical in 0..block_count {
+                self.file_block(&inode, logical as u32, block, sector)?;
+                if let Some(found) = directory_lookup(&inode, block, name)? {
+                    number = Some(found);
+                    break;
                 }
-                return Ok(inode);
+            }
+            inode = self.inode(
+                number.ok_or(b"ext4 path entry is missing" as &[u8])?,
+                block,
+                sector,
+            )?;
+            if components.peek().is_none() && inode.mode != REGULAR {
+                return Err(b"ext4 path does not resolve to a regular file");
             }
         }
-        Err(b"ext4 root file is missing")
+        Ok(inode)
     }
 }
 

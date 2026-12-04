@@ -17,6 +17,7 @@ from pathlib import Path
 from journal_fixture import JOURNAL_PAYLOAD, crc32c, make_journal_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
+EXT4_NESTED = b"sysVoid: ext4 resolved and read system/config/probe.dat"
 EXT4_READ = b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4"
 EXT4_ERRORS = {
     "superblock": b"ext4 superblock checksum mismatch",
@@ -201,7 +202,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 if EXT4_READ in output and NVME_WRITE in output:
                     return "native NVMe write persisted, and readback matched both guard sectors"
             elif mode == "nvme":
-                if NVME_READ in output and EXT4_READ in output:
+                if NVME_READ in output and EXT4_READ in output and EXT4_NESTED in output:
                     return "native NVMe verified GPT, FAT32, and all 8193 bytes of a checksummed ext4 file"
             else:
                 return "two ring-3 tasks yielded, resumed, exited with statuses 42 and 7, and reclaimed frames"
@@ -415,6 +416,9 @@ def make_ext4_fixture(work: Path, sectors: int, damage: str | None) -> Path:
     (root / "SYSVOID.TXT").write_bytes(
         bytes(((index * 41) & 0xff) ^ (index // 4096) ^ 0x5A for index in range(8193))
     )
+    nested = root / "system" / "config"
+    nested.mkdir(parents=True)
+    (nested / "probe.dat").write_bytes((root / "SYSVOID.TXT").read_bytes())
     image = work / "ext4.img"
     with image.open("wb") as disk:
         disk.truncate(sectors * 512)

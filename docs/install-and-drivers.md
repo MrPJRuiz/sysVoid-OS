@@ -6,7 +6,7 @@ The bootable ISO is a live developer preview. It boots the kernel and the two-ta
 
 The first installed-system target is GPT with a FAT32 EFI System Partition and an ext4 root partition. The FAT32 partition holds the UEFI boot files. The ext4 partition will hold the installed system and local user data.
 
-The ext4 reader currently supports clean filesystems with 4 KiB blocks, 256-byte inodes, 64-byte group descriptors, and CRC32C metadata checksums. It validates the superblock, group descriptors, inodes, and linear directory blocks. The first implementation reads regular files from the root directory using extents stored in the inode. Indexed directories, external extent trees, sparse files, and general-purpose journal replay and writes remain pending.
+The ext4 reader currently supports clean filesystems with 4 KiB blocks, 256-byte inodes, 64-byte group descriptors, and CRC32C metadata checksums. It validates the superblock, group descriptors, inodes, and linear directory blocks. The reader resolves relative paths through up to 16 directory levels and reads regular files using extents stored in the inode. Each traversed directory block and inode is checksum-validated. Indexed directories, external extent trees, sparse files, and general-purpose journal replay and writes remain pending.
 
 ## Installer and local sign-in
 

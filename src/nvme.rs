@@ -591,6 +591,18 @@ fn run_storage_probe(
             b"sysVoid: native NVMe read all 8193 bytes of SYSVOID.TXT from checksummed ext4\r\n",
         );
 
+        let mut nested = [0; 8193];
+        let count = ext4::read_root_file(
+            root,
+            b"system/config/probe.dat",
+            &mut nested,
+            |lba, buffer| blocks.read(lba, buffer),
+        )?;
+        if count != file.len() || nested != file {
+            return Err(b"ext4 nested file contents differ from the reference file");
+        }
+        serial::write(b"sysVoid: ext4 resolved and read system/config/probe.dat\r\n");
+
         #[cfg(all(
             feature = "nvme-write-self-test",
             not(feature = "ext4-journal-self-test")
