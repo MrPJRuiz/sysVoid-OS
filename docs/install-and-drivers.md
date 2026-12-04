@@ -175,6 +175,19 @@ The reference fixture is a dense 64 KiB file with blocks scattered across sixtee
 
 The backend serializes mutations and completes cleanup before returning. Retaining unlinked files for still-open userspace handles belongs to the future VFS/descriptor layer; the current kernel has no file-descriptor API. The classic orphan list is compatible with the supported format; orphan-file feature volumes remain unsupported.
 
+### Sparse files and weekly maintenance
+
+Regular files support leading, interior, and trailing holes, writes past EOF, and growth by truncation. Reads return zero for unallocated regular-file ranges. Missing journal blocks remain errors, including a missing descriptor behind a valid inode checksum; a native regression verifies refusal without modifying the fixture. Extending a retained partial page clears bytes after the previous EOF before publishing a larger size, including files created by a foreign ext4 implementation. Extents are inserted in logical order and adjacent mappings are merged when possible. Unwritten extents remain unsupported and are refused. Files larger than 4 GiB are tested on a 32 MiB filesystem without allocating their gaps.
+
+```sh
+uv run --no-project python scripts/check_sparse.py
+uv run --no-project python scripts/check_maintenance.py
+```
+
+`Filesystem::trim_if_due(utc_seconds)` provides a persistent seven-day policy, following the weekly baseline described by the [util-linux fstrim documentation](https://kernel.googlesource.com/pub/scm/utils/util-linux/util-linux/+/refs/tags/v2.41.1/sys-utils/fstrim.8.adoc). It skips unsupported devices, intervals shorter than a week, and backward clocks. It requires a private root-owned `.sysvoid` directory and validates ownership, modes, regular-file type, link count, and the checksummed timestamp. Discard must flush successfully before the new timestamp is published by a journaled staging-file rename. An interruption can repeat a safe discard but cannot record success before discard completes. Reopening an already configured clean journal avoids unnecessary writes.
+
+The caller must be privileged, supply trusted UTC, and choose an idle maintenance window. This API does not yet install a running timer or enforce userspace authorization; those need the system-service and VFS layers. The NVMe development self-test exercises the policy and checks that an immediate second call is skipped. Failure tests cover metadata and timestamp events plus sampled interruptions during discard, under writeback and write-through device models. These do not qualify physical SSD power-loss behavior.
+
 ### Reproducible development tools
 
 On an x86-64 Linux development host with curl, make, a C compiler, dpkg-deb, and uv:
@@ -189,7 +202,7 @@ The bootstrap keeps pinned Rust, Python, QEMU/OVMF, and e2fsprogs under the igno
 
 ### Current format limits
 
-Mutations support multiple block groups, sparse-superblock backup layouts, multiple descriptor-table blocks, and lazy block/inode bitmap initialization. They require 4 KiB blocks, 256-byte Linux inodes, 64-byte descriptors, group-local metadata without flex_bg/meta_bg, linear directories, and dense extent trees with inline roots or one external index level. External trees can contain four checksummed leaves of 340 extents each; deeper trees remain unsupported. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have twelve home-block slots and fail before disk writes if they cannot fit. External attributes, sparse files, indexed directories, deeper extent trees, and replacement of an existing directory remain unsupported. The normal preview ISO does not enable this write-test feature.
+Mutations support multiple block groups, sparse-superblock backup layouts, multiple descriptor-table blocks, and lazy block/inode bitmap initialization. They require 4 KiB blocks, 256-byte Linux inodes, 64-byte descriptors, group-local metadata without flex_bg/meta_bg, linear directories, and extent trees with inline roots or one external index level. External trees can contain four checksummed leaves of 340 extents each; deeper trees remain unsupported. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have twelve home-block slots and fail before disk writes if they cannot fit. External attributes, unwritten extents, indexed directories, deeper extent trees, and replacement of an existing directory remain unsupported. The normal preview ISO does not enable this write-test feature.
 
 ## NVMe TRIM plan
 
@@ -222,9 +235,11 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 Use `--expect-ext4-trim-allocated`, `--expect-ext4-trim-checksum`, and `--expect-ext4-trim-dirty` with the same build. These cases verify refusal to discard an allocated block, a block selected from a damaged bitmap, and a volume pending journal recovery. The harness verifies that each rejected case preserves the entire fixture.
 
-The test runs against an offline, disposable filesystem with a single candidate. The shared mutation backend also scans checksummed free-space bitmaps under its exclusive allocator borrow and refuses further operations after an uncertain discard. Periodic scheduling and physical SSD validation remain pending. The live ISO sends no discard commands.
+The test runs against an offline, disposable filesystem with a single candidate. The shared mutation backend also scans checksummed free-space bitmaps under its exclusive allocator borrow and refuses further operations after an uncertain discard. The persistent weekly policy is described below; invoking it from an idle system service and physical SSD validation remain pending. The live ISO sends no discard commands.
 
 ## Storage regression command
+
+Run every hosted suite sequentially with `uv run --no-project python scripts/check_storage_host.py`. Add `--quick` for normal operation and corruption guards without exhaustive interruption loops. Repeat `--suite` to select `mutations`, `groups`, `extents`, `orphans`, `sparse`, or `maintenance`. The full runs can take substantial time because each injected interruption is independently checked by e2fsprogs. All inputs are disposable regular image files.
 
 Run the read, overwrite, journal checkpoint, and discard cases together using the pinned Python interpreter. The command creates disposable disk images and exits immediately if a case fails.
 
@@ -236,4 +251,4 @@ The suite also builds the interrupt image and runs the journal retirement test a
 
 ## Remaining installed-storage work
 
-The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires deeper extent trees and indexed directories, mount/VFS integration with per-user authorization, periodic TRIM scheduling, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.
+The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires deeper extent trees and indexed directories, mount/VFS integration with per-user authorization, an idle maintenance service for the implemented weekly TRIM policy, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.

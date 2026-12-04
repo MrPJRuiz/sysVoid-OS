@@ -7,6 +7,7 @@ pub mod write;
 use crate::gpt::{BLOCK_SIZE as SECTOR_SIZE, Partition};
 
 const BLOCK_SIZE: usize = 4096;
+const HOLE: &[u8] = b"unallocated ext4 logical block";
 const SECTORS_PER_BLOCK: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64;
 const DESCRIPTOR_SIZE: usize = 64;
 const INODE_SIZE: usize = 256;
@@ -218,9 +219,13 @@ impl Volume {
         {
             return Err(b"unsupported ext4 inode type or flags");
         }
+        let size = u64::from(dword(inode, 4)) | (u64::from(dword(inode, 0x6c)) << 32);
+        if size > u64::from(u32::MAX) * BLOCK_SIZE as u64 {
+            return Err(b"ext4 inode size exceeds supported logical range");
+        }
         Ok(Inode {
             mode,
-            size: u64::from(dword(inode, 4)) | (u64::from(dword(inode, 0x6c)) << 32),
+            size,
             checksum_seed: seed,
             extents: inode[0x28..0x64].try_into().unwrap(),
         })
@@ -259,7 +264,7 @@ impl Volume {
                 physical = Some(start + u64::from(logical - first));
             }
         }
-        physical.ok_or(b"sparse ext4 file is unsupported" as &[u8])
+        physical.ok_or(HOLE)
     }
 
     fn file_block_address(&self, inode: &Inode, logical: u32) -> Result<u64> {
@@ -296,8 +301,7 @@ impl Volume {
             } else {
                 None
             };
-            if (index == 0 && key != 0)
-                || next.is_some_and(|next| next <= key)
+            if next.is_some_and(|next| next <= key)
                 || address == 0
                 || address >= self.blocks
                 || word(root, at + 10) != 0
@@ -310,7 +314,7 @@ impl Volume {
                 selected = Some((address, key, next));
             }
         }
-        let (address, key, next) = selected.ok_or(b"sparse ext4 extent index" as &[u8])?;
+        let (address, key, next) = selected.ok_or(HOLE)?;
         self.read_block(address, scratch, sector)?;
         if crc32c(inode.checksum_seed, &scratch[..BLOCK_SIZE - 4]) != dword(scratch, BLOCK_SIZE - 4)
         {
@@ -324,14 +328,25 @@ impl Volume {
         let end = dword(scratch, last)
             .checked_add(u32::from(word(scratch, last + 4)))
             .ok_or(b"extent coverage overflow" as &[u8])?;
-        if next.is_some_and(|next| end != next) {
-            return Err(b"non-dense ext4 extent leaves");
+        if next.is_some_and(|next| end > next) {
+            return Err(b"overlapping ext4 extent leaves");
         }
         let physical = self.leaf_address(scratch, 340, logical)?;
         if nodes[..count].contains(&physical) {
             return Err(b"file data points at an extent tree block");
         }
         Ok(physical)
+    }
+
+    fn allocated_file_block(
+        &self,
+        inode: &Inode,
+        logical: u32,
+        block: &mut [u8; BLOCK_SIZE],
+        sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
+    ) -> Result<()> {
+        let address = self.file_block_address_read(inode, logical, block, sector)?;
+        self.read_block(address, block, sector)
     }
 
     fn file_block(
@@ -341,8 +356,14 @@ impl Volume {
         block: &mut [u8; BLOCK_SIZE],
         sector: &mut impl FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<()>,
     ) -> Result<()> {
-        let address = self.file_block_address_read(inode, logical, block, sector)?;
-        self.read_block(address, block, sector)
+        match self.file_block_address_read(inode, logical, block, sector) {
+            Ok(address) => self.read_block(address, block, sector),
+            Err(error) if error == HOLE && inode.mode == REGULAR => {
+                block.fill(0);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn resolve(
@@ -525,7 +546,7 @@ pub fn read_journal_fixture(
             journal.size / BLOCK_SIZE as u64,
             &volume.uuid,
             &mut recovered,
-            |logical, block| volume.file_block(&journal, logical, block, &mut sector),
+            |logical, block| volume.allocated_file_block(&journal, logical, block, &mut sector),
         )?;
         if matches!(replay, crate::jbd2::Replay::Committed(_)) {
             output[..BLOCK_SIZE].copy_from_slice(&recovered[1]);
@@ -539,7 +560,7 @@ pub fn read_journal_fixture(
         journal.size / BLOCK_SIZE as u64,
         &volume.uuid,
         &mut block,
-        |logical, block| volume.file_block(&journal, logical, block, &mut sector),
+        |logical, block| volume.allocated_file_block(&journal, logical, block, &mut sector),
     )?;
     #[cfg(not(feature = "ext4-journal-multi-self-test"))]
     if matches!(replay, crate::jbd2::Replay::Committed(_)) {
@@ -547,7 +568,7 @@ pub fn read_journal_fixture(
     }
     #[cfg(feature = "ext4-journal-publish-self-test")]
     let publish = {
-        volume.file_block(&journal, 0, &mut block, &mut sector)?;
+        volume.allocated_file_block(&journal, 0, &mut block, &mut sector)?;
         let sequence = u32::from_be_bytes(block[24..28].try_into().unwrap());
         if u32::from_be_bytes(block[28..32].try_into().unwrap()) != 1 {
             return Err(b"JBD2 publish fixture does not start at journal block one");

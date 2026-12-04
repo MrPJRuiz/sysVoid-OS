@@ -43,9 +43,10 @@ def manifest(image: Path, work: Path) -> tuple:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--quick", action="store_true", help="Skip exhaustive failure injection")
+    parser.add_argument("--target-dir", type=Path, default=ROOT / "tools/storage-check/target")
     args = parser.parse_args()
-    run("cargo", "build", "--locked", "--offline", "--manifest-path", str(ROOT / "tools/storage-check/Cargo.toml"), "--target", "x86_64-unknown-linux-gnu")
-    binary = ROOT / "tools/storage-check/target/x86_64-unknown-linux-gnu/debug/sysvoid-storage-check"
+    run("cargo", "build", "--locked", "--offline", "--manifest-path", str(ROOT / "tools/storage-check/Cargo.toml"), "--target", "x86_64-unknown-linux-gnu", "--target-dir", str(args.target_dir))
+    binary = args.target_dir / "x86_64-unknown-linux-gnu/debug/sysvoid-storage-check"
     cases = 0
     with tempfile.TemporaryDirectory(prefix="sysvoid-mutations-") as directory:
         work = Path(directory)
@@ -68,9 +69,11 @@ def main() -> None:
             ("create", "system/config/new"),
             ("mkdir", "system/config/newdir"),
             ("write", "SYSVOID.TXT", "8193", str(payload)),
+            ("write", "SYSVOID.TXT", "9000", str(payload)),
             ("write", "system/config/users", "3", str(payload)),
             ("truncate", "SYSVOID.TXT", "77"),
             ("truncate", "SYSVOID.TXT", "0"),
+            ("truncate", "SYSVOID.TXT", "16000"),
             ("attributes", "system/config/users"),
             ("remove", "system/config/users"),
             ("rename", "system/config/users", "system/users"),
@@ -98,9 +101,11 @@ def main() -> None:
             elif kind in ("write", "truncate"):
                 previous = original if path == "SYSVOID.TXT" else payload.read_bytes()
                 if kind == "truncate":
-                    contents = previous[:int(extra[0])]
+                    length = int(extra[0])
+                    contents = previous[:length] + bytes(max(0, length-len(previous)))
                 else:
                     offset = int(extra[0]); contents = bytearray(previous)
+                    contents.extend(bytes(max(0, offset-len(contents))))
                     contents[offset:offset+4096] = payload.read_bytes()
                 specified[path] = (hashlib.sha256(contents).hexdigest(), specified[path][1])
             elif kind == "attributes":
@@ -207,7 +212,7 @@ def main() -> None:
             ("create", "../escape"), ("create", "/absolute"),
             ("rename", "system", "system/config/cycle"),
             ("rename", "SYSVOID.TXT", "system"),
-            ("write", "SYSVOID.TXT", "9000", str(payload)),
+            ("write", "SYSVOID.TXT", str(2**64-1), str(payload)),
         ]
         for operation in rejected:
             candidate = work / "rejected.img"

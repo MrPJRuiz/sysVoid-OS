@@ -1033,9 +1033,34 @@ fn verify_mutations(
     serial::write(
         b"sysVoid: external extent growth read replacement truncate release verified\r\n",
     );
+    fs.create(b"sparse.dat", false, 1000, 1000, 0o600, NOW)?;
+    for index in [10, 2, 18, 6, 14] {
+        fs.write_at(b"sparse.dat", index * 4096, &[0x93; 4096], NOW)?;
+    }
+    let mut hole = [0xff; 4096];
+    if fs.read(b"sparse.dat", 0, &mut hole)? != hole.len() || hole.iter().any(|&byte| byte != 0) {
+        return Err(b"native leading sparse hole did not read as zero");
+    }
+    let large = (1_u64 << 32) + 5;
+    fs.truncate(b"sparse.dat", large, NOW)?;
+    fs.write_at(b"sparse.dat", large, &[0x79; 37], NOW)?;
+    let mut high = [0xff; 42];
+    if fs.read(b"sparse.dat", 1_u64 << 32, &mut high)? != high.len()
+        || high[..5] != [0; 5]
+        || high[5..] != [0x79; 37]
+    {
+        return Err(b"native 64-bit sparse read or write failed");
+    }
+    fs.truncate(b"sparse.dat", 17_001, NOW)?;
+    fs.remove(b"sparse.dat", NOW)?;
+    serial::write(b"sysVoid: sparse holes zero exposure and 64-bit writes verified\r\n");
     if trim_limit.is_some() {
-        if fs.trim()? == 0 {
-            return Err(b"no free filesystem ranges were discarded");
+        match fs.trim_if_due(u64::from(NOW))? {
+            ext4::write::TrimOutcome::Completed { blocks } if blocks > 0 => {}
+            _ => return Err(b"no free filesystem ranges were discarded"),
+        }
+        if fs.trim_if_due(u64::from(NOW) + 1)? != ext4::write::TrimOutcome::NotDue {
+            return Err(b"filesystem maintenance repeated before its deadline");
         }
         serial::write(
             b"sysVoid: filesystem free ranges trimmed while allocation held exclusively\r\n",

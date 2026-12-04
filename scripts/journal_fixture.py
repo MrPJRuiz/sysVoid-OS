@@ -156,3 +156,33 @@ def make_journal_fixture(image: Path, mode: str, debugfs: str, e2fsck: str) -> N
             struct.pack_into(">I", descriptor, BLOCK_SIZE - 4, crc32c(descriptor, seed))
             disk.seek(journal[1] * BLOCK_SIZE)
             disk.write(descriptor)
+
+    if mode == "ext4-journal-hole":
+        # A valid inode checksum must not turn a missing journal descriptor into
+        # an ordinary zero-filled sparse-file page. Keep its physical contents.
+        with image.open("r+b") as disk:
+            disk.seek(BLOCK_SIZE)
+            descriptor = disk.read(64)
+            table = struct.unpack_from("<I", descriptor, 8)[0] | struct.unpack_from("<I", descriptor, 0x28)[0] << 32
+            address = table*BLOCK_SIZE + 7*256
+            disk.seek(address)
+            inode = bytearray(disk.read(256))
+            count = struct.unpack_from("<H", inode, 0x2a)[0]
+            depth = struct.unpack_from("<H", inode, 0x2e)[0]
+            entries = [struct.unpack_from("<IHHI", inode, 0x34+12*i) for i in range(count)]
+            if depth != 0 or not 1 <= count <= 3 or entries[0][0] != 0 or entries[0][1] <= 2:
+                raise SystemExit("Unexpected journal extent layout for hole fixture")
+            first, length, high, low = entries[0]
+            physical = (high << 32) | low
+            entries = [(0, 1, high, low), (2, length-2, (physical+2)>>32, (physical+2)&0xffffffff), *entries[1:]]
+            struct.pack_into("<H", inode, 0x2a, len(entries))
+            for index, entry in enumerate(entries):
+                struct.pack_into("<IHHI", inode, 0x34+12*index, *entry)
+            inode[0x7c:0x7e] = bytes(2)
+            inode[0x82:0x84] = bytes(2)
+            inode_seed = crc32c(inode[0x64:0x68], crc32c(struct.pack("<I", 8), seed))
+            checksum = crc32c(inode, inode_seed)
+            struct.pack_into("<H", inode, 0x7c, checksum & 0xffff)
+            struct.pack_into("<H", inode, 0x82, checksum >> 16)
+            disk.seek(address)
+            disk.write(inode)

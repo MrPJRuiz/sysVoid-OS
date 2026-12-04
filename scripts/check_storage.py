@@ -36,7 +36,7 @@ def main() -> None:
         "nvme-write-self-test": [("nvme-write", []), ("nvme-write-guard", [])],
         "ext4-write-self-test": [("ext4-write", []), ("ext4-write-guard", [])],
         "ext4-journal-self-test": [
-            ("ext4-journal", []), ("ext4-journal-tail", []),
+            ("ext4-journal", []), ("ext4-journal-tail", []), ("ext4-journal-hole", []),
             ("ext4-journal-uncommitted", []), ("ext4-journal-corrupt", []),
             ("ext4-journal-target", []), ("ext4-journal-wrap", []), ("ext4-journal-sequence-wrap", []),
             ("ext4-journal-descriptor-corrupt", []), ("ext4-journal-commit-corrupt", []),

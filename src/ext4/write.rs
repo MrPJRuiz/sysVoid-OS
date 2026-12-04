@@ -4,6 +4,9 @@ use super::*;
 use crate::jbd2;
 #[path = "write/groups.rs"]
 mod groups;
+#[path = "write/maintenance.rs"]
+mod maintenance;
+pub use maintenance::TrimOutcome;
 #[path = "write/orphans.rs"]
 mod orphans;
 #[path = "write/trees.rs"]
@@ -157,11 +160,14 @@ impl<'a, D: Device> Filesystem<'a, D> {
                 }
             }
             // Change the format only while the old journal and filesystem are clean.
+            let original = fs.header;
             fs.header[40..44].copy_from_slice(&0x12_u32.to_be_bytes());
             fs.header[80] = 4;
             journal_checksum(&mut fs.header);
-            fs.dev.write_page(block, &fs.header)?;
-            fs.dev.flush()?;
+            if fs.header != original {
+                fs.dev.write_page(block, &fs.header)?;
+                fs.dev.flush()?;
+            }
         }
         fs.cleanup_orphans()?;
         Ok(fs)
@@ -453,8 +459,11 @@ impl<D: Device> Filesystem<'_, D> {
         let mut page = [0; PAGE];
         while done < len {
             let at = offset + done as u64;
-            let block = self.file_address(&inode, (at / PAGE as u64) as u32)?;
-            self.dev.read_page(block, &mut page)?;
+            match self.file_address(&inode, (at / PAGE as u64) as u32) {
+                Ok(block) => self.dev.read_page(block, &mut page)?,
+                Err(error) if error == HOLE => page.fill(0),
+                Err(error) => return Err(error),
+            }
             let start = at as usize % PAGE;
             let n = (PAGE - start).min(len - done);
             out[done..done + n].copy_from_slice(&page[start..start + n]);
@@ -471,9 +480,6 @@ impl<D: Device> Filesystem<'_, D> {
         if inode.mode != REGULAR || number < 11 {
             return Err(b"not a writable regular file");
         }
-        if offset > inode.size {
-            return Err(b"sparse writes are unsupported");
-        }
         let end = offset
             .checked_add(data.len() as u64)
             .ok_or(b"file size overflow" as &[u8])?;
@@ -485,23 +491,32 @@ impl<D: Device> Filesystem<'_, D> {
         }
         let (slot, ino) = self.inode_location(number)?;
         self.validate_data(slot, ino, number, inode.size)?;
+        if end > inode.size {
+            self.zero_tail(slot, ino, number, inode.size)?;
+        }
         let mut done = 0;
         while done < data.len() {
             let at = offset + done as u64;
             let logical = (at / PAGE as u64) as u32;
             let start = at as usize % PAGE;
-            let existing = u64::from(logical) < inode.size.div_ceil(PAGE as u64);
-            let block = if existing {
-                self.mapped_block(slot, ino, number, logical)?
-            } else {
-                let preferred = if logical == 0 {
-                    0
-                } else {
-                    self.mapped_block(slot, ino, number, logical - 1)? + 1
-                };
-                let block = self.allocate_block(preferred)?;
-                self.append_extent(slot, ino, number, logical, block)?;
-                block
+            let mapped = self.mapped_block(slot, ino, number, logical);
+            let (block, existing) = match mapped {
+                Ok(block) => (block, true),
+                Err(error) if error == HOLE => {
+                    let preferred = if logical == 0 {
+                        0
+                    } else {
+                        match self.mapped_block(slot, ino, number, logical - 1) {
+                            Ok(block) => block + 1,
+                            Err(error) if error == HOLE => 0,
+                            Err(error) => return Err(error),
+                        }
+                    };
+                    let block = self.allocate_block(preferred)?;
+                    self.append_extent(slot, ino, number, logical, block)?;
+                    (block, false)
+                }
+                Err(error) => return Err(error),
             };
             let page = self.edit(block)?;
             if !existing {
@@ -702,16 +717,23 @@ impl<D: Device> Filesystem<'_, D> {
     pub fn truncate(&mut self, path: &[u8], length: u64, now: u32) -> Result<()> {
         self.begin()?;
         let (number, inode) = self.resolve(path)?;
-        if number < self.first_inode || inode.mode != REGULAR || length > inode.size {
+        if number < self.first_inode
+            || inode.mode != REGULAR
+            || length > u64::from(u32::MAX) * PAGE as u64
+        {
             return Err(b"invalid truncate");
         }
         let (slot, offset) = self.inode_location(number)?;
         self.validate_data(slot, offset, number, inode.size)?;
-        if length % PAGE as u64 != 0 {
-            let address = self.mapped_block(slot, offset, number, (length / PAGE as u64) as u32)?;
-            let page = self.edit(address)?;
-            self.pages[page][length as usize % PAGE..].fill(0);
+        if length >= inode.size {
+            self.zero_tail(slot, offset, number, inode.size)?;
+            self.set_size(slot, offset, length)?;
+            put32(&mut self.pages[slot], offset + 0xc, now);
+            put32(&mut self.pages[slot], offset + 0x10, now);
+            self.inode_checksum(slot, offset, number);
+            return self.commit();
         }
+        self.zero_tail(slot, offset, number, length)?;
         self.enlist_orphan(slot, offset, number, length, now)?;
         self.commit()?;
         self.cleanup_orphans()

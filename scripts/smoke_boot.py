@@ -48,6 +48,7 @@ MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups")
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
+    "ext4-journal-hole": b"unallocated ext4 logical block",
     "ext4-journal-target": b"unauthorized JBD2 recovery target",
     "ext4-journal-multi-duplicate": b"duplicate JBD2 recovery target",
     "ext4-journal-corrupt": b"JBD2 data checksum mismatch",
@@ -56,7 +57,7 @@ JOURNAL_FAILURES = {
     "ext4-journal-commit-corrupt": b"JBD2 commit checksum mismatch",
 }
 JOURNAL_MULTI = ("ext4-journal-multi", "ext4-journal-multi-tail", "ext4-journal-multi-uncommitted", "ext4-journal-multi-corrupt")
-JOURNAL_EXTRA = ("ext4-journal-target", "ext4-journal-multi-duplicate", *JOURNAL_PUBLISH_FAILURES, *JOURNAL_PUBLISH, *JOURNAL_MULTI, "ext4-journal-wrap", "ext4-journal-sequence-wrap", "ext4-journal-descriptor-corrupt", "ext4-journal-commit-corrupt")
+JOURNAL_EXTRA = ("ext4-journal-hole", "ext4-journal-target", "ext4-journal-multi-duplicate", *JOURNAL_PUBLISH_FAILURES, *JOURNAL_PUBLISH, *JOURNAL_MULTI, "ext4-journal-wrap", "ext4-journal-sequence-wrap", "ext4-journal-descriptor-corrupt", "ext4-journal-commit-corrupt")
 JOURNAL_MODES = (*JOURNAL_EXTRA, "ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt", "ext4-journal-write", "ext4-journal-retire")
 JOURNAL_PREPARED = b"sysVoid: JBD2 new descriptor and data flushed before commit"
 JOURNAL_PUBLISHED = b"sysVoid: JBD2 new commit record flushed"
@@ -217,7 +218,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 if JOURNAL_UNCOMMITTED in output:
                     return "uncommitted JBD2 transaction ignored, matching e2fsck"
             elif mode in MUTATION_MODES:
-                if b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed" in output and b"sysVoid: filesystem free ranges trimmed while allocation held exclusively" in output and b"sysVoid: external extent growth read replacement truncate release verified" in output:
+                if b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed" in output and b"sysVoid: filesystem free ranges trimmed while allocation held exclusively" in output and b"sysVoid: external extent growth read replacement truncate release verified" in output and b"sysVoid: sparse holes zero exposure and 64-bit writes verified" in output:
                     return "journaled filesystem operations passed through native NVMe and e2fsck"
             elif mode == "ext4-write":
                 if EXT4_READ in output and EXT4_WRITE in output:

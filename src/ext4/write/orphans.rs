@@ -85,12 +85,7 @@ impl<D: Device> Filesystem<'_, D> {
             }
             let next = dword(&self.pages[slot], offset + 0x14);
             if linked {
-                if size % PAGE as u64 != 0 {
-                    let address =
-                        self.mapped_block(slot, offset, current, (size / PAGE as u64) as u32)?;
-                    let page = self.edit(address)?;
-                    self.pages[page][size as usize % PAGE..].fill(0);
-                }
+                self.zero_tail(slot, offset, current, size)?;
                 put32(&mut self.pages[slot], offset + 0x14, 0);
                 self.validate_data(slot, offset, current, size)?;
             } else {

@@ -1,4 +1,4 @@
-//! Dense inline/one-level extent trees with checksummed external leaves.
+//! Inline/one-level extent trees with checksummed external leaves.
 use super::*;
 const LEAF: usize = 340;
 const MAX: usize = 4 * LEAF;
@@ -94,7 +94,7 @@ impl<D: Device> Filesystem<'_, D> {
                     .checked_add(prior.length)
                     .ok_or(b"extent logical overflow" as &[u8])?
             };
-            if e.logical != next
+            if e.logical < next
                 || e.length == 0
                 || e.length > 0x8000
                 || e.logical.checked_add(e.length).is_none()
@@ -103,7 +103,7 @@ impl<D: Device> Filesystem<'_, D> {
                     .checked_add(u64::from(e.length))
                     .is_none_or(|end| end > self.volume.blocks)
             {
-                return Err(b"invalid or non-dense writable extent");
+                return Err(b"invalid writable extent");
             }
             tree.push(e)?;
         }
@@ -142,7 +142,7 @@ impl<D: Device> Filesystem<'_, D> {
                     .checked_add(prior.length)
                     .ok_or(b"extent logical overflow" as &[u8])?
             };
-            if key != next || word(&root, at + 10) != 0 || tree.nodes[..index].contains(&address) {
+            if key < next || word(&root, at + 10) != 0 || tree.nodes[..index].contains(&address) {
                 return Err(b"invalid writable extent index");
             }
             self.check_data_range(address, 1)?;
@@ -194,11 +194,13 @@ impl<D: Device> Filesystem<'_, D> {
         let sectors = u64::from(dword(raw, 0x1c)) | u64::from(word(raw, 0x74)) << 32;
         if dword(raw, 0x68) != 0
             || word(raw, 0x76) != 0
-            || (if allow_tail {
-                data_blocks < size.div_ceil(PAGE as u64)
-            } else {
-                data_blocks != size.div_ceil(PAGE as u64)
-            })
+            || (!allow_tail
+                && tree.entries[..tree.len].last().is_some_and(|e| {
+                    u64::from(e.logical) + u64::from(e.length) > size.div_ceil(PAGE as u64)
+                }))
+            || (!allow_tail
+                && word(raw, 0) & FILE_TYPE == DIRECTORY
+                && data_blocks != size.div_ceil(PAGE as u64))
             || sectors != (data_blocks + tree.node_count as u64) * 8
         {
             return Err(b"unsupported writable inode accounting or attributes");
@@ -314,21 +316,51 @@ impl<D: Device> Filesystem<'_, D> {
         physical: u64,
     ) -> Result<()> {
         let mut tree = self.collect_tree(slot, offset, number)?;
-        if tree.len > 0 {
-            let last = &mut tree.entries[tree.len - 1];
-            if last.logical.checked_add(last.length) == Some(logical)
-                && last.physical + u64::from(last.length) == physical
-                && last.length < 0x8000
+        let at = tree.entries[..tree.len].partition_point(|e| e.logical < logical);
+        if at > 0 && tree.entries[at - 1].logical + tree.entries[at - 1].length > logical
+            || at < tree.len && tree.entries[at].logical == logical
+        {
+            return Err(b"logical block is already allocated");
+        }
+        if at > 0
+            && tree.entries[at - 1].logical + tree.entries[at - 1].length == logical
+            && tree.entries[at - 1].physical + u64::from(tree.entries[at - 1].length) == physical
+            && tree.entries[at - 1].length < 0x8000
+        {
+            tree.entries[at - 1].length += 1;
+        } else if at < tree.len
+            && logical.checked_add(1) == Some(tree.entries[at].logical)
+            && physical + 1 == tree.entries[at].physical
+            && tree.entries[at].length < 0x8000
+        {
+            tree.entries[at].logical = logical;
+            tree.entries[at].physical = physical;
+            tree.entries[at].length += 1;
+        } else {
+            tree.push(EMPTY)?;
+            tree.entries.copy_within(at..tree.len - 1, at + 1);
+            tree.entries[at] = Extent {
+                logical,
+                length: 1,
+                physical,
+            };
+        }
+        // Joining both neighbors avoids wasting extent slots when filling a hole.
+        let mut index = 1;
+        while index < tree.len {
+            let left = tree.entries[index - 1];
+            let right = tree.entries[index];
+            if left.logical + left.length == right.logical
+                && left.physical + u64::from(left.length) == right.physical
+                && left.length + right.length <= 0x8000
             {
-                last.length += 1;
-                return self.store_tree(slot, offset, number, &mut tree);
+                tree.entries[index - 1].length += right.length;
+                tree.entries.copy_within(index + 1..tree.len, index);
+                tree.len -= 1;
+            } else {
+                index += 1;
             }
         }
-        tree.push(Extent {
-            logical,
-            length: 1,
-            physical,
-        })?;
         self.store_tree(slot, offset, number, &mut tree)
     }
     fn cut_tree(
@@ -450,5 +482,27 @@ impl<D: Device> Filesystem<'_, D> {
             super_checksum(&mut self.pages[sb]);
         }
         Ok(())
+    }
+    /// Clear the retained physical tail before exposing bytes past an old EOF.
+    /// Holes have no backing page and already read as zero.
+    pub(super) fn zero_tail(
+        &mut self,
+        slot: usize,
+        offset: usize,
+        number: u32,
+        size: u64,
+    ) -> Result<()> {
+        if size % PAGE as u64 == 0 {
+            return Ok(());
+        }
+        match self.mapped_block(slot, offset, number, (size / PAGE as u64) as u32) {
+            Ok(address) => {
+                let page = self.edit(address)?;
+                self.pages[page][size as usize % PAGE..].fill(0);
+                Ok(())
+            }
+            Err(error) if error == HOLE => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }

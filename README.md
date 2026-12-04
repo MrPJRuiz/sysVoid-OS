@@ -36,6 +36,17 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 The first invocation may download the pinned Rust toolchain and both compilation targets through rustup. The project has no Cargo dependencies. The smoke test stages the EFI binary at `EFI/BOOT/BOOTX64.EFI` and the standalone ELF at `EFI/SYSVOID/BOOTCHK.ELF`, disables VM networking, and checks the kernel, memory, timer, and userspace messages over COM1 and verifies the rendered pixels.
 
+## Storage development
+
+The opt-in storage backend supports journaled ext4 mutation, restartable large-file cleanup, hard links, sparse files, and a persistent weekly NVMe TRIM policy. It is exercised on disposable images; normal preview builds keep storage mutation disabled. See the [storage implementation and validation notes](docs/install-and-drivers.md) for format limits and remaining installed-system work.
+
+```sh
+source .test-tools/env.sh
+uv run --no-project python scripts/check_storage_host.py --quick
+```
+
+Omit `--quick` to inject interruptions throughout the hosted suites. Run the separate native storage suite to verify kernel/NVMe integration. The [tool bootstrap instructions](docs/install-and-drivers.md#reproducible-development-tools) prepare the pinned development tools.
+
 ## License
 
 Apache License 2.0. Upstream components retain their own licenses.

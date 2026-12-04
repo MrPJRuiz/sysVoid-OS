@@ -20,6 +20,7 @@ struct Disk {
     events: usize,
     fail: usize,
     through: bool,
+    discard: bool,
 }
 impl Disk {
     fn event(&mut self) -> Result<()> {
@@ -76,7 +77,7 @@ impl Device for Disk {
         self.event()
     }
     fn supports_discard(&self) -> bool {
-        true
+        self.discard
     }
     fn discard(&mut self, first: u64, count: u64) -> Result<()> {
         if first
@@ -180,6 +181,10 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
         "trim" => {
             println!("discarded {} blocks", fs.trim()?);
         }
+        "trim-due" => {
+            let now = args[1].parse().map_err(|_| &b"invalid timestamp"[..])?;
+            println!("{:?}", fs.trim_if_due(now)?);
+        }
         _ => return Err(b"unknown operation"),
     }
     Ok(())
@@ -188,11 +193,13 @@ fn main() {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     let mut fail = 0;
     let mut through = false;
+    let mut discard = true;
     while args.first().is_some_and(|s| s.starts_with("--")) {
         let flag = args.remove(0);
         match flag.as_str() {
             "--fail-at" => fail = args.remove(0).parse().unwrap(),
             "--write-through" => through = true,
+            "--no-discard" => discard = false,
             _ => panic!("unknown flag"),
         }
     }
@@ -215,6 +222,7 @@ fn main() {
         events: 0,
         fail,
         through,
+        discard,
     };
     let result = operation(&mut disk, &args);
     eprintln!("events={}", disk.events);
