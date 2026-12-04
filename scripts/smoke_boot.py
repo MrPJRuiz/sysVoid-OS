@@ -86,6 +86,7 @@ TIMER = b"sysVoid: verified three local APIC timer interrupts"
 ELF_VALIDATED = b"sysVoid: validated external x86-64 ELF"
 ELF_REJECTED = b"sysVoid: rejected boot executable ELF"
 ELF_MISSING = b"sysVoid: could not read boot executable (UEFI status 0x800000000000000e)"
+USER_COPY = b"sysVoid: checked user buffer copies and invalid-pointer isolation verified"
 PAGING = b"sysVoid: switched to kernel-owned page-table roots for two tasks"
 TASK_EVENTS = re.compile(
     rb"sysVoid: task 0x000000000000000([12]) (yielded|preempted|exited with status=0x[0-9a-f]{16})\r\n"
@@ -175,10 +176,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             return "boot executable was rejected before userspace entry"
     elif mode == "isolation":
         fault = USER_PAGE_FAULT.search(output)
-        if ELF_VALIDATED in output and PAGING in output and fault and int(fault[1], 16) and int(fault[2], 16):
+        if ELF_VALIDATED in output and PAGING in output and USER_COPY in output and fault and int(fault[1], 16) and int(fault[2], 16):
             return "ring 3 was denied access to a supervisor page"
     elif (
-        ELF_VALIDATED in output and PAGING in output and COMPLETED_TASKS in output
+        ELF_VALIDATED in output and PAGING in output and USER_COPY in output and COMPLETED_TASKS in output
         and b"sysVoid: CPU exception vector=" not in output
     ):
         events = TASK_EVENTS.findall(output)

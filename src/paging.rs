@@ -22,6 +22,58 @@ pub struct UserPages {
 }
 
 impl UserPages {
+    fn buffer_plan(
+        &self,
+        address: u64,
+        length: usize,
+        write: bool,
+    ) -> Option<crate::user_buffer::Plan> {
+        crate::user_buffer::resolve(
+            self.root,
+            BASE as u64..(BASE + APERTURE_PAGES * PAGE_SIZE) as u64,
+            address,
+            length,
+            write,
+            |table, index| {
+                // Only this task's pinned, kernel-created tables are followed.
+                // The allocator keeps their identity mappings until task teardown.
+                let entry = without_provenance::<u64>(table as usize);
+                Some(unsafe { entry.add(index).read_volatile() })
+            },
+        )
+    }
+    /// Reject the complete range before changing the destination on a bad pointer.
+    pub fn copy_from_user(&self, address: u64, out: &mut [u8]) -> bool {
+        let Some(plan) = self.buffer_plan(address, out.len(), false) else {
+            return false;
+        };
+        for span in plan.spans() {
+            unsafe {
+                core::ptr::copy(
+                    without_provenance::<u8>(span.physical as usize),
+                    out.as_mut_ptr().add(span.offset),
+                    span.length,
+                );
+            }
+        }
+        true
+    }
+    /// Requires writable user permissions at every level of the full range.
+    pub fn copy_to_user(&mut self, address: u64, bytes: &[u8]) -> bool {
+        let Some(plan) = self.buffer_plan(address, bytes.len(), true) else {
+            return false;
+        };
+        for span in plan.spans() {
+            unsafe {
+                core::ptr::copy(
+                    bytes.as_ptr().add(span.offset),
+                    core::ptr::without_provenance_mut::<u8>(span.physical as usize),
+                    span.length,
+                );
+            }
+        }
+        true
+    }
     pub fn build(frames: &mut FrameAllocator, program: &Executable<'_>) -> Option<Self> {
         let (old_root, cr4): (u64, u64);
         unsafe {

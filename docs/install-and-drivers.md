@@ -29,7 +29,7 @@ uv run --no-project python scripts/check_access.py
 
 The hosted suite uses separate identities, primary/supplementary groups, high 32-bit IDs, read-only mounts, private and shared directories, imported attributes, and malformed paths. Hosted access denials must leave the complete disk image unchanged and issue no write/flush events. A denied native read must also leave its output buffer unchanged. Allowed mutations are checked with e2fsprogs and interrupted at each logical write/persistence/flush event. The native mutation self-test exercises the same Rust code through QEMU NVMe, including owner creation masks, denial of another user's access, read-only enforcement, namespace changes, and privileged maintenance.
 
-This is a tested kernel-facing authorization layer. Userspace still has no file-descriptor ABI or file syscalls, and the task scheduler does not yet attach authenticated account credentials to file requests. Open-unlinked inode retention, per-task handle tables, safe userspace buffer copying, persistent account authentication, and a global mount service remain required before applications can use it.
+This is a tested kernel-facing authorization layer. Userspace still has no file-descriptor ABI or file syscalls, and the task scheduler does not yet attach authenticated account credentials to file requests. Open-unlinked inode retention, per-task handle tables, connecting the tested user-buffer copy helpers to file syscalls, persistent account authentication, and a global mount service remain required before applications can use it.
 
 ## Driver design references
 
@@ -255,7 +255,7 @@ The test runs against an offline, disposable filesystem with a single candidate.
 
 ## Storage regression command
 
-Run every hosted suite sequentially with `uv run --no-project python scripts/check_storage_host.py`. Add `--quick` for normal operation and corruption guards without exhaustive interruption loops. Repeat `--suite` to select `mutations`, `groups`, `extents`, `orphans`, `sparse`, `maintenance`, or `access`. The full runs can take substantial time because each injected interruption is independently checked by e2fsprogs. All inputs are disposable regular image files.
+Run every hosted suite sequentially with `uv run --no-project python scripts/check_storage_host.py`. Add `--quick` for normal operation and corruption guards without exhaustive interruption loops. Repeat `--suite` to select `mutations`, `groups`, `extents`, `orphans`, `sparse`, `maintenance`, `access`, or `buffers`. The full runs can take substantial time because each injected interruption is independently checked by e2fsprogs. All inputs are disposable regular image files.
 
 Run the read, overwrite, journal checkpoint, and discard cases together using the pinned Python interpreter. The command creates disposable disk images and exits immediately if a case fails.
 

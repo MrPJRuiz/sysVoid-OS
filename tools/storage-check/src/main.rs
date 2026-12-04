@@ -8,6 +8,8 @@ mod ext4;
 mod gpt;
 #[path = "../../../src/jbd2.rs"]
 mod jbd2;
+#[path = "../../../src/user_buffer.rs"]
+mod user_buffer;
 use ext4::write::{Device, Filesystem};
 use std::{
     collections::BTreeMap,

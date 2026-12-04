@@ -32,6 +32,8 @@ mod splash;
 mod timer;
 mod uefi;
 #[cfg(not(feature = "exception-self-test"))]
+mod user_buffer;
+#[cfg(not(feature = "exception-self-test"))]
 mod userspace;
 
 use core::arch::asm;

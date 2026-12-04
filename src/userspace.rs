@@ -145,7 +145,25 @@ impl Task {
         input: u64,
         timer_enabled: bool,
     ) -> Option<Self> {
-        let pages = UserPages::build(frames, program)?;
+        let mut pages = UserPages::build(frames, program)?;
+        let address = pages.stack_top - 32;
+        let expected = [id as u8; 32];
+        let mut actual = [0; 32];
+        let mut untouched = [0xcc; 2];
+        let guard = pages.stack_top - 4096 - 1;
+        if !pages.copy_to_user(address, &expected)
+            || !pages.copy_from_user(address, &mut actual)
+            || actual != expected
+            || pages.copy_to_user(pages.entry, &[0xff])
+            || pages.copy_from_user(pages.supervisor_alias, &mut untouched)
+            || pages.copy_from_user(guard, &mut untouched)
+            || untouched != [0xcc; 2]
+            || pages.copy_to_user(pages.stack_top - 1, &[0x99; 2])
+            || !pages.copy_from_user(address, &mut actual)
+            || actual != expected
+        {
+            return None;
+        }
         let context = Context::new(
             &pages,
             input,
@@ -225,6 +243,23 @@ pub fn run(frames: &mut FrameAllocator, image: &[u8], timer_verified: bool) -> !
             crate::halt();
         }
         let first_root = first.pages.root_address();
+        let mut first_stack = [0; 32];
+        let mut second_stack = [0; 32];
+        if !first
+            .pages
+            .copy_from_user(first.pages.stack_top - 32, &mut first_stack)
+            || !second
+                .pages
+                .copy_from_user(second.pages.stack_top - 32, &mut second_stack)
+            || first_stack != [1; 32]
+            || second_stack != [2; 32]
+        {
+            serial::write(b"sysVoid: user buffer copies crossed task address spaces\r\n");
+            crate::halt();
+        }
+        serial::write(
+            b"sysVoid: checked user buffer copies and invalid-pointer isolation verified\r\n",
+        );
         let mut tasks = [first, second];
         serial::write(b"sysVoid: switched to kernel-owned page-table roots for two tasks\r\n");
         while tasks.iter().any(|task| !task.finished) {

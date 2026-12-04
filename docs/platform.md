@@ -78,3 +78,18 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 ```
 
 The smoke harness also accepts `--expect-missing-elf` to omit the file, and `--expect-rejected-elf --program PATH` to stage an invalid test image. Both expect normal kernel boot diagnostics and the splash, followed by a loader diagnostic before any userspace page-table switch.
+
+
+### Checked user-buffer transfers
+
+`UserPages::copy_from_user` and `copy_to_user` preflight a complete transfer of at most 4 KiB before touching user data. The shared `user_buffer` resolver walks all four levels of the selected task's pinned, kernel-owned page tables. It requires present/user mappings at every level and writable mappings at every level for a destination. It rejects huge-page branches, null table/data frames, arithmetic overflow, guard/unmapped pages, and addresses outside the task's lower-canonical aperture. A zero-length copy touches no pointer or table. These checks follow the paging permission model in the [Intel architecture manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+
+A transfer crossing two pages receives a complete physical-span plan before copying begins. The wrappers use the allocator's existing physical identity mappings; they do not dereference a submitted user pointer directly. Task page tables and data frames must remain pinned and unmodified during the copy. The current single-core task lifecycle provides that ownership; future SMP, unmapping, or demand paging needs explicit pinning and synchronization. This is not a general validator for corrupted kernel page tables or an exception-recovery mechanism for faulty physical RAM.
+
+```sh
+uv run --no-project python scripts/check_buffers.py
+```
+
+The host suite checks permission failures at every level, unaligned spans, unmapped second pages, size/address boundaries, unsupported huge pages, leaf PAT/NX bits, and empty transfers. Before either ring-3 task runs, the kernel tests copying its private stack, refusal to write its code page, rejection of supervisor aliases and guard/out-of-range pointers without changing outputs, and isolation of the two tasks' stack contents. The boot harness requires the success marker for normal and isolation/preemption tests.
+
+File syscalls and authenticated task credentials are still pending. These helpers provide the memory-copy boundary needed to implement them; they do not expose storage to applications by themselves.
