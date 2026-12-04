@@ -14,7 +14,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-from journal_fixture import JOURNAL_PAYLOAD, crc32c, make_journal_fixture
+from journal_fixture import JOURNAL_PAYLOAD, MULTI_PAYLOAD, crc32c, make_journal_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 EXT4_NESTED = b"sysVoid: ext4 resolved and read system/config/probe.dat"
@@ -39,16 +39,33 @@ EXT4_TRIM_FAILURES = {
 }
 EXT4_TRIM_RESULT = b"sysVoid: NVMe deallocated an ext4 block verified free by its allocation bitmap"
 FREE_EXT4_BLOCK = 8000
-WRITE_MODES = (*TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
-WRITE_GUARD_MODES = ("nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
-JOURNAL_MODES = ("ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt", "ext4-journal-write", "ext4-journal-retire")
+JOURNAL_PUBLISH = ("ext4-journal-publish", "ext4-journal-prepare", "ext4-journal-publish-multi", "ext4-journal-prepare-multi")
+JOURNAL_PUBLISH_FAILURES = {
+    "ext4-journal-publish-guard": b"NVMe write fixture signature or guard-sector mismatch",
+    "ext4-journal-publish-nonempty": b"JBD2 publish requires an empty disposable log",
+}
+WRITE_MODES = ("ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
+WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
+JOURNAL_FAILURES = {
+    "ext4-journal-target": b"unauthorized JBD2 recovery target",
+    "ext4-journal-multi-duplicate": b"duplicate JBD2 recovery target",
+    "ext4-journal-corrupt": b"JBD2 data checksum mismatch",
+    "ext4-journal-multi-corrupt": b"JBD2 data checksum mismatch",
+    "ext4-journal-descriptor-corrupt": b"JBD2 descriptor checksum mismatch",
+    "ext4-journal-commit-corrupt": b"JBD2 commit checksum mismatch",
+}
+JOURNAL_MULTI = ("ext4-journal-multi", "ext4-journal-multi-tail", "ext4-journal-multi-uncommitted", "ext4-journal-multi-corrupt")
+JOURNAL_EXTRA = ("ext4-journal-target", "ext4-journal-multi-duplicate", *JOURNAL_PUBLISH_FAILURES, *JOURNAL_PUBLISH, *JOURNAL_MULTI, "ext4-journal-wrap", "ext4-journal-sequence-wrap", "ext4-journal-descriptor-corrupt", "ext4-journal-commit-corrupt")
+JOURNAL_MODES = (*JOURNAL_EXTRA, "ext4-journal", "ext4-journal-uncommitted", "ext4-journal-tail", "ext4-journal-corrupt", "ext4-journal-write", "ext4-journal-retire")
+JOURNAL_PREPARED = b"sysVoid: JBD2 new descriptor and data flushed before commit"
+JOURNAL_PUBLISHED = b"sysVoid: JBD2 new commit record flushed"
 JOURNAL_CHECKPOINT = b"sysVoid: JBD2 home block flushed, recovery marker retained"
 JOURNAL_RETIRED = b"sysVoid: JBD2 journal retired, ext4 recovery flag retained"
 RETIRE_RESUMED = b"sysVoid: ext4 resumed after journal retirement"
 RECOVERY_CLEARED = b"sysVoid: ext4 recovery flag cleared and flushed"
 JOURNAL_COMMITTED = b"sysVoid: JBD2 recovered committed file data in memory"
 JOURNAL_UNCOMMITTED = b"sysVoid: JBD2 ignored uncommitted file data"
-NVME_FAILURE_MODES = ("nvme-gpt-bounds", "nvme-gpt-overlap", "ext4-journal-corrupt", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", *WRITE_GUARD_MODES)
+NVME_FAILURE_MODES = (*JOURNAL_PUBLISH_FAILURES, *JOURNAL_FAILURES, "nvme-gpt-bounds", "nvme-gpt-overlap", "ext4-journal-corrupt", "nvme-gpt-error", "nvme-fat-error", "nvme-ext4-error", *WRITE_GUARD_MODES)
 NVME_MODES = frozenset(("nvme", *WRITE_MODES, *JOURNAL_MODES, *NVME_FAILURE_MODES))
 SCRATCH_START = 140_000
 EXT4_START = 73_728
@@ -118,9 +135,12 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
         fault = INVALID_OPCODE.search(output)
         if fault and int(fault[1], 16) != 0:
             return "invalid-opcode handler reported the faulting instruction"
-    elif mode == "ext4-journal-corrupt":
-        if b"sysVoid: NVMe probe failed: JBD2 data checksum mismatch" in output:
-            return "JBD2 rejected corrupted transaction data"
+    elif mode in JOURNAL_PUBLISH_FAILURES:
+        if b"sysVoid: NVMe probe failed: " + JOURNAL_PUBLISH_FAILURES[mode] in output:
+            return "journal writer refused the unsafe fixture and preserved the entire disk"
+    elif mode in JOURNAL_FAILURES:
+        if b"sysVoid: NVMe probe failed: " + JOURNAL_FAILURES[mode] in output:
+            return "JBD2 rejected the damaged transaction and preserved the disk"
     elif mode in EXT4_TRIM_FAILURES:
         reached_expected_stage = (EXT4_READ in output) == (mode != "ext4-trim-dirty")
         if reached_expected_stage and b"sysVoid: NVMe probe failed: " + EXT4_TRIM_FAILURES[mode] in output:
@@ -189,10 +209,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             elif mode == "ext4-journal-tail":
                 if JOURNAL_COMMITTED in output:
                     return "latest committed JBD2 data survived a later uncommitted transaction"
-            elif mode == "ext4-journal":
+            elif mode in ("ext4-journal", "ext4-journal-wrap", "ext4-journal-sequence-wrap", "ext4-journal-multi", "ext4-journal-multi-tail", "ext4-journal-publish", "ext4-journal-publish-multi"):
                 if JOURNAL_COMMITTED in output:
                     return "committed JBD2 transaction recovered in memory, matching e2fsck"
-            elif mode == "ext4-journal-uncommitted":
+            elif mode in ("ext4-journal-uncommitted", "ext4-journal-multi-uncommitted", "ext4-journal-prepare", "ext4-journal-prepare-multi"):
                 if JOURNAL_UNCOMMITTED in output:
                     return "uncommitted JBD2 transaction ignored, matching e2fsck"
             elif mode == "ext4-write":
@@ -328,8 +348,17 @@ def digest_with_changes(path: Path, changes: list[tuple[int, bytes]]) -> bytes:
 
 
 def expected_write_digest(path: Path, mode: str) -> bytes:
-    if mode in WRITE_GUARD_MODES:
+    if mode in (*WRITE_GUARD_MODES, *JOURNAL_PUBLISH_FAILURES):
         return digest_with_changes(path, [])
+    if mode in JOURNAL_PUBLISH:
+        image = path.parent / "ext4.img"
+        count = (2 if "prepare" in mode else 3) + int(mode.endswith("-multi"))
+        changes = [
+            (EXT4_START * 512 + ext4_block(image, "<8>", index) * 4096,
+             (path.parent / f"journal-publish-{index}.bin").read_bytes())
+            for index in range(1, count + 1)
+        ]
+        return digest_with_changes(path, changes)
     if mode == "ext4-trim":
         return digest_with_changes(path, [(EXT4_START * 512 + FREE_EXT4_BLOCK * 4096, bytes(4096))])
     if mode in TRIM_MODES:
@@ -536,7 +565,7 @@ def interrupt_after_checkpoint(command: list[str], work: Path, log: Path, expect
 def smoke(
     qemu: str, code: Path, variables: Path, image: Path, program: Path, mode: str,
     iso: Path | None = None, iso_usb: bool = False, ext4_damage: str = "superblock",
-    interrupt_image: Path | None = None,
+    interrupt_image: Path | None = None, recovery_image: Path | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
@@ -598,6 +627,29 @@ def smoke(
         if mode == "ext4-journal-write":
             assert expected_disk_digest is not None
             interrupt_after_checkpoint(command, work, log, expected_disk_digest)
+        if mode in JOURNAL_PUBLISH:
+            assert expected_disk_digest is not None and recovery_image is not None
+            marker = JOURNAL_PREPARED if "prepare" in mode else JOURNAL_PUBLISHED
+            interrupt_after_checkpoint(command, work, log, expected_disk_digest, marker)
+            shutil.copyfile(recovery_image, boot / "BOOTX64.EFI")
+            # The reference tool must recover precisely the same durable log.
+            reference = work / "published-ext4.img"
+            with (work / "nvme.img").open("rb") as source, reference.open("wb") as destination:
+                source.seek(EXT4_START * 512)
+                destination.write(source.read(EXT4_SECTORS * 512))
+            result = subprocess.run([ext4_tool("e2fsck"), "-fy", str(reference)], check=False)
+            if result.returncode not in (0, 1):
+                raise SystemExit("e2fsck rejected the kernel-written journal")
+            subprocess.run([ext4_tool("e2fsck"), "-fn", str(reference)], check=True)
+            extracted = work / "published.txt"
+            subprocess.run([ext4_tool("debugfs"), "-R", f"dump /SYSVOID.TXT {extracted}", str(reference)], check=True)
+            expected = bytearray((work / "ext4-source" / "SYSVOID.TXT").read_bytes())
+            if "publish" in mode:
+                expected[4096:8192] = JOURNAL_PAYLOAD
+                if mode.endswith("-multi"):
+                    expected[:4096] = MULTI_PAYLOAD
+            if extracted.read_bytes() != expected:
+                raise SystemExit("e2fsck replay of the kernel-written journal differs")
         if mode == "ext4-journal-retire":
             assert interrupted_digest is not None
             interrupt_after_checkpoint(command, work, log, interrupted_digest, JOURNAL_RETIRED)
@@ -704,6 +756,9 @@ def main() -> None:
                              const="ext4-journal-write", help="Verify journal checkpoint persistence and repeat replay")
     expectation.add_argument("--expect-ext4-journal-retire", dest="mode", action="store_const",
                              const="ext4-journal-retire", help="Verify restart during journal retirement")
+    for mode in JOURNAL_EXTRA:
+        expectation.add_argument(f"--expect-{mode}", dest="mode", action="store_const", const=mode)
+    parser.add_argument("--recovery-image", type=Path, help="Read-only recovery EFI for journal publication tests")
     parser.add_argument("--interrupt-image", type=Path, help="EFI image that pauses after journal retirement")
     expectation.add_argument("--expect-nvme-trim", dest="mode", action="store_const",
                              const="nvme-trim", help="Verify discard of the disposable NVMe test range")
@@ -731,10 +786,15 @@ def main() -> None:
         parser.error("journal retirement requires --interrupt-image and staged EFI files")
     if args.interrupt_image is not None and args.mode != "ext4-journal-retire":
         parser.error("--interrupt-image requires --expect-ext4-journal-retire")
+    if args.mode in JOURNAL_PUBLISH:
+        if args.recovery_image is None or not args.recovery_image.is_file() or args.iso is not None:
+            parser.error("journal publication requires --recovery-image and staged EFI files")
+    elif args.recovery_image is not None:
+        parser.error("--recovery-image requires a journal publication test")
     executable = shutil.which(args.qemu)
     if executable is None:
         parser.error(f"QEMU executable not found: {args.qemu}")
-    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage, args.interrupt_image)
+    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage, args.interrupt_image, args.recovery_image)
 
 
 if __name__ == "__main__":

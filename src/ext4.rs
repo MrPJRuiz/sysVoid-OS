@@ -339,7 +339,10 @@ pub fn existing_file_sector(
 
 #[cfg(any(
     not(feature = "ext4-journal-self-test"),
-    feature = "ext4-journal-retire-self-test"
+    all(
+        feature = "ext4-journal-retire-self-test",
+        not(feature = "ext4-journal-publish-self-test")
+    )
 ))]
 pub fn read_root_file(
     partition: Partition,
@@ -365,11 +368,28 @@ pub fn read_root_file(
 pub struct JournalRecovery {
     pub replay: crate::jbd2::Replay,
     pub data_lba: u64,
-    #[cfg(feature = "ext4-journal-retire-self-test")]
+    #[cfg(feature = "ext4-journal-publish-self-test")]
+    pub publish: PublishPlan,
+    #[cfg(all(
+        feature = "ext4-journal-retire-self-test",
+        not(feature = "ext4-journal-publish-self-test")
+    ))]
     pub journal_lba: u64,
 }
 
-#[cfg(feature = "ext4-journal-retire-self-test")]
+#[cfg(feature = "ext4-journal-publish-self-test")]
+pub struct PublishPlan {
+    pub targets: [u64; 2],
+    pub count: usize,
+    pub uuid: [u8; 16],
+    pub sequence: u32,
+    pub slots: [u64; 5],
+}
+
+#[cfg(all(
+    feature = "ext4-journal-retire-self-test",
+    not(feature = "ext4-journal-publish-self-test")
+))]
 pub fn clear_recovery_flag(block: &mut [u8; BLOCK_SIZE]) -> Result<()> {
     let superblock = &mut block[1024..2048];
     let flags = dword(superblock, 0x60);
@@ -404,6 +424,26 @@ pub fn read_journal_fixture(
     if journal.mode != REGULAR || !journal.size.is_multiple_of(BLOCK_SIZE as u64) {
         return Err(b"unsupported ext4 journal inode");
     }
+    #[cfg(feature = "ext4-journal-multi-self-test")]
+    let replay = {
+        let targets = [target, volume.file_block_address(&inode, 0)?];
+        let mut recovered = [[0; BLOCK_SIZE]; 2];
+        recovered[0].copy_from_slice(&output[BLOCK_SIZE..2 * BLOCK_SIZE]);
+        recovered[1].copy_from_slice(&output[..BLOCK_SIZE]);
+        let replay = crate::jbd2::recover_blocks(
+            &targets,
+            journal.size / BLOCK_SIZE as u64,
+            &volume.uuid,
+            &mut recovered,
+            |logical, block| volume.file_block(&journal, logical, block, &mut sector),
+        )?;
+        if matches!(replay, crate::jbd2::Replay::Committed(_)) {
+            output[..BLOCK_SIZE].copy_from_slice(&recovered[1]);
+            output[BLOCK_SIZE..BLOCK_SIZE * 2].copy_from_slice(&recovered[0]);
+        }
+        replay
+    };
+    #[cfg(not(feature = "ext4-journal-multi-self-test"))]
     let replay = crate::jbd2::recover_block(
         target,
         journal.size / BLOCK_SIZE as u64,
@@ -411,13 +451,52 @@ pub fn read_journal_fixture(
         &mut block,
         |logical, block| volume.file_block(&journal, logical, block, &mut sector),
     )?;
+    #[cfg(not(feature = "ext4-journal-multi-self-test"))]
     if matches!(replay, crate::jbd2::Replay::Committed(_)) {
         output[BLOCK_SIZE..BLOCK_SIZE * 2].copy_from_slice(&block);
     }
+    #[cfg(feature = "ext4-journal-publish-self-test")]
+    let publish = {
+        volume.file_block(&journal, 0, &mut block, &mut sector)?;
+        let sequence = u32::from_be_bytes(block[24..28].try_into().unwrap());
+        if u32::from_be_bytes(block[28..32].try_into().unwrap()) != 1 {
+            return Err(b"JBD2 publish fixture does not start at journal block one");
+        }
+        let targets = [target, volume.file_block_address(&inode, 0)?];
+        let count = if cfg!(feature = "ext4-journal-publish-multi-self-test") {
+            2
+        } else {
+            1
+        };
+        let mut slots = [0; 5];
+        for index in 0..slots.len() {
+            let address = volume.file_block_address(&journal, index as u32 + 1)?;
+            if targets.contains(&address) || address == 0 {
+                return Err(b"JBD2 publish overlaps a home block");
+            }
+            let slot = partition.first + address * SECTORS_PER_BLOCK;
+            if slots[..index].contains(&slot) {
+                return Err(b"JBD2 publish fixture has overlapping journal blocks");
+            }
+            slots[index] = slot;
+        }
+        PublishPlan {
+            targets,
+            count,
+            uuid: volume.uuid,
+            sequence,
+            slots,
+        }
+    };
     Ok(JournalRecovery {
         replay,
+        #[cfg(feature = "ext4-journal-publish-self-test")]
+        publish,
         data_lba: partition.first + target * SECTORS_PER_BLOCK,
-        #[cfg(feature = "ext4-journal-retire-self-test")]
+        #[cfg(all(
+            feature = "ext4-journal-retire-self-test",
+            not(feature = "ext4-journal-publish-self-test")
+        ))]
         journal_lba: partition.first + volume.file_block_address(&journal, 0)? * SECTORS_PER_BLOCK,
     })
 }

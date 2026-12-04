@@ -1,4 +1,4 @@
-//! Read-only recovery of a bounded checksummed JBD2 log.
+//! Bounded checksummed JBD2 recovery; callers authorize every home block.
 
 use crate::ext4::crc32c;
 
@@ -8,6 +8,7 @@ const COMMIT: u32 = 2;
 const SUPERBLOCK_V2: u32 = 4;
 const BLOCK_SIZE: usize = 4096;
 const MAX_TRANSACTIONS: usize = 16;
+const MAX_BLOCKS: usize = 8;
 
 pub enum Replay {
     Uncommitted,
@@ -16,13 +17,42 @@ pub enum Replay {
     Empty,
 }
 
+#[cfg(not(feature = "ext4-journal-multi-self-test"))]
 pub fn recover_block(
     expected_target: u64,
     journal_blocks: u64,
     filesystem_uuid: &[u8; 16],
     data: &mut [u8; BLOCK_SIZE],
+    read: impl FnMut(u32, &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]>,
+) -> Result<Replay, &'static [u8]> {
+    recover_blocks(
+        &[expected_target],
+        journal_blocks,
+        filesystem_uuid,
+        core::slice::from_mut(data),
+        read,
+    )
+}
+
+/// Apply committed updates to initialized home-block snapshots. An individual
+/// transaction is published only after every payload checksum has passed.
+pub fn recover_blocks(
+    expected_targets: &[u64],
+    journal_blocks: u64,
+    filesystem_uuid: &[u8; 16],
+    data: &mut [[u8; BLOCK_SIZE]],
     mut read: impl FnMut(u32, &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]>,
 ) -> Result<Replay, &'static [u8]> {
+    if expected_targets.is_empty()
+        || expected_targets.len() > MAX_BLOCKS
+        || data.len() != expected_targets.len()
+        || expected_targets
+            .iter()
+            .enumerate()
+            .any(|(index, target)| *target == 0 || expected_targets[..index].contains(target))
+    {
+        return Err(b"invalid JBD2 authorized recovery targets");
+    }
     let mut block = [0; BLOCK_SIZE];
     read(0, &mut block)?;
     if be(&block, 0) != MAGIC || be(&block, 4) != SUPERBLOCK_V2 {
@@ -95,13 +125,49 @@ pub fn recover_block(
             BLOCK_SIZE - 4,
             b"JBD2 descriptor checksum mismatch",
         )?;
-        let target = u64::from(be(&block, 12)) | u64::from(be(&block, 20)) << 32;
-        if target != expected_target || be(&block, 16) != 8 || &block[28..44] != filesystem_uuid {
-            return Err(b"unsupported JBD2 descriptor tag or recovery target");
+        let mut destinations = [0; MAX_BLOCKS];
+        let mut checksums = [0; MAX_BLOCKS];
+        let mut escaped = [false; MAX_BLOCKS];
+        let mut count = 0;
+        let mut offset = 12;
+        loop {
+            if count == MAX_BLOCKS || offset + 16 > BLOCK_SIZE - 4 {
+                return Err(b"JBD2 descriptor exceeds recovery block limit");
+            }
+            let target = u64::from(be(&block, offset)) | u64::from(be(&block, offset + 8)) << 32;
+            let flags = be(&block, offset + 4);
+            if flags & !0xb != 0 || (count == 0 && flags & 2 != 0) {
+                return Err(b"unsupported JBD2 descriptor flags");
+            }
+            let destination = expected_targets
+                .iter()
+                .position(|&allowed| allowed == target)
+                .ok_or(b"unauthorized JBD2 recovery target" as &[u8])?;
+            if destinations[..count].contains(&destination) {
+                return Err(b"duplicate JBD2 recovery target");
+            }
+            destinations[count] = destination;
+            checksums[count] = be(&block, offset + 12);
+            escaped[count] = flags & 1 != 0;
+            offset += 16;
+            if flags & 2 == 0 {
+                if offset + 16 > BLOCK_SIZE - 4 || &block[offset..offset + 16] != filesystem_uuid {
+                    return Err(b"JBD2 descriptor UUID mismatch");
+                }
+                offset += 16;
+            }
+            count += 1;
+            if flags & 8 != 0 {
+                break;
+            }
         }
-        let expected = be(&block, 24);
-        let data_slot = advance(cursor);
-        let commit_slot = advance(data_slot);
+        if end - first - consumed < count as u32 + 2 {
+            return Err(b"JBD2 transaction exceeds log bounds");
+        }
+        let mut commit_slot = advance(cursor);
+        for _ in 0..count {
+            commit_slot = advance(commit_slot);
+        }
         read(commit_slot, &mut block)?;
         if block.iter().all(|&byte| byte == 0) {
             return Ok(if recovered {
@@ -113,19 +179,37 @@ pub fn recover_block(
         verify_record(&block, COMMIT, sequence)?;
         verify_checksum(seed, &mut block, 16, b"JBD2 commit checksum mismatch")?;
 
-        read(data_slot, data)?;
-        if crc32c(crc32c(seed, &sequence.to_be_bytes()), data) != expected {
-            return Err(b"JBD2 data checksum mismatch");
+        // Stage the complete transaction before publishing any recovered block.
+        let mut pending = [[0; BLOCK_SIZE]; MAX_BLOCKS];
+        let mut data_slot = advance(cursor);
+        for index in 0..count {
+            read(data_slot, &mut pending[index])?;
+            if crc32c(crc32c(seed, &sequence.to_be_bytes()), &pending[index]) != checksums[index] {
+                return Err(b"JBD2 data checksum mismatch");
+            }
+            if escaped[index] {
+                if pending[index][..4] != [0; 4] {
+                    return Err(b"invalid escaped JBD2 data block");
+                }
+                pending[index][..4].copy_from_slice(&MAGIC.to_be_bytes());
+            }
+            data_slot = advance(data_slot);
+        }
+        for index in 0..count {
+            data[destinations[index]].copy_from_slice(&pending[index]);
         }
         recovered = true;
         cursor = advance(commit_slot);
-        consumed += 3;
+        consumed += count as u32 + 2;
         sequence = sequence.wrapping_add(1);
     }
     Err(b"JBD2 transaction count exceeds recovery limit")
 }
 
-#[cfg(feature = "ext4-journal-retire-self-test")]
+#[cfg(all(
+    feature = "ext4-journal-retire-self-test",
+    not(feature = "ext4-journal-publish-self-test")
+))]
 pub fn retire_header(block: &mut [u8; BLOCK_SIZE], sequence: u32) {
     // This header was validated by recover_block before any disk writes.
     block[24..28].copy_from_slice(&sequence.to_be_bytes());
@@ -157,5 +241,66 @@ fn verify_checksum(
     if crc32c(seed, bytes) != expected {
         return Err(error);
     }
+    Ok(())
+}
+
+/// Encode a bounded transaction. The caller must flush descriptor/data before
+/// writing the commit record, then flush again before checkpointing home blocks.
+#[cfg(feature = "ext4-journal-publish-self-test")]
+pub fn encode_transaction(
+    uuid: &[u8; 16],
+    sequence: u32,
+    targets: &[u64],
+    data: &[[u8; BLOCK_SIZE]],
+    stored: &mut [[u8; BLOCK_SIZE]],
+    descriptor: &mut [u8; BLOCK_SIZE],
+    commit: &mut [u8; BLOCK_SIZE],
+) -> Result<(), &'static [u8]> {
+    if targets.is_empty()
+        || targets.len() > MAX_BLOCKS
+        || targets.len() != data.len()
+        || stored.len() != data.len()
+        || targets
+            .iter()
+            .enumerate()
+            .any(|(index, target)| *target == 0 || targets[..index].contains(target))
+    {
+        return Err(b"invalid JBD2 transaction targets");
+    }
+    descriptor.fill(0);
+    commit.fill(0);
+    let header = |block: &mut [u8; BLOCK_SIZE], kind: u32| {
+        block[..4].copy_from_slice(&MAGIC.to_be_bytes());
+        block[4..8].copy_from_slice(&kind.to_be_bytes());
+        block[8..12].copy_from_slice(&sequence.to_be_bytes());
+    };
+    header(descriptor, DESCRIPTOR);
+    header(commit, COMMIT);
+    let seed = crc32c(!0, uuid);
+    let mut offset = 12;
+    for (index, &target) in targets.iter().enumerate() {
+        stored[index].copy_from_slice(&data[index]);
+        let escaped = be(&stored[index], 0) == MAGIC;
+        if escaped {
+            stored[index][..4].fill(0);
+        }
+        let flags: u32 = u32::from(escaped)
+            | if index == 0 { 0 } else { 2 }
+            | if index + 1 == targets.len() { 8 } else { 0 };
+        descriptor[offset..offset + 4].copy_from_slice(&(target as u32).to_be_bytes());
+        descriptor[offset + 4..offset + 8].copy_from_slice(&flags.to_be_bytes());
+        descriptor[offset + 8..offset + 12].copy_from_slice(&((target >> 32) as u32).to_be_bytes());
+        let checksum = crc32c(crc32c(seed, &sequence.to_be_bytes()), &stored[index]);
+        descriptor[offset + 12..offset + 16].copy_from_slice(&checksum.to_be_bytes());
+        offset += 16;
+        if index == 0 {
+            descriptor[offset..offset + 16].copy_from_slice(uuid);
+            offset += 16;
+        }
+    }
+    let checksum = crc32c(seed, descriptor);
+    descriptor[BLOCK_SIZE - 4..].copy_from_slice(&checksum.to_be_bytes());
+    let checksum = crc32c(seed, commit);
+    commit[16..20].copy_from_slice(&checksum.to_be_bytes());
     Ok(())
 }

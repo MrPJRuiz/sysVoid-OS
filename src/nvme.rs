@@ -554,6 +554,9 @@ fn run_storage_probe(
         check_scratch(&mut blocks, scratch, &[0x69; BLOCK_SIZE])?;
         let mut file = [0; 8193];
         let recovery = verify_journal(root, |lba, block| blocks.read(lba, block), &mut file)?;
+        #[cfg(feature = "ext4-journal-publish-self-test")]
+        publish_journal(&mut blocks, &recovery)?;
+        #[cfg(not(feature = "ext4-journal-publish-self-test"))]
         match recovery.replay {
             crate::jbd2::Replay::Committed(sequence) => {
                 let data = file[PAGE_SIZE..2 * PAGE_SIZE].try_into().unwrap();
@@ -683,7 +686,10 @@ fn write_and_verify_page(
     Ok(())
 }
 
-#[cfg(feature = "ext4-journal-retire-self-test")]
+#[cfg(all(
+    feature = "ext4-journal-retire-self-test",
+    not(feature = "ext4-journal-publish-self-test")
+))]
 fn read_page(
     io: &mut BlockIo<'_>,
     lba: u64,
@@ -695,7 +701,10 @@ fn read_page(
     Ok(())
 }
 
-#[cfg(feature = "ext4-journal-retire-self-test")]
+#[cfg(all(
+    feature = "ext4-journal-retire-self-test",
+    not(feature = "ext4-journal-publish-self-test")
+))]
 fn retire_journal(
     io: &mut BlockIo<'_>,
     root: gpt::Partition,
@@ -716,7 +725,10 @@ fn retire_journal(
     finish_recovery(io, root)
 }
 
-#[cfg(feature = "ext4-journal-retire-self-test")]
+#[cfg(all(
+    feature = "ext4-journal-retire-self-test",
+    not(feature = "ext4-journal-publish-self-test")
+))]
 fn finish_recovery(io: &mut BlockIo<'_>, root: gpt::Partition) -> Result<(), &'static [u8]> {
     let mut page = [0; PAGE_SIZE];
     read_page(io, root.first, &mut page)?;
@@ -759,7 +771,14 @@ fn verify_journal(
 #[cfg(feature = "ext4-journal-self-test")]
 fn check_recovered_file(file: &[u8; 8193], replayed: bool) -> Result<(), &'static [u8]> {
     for (index, &byte) in file.iter().enumerate() {
-        let expected = if replayed && (4096..8192).contains(&index) {
+        let expected = if cfg!(feature = "ext4-journal-multi-self-test") && replayed && index < 4096
+        {
+            if index < 4 {
+                [0xc0, 0x3b, 0x39, 0x98][index]
+            } else {
+                0x91
+            }
+        } else if replayed && (4096..8192).contains(&index) {
             (index as u8).wrapping_mul(79) ^ 0x33
         } else {
             (index as u8).wrapping_mul(41) ^ (index / 4096) as u8 ^ 0x5a
@@ -786,4 +805,55 @@ pub fn verify_read(frames: &mut FrameAllocator, bar: Option<usize>) {
         serial::write(b"\r\n");
         crate::halt();
     }
+}
+
+#[cfg(feature = "ext4-journal-publish-self-test")]
+fn publish_journal(
+    io: &mut BlockIo<'_>,
+    recovery: &ext4::JournalRecovery,
+) -> Result<(), &'static [u8]> {
+    if !matches!(recovery.replay, crate::jbd2::Replay::Uncommitted) {
+        return Err(b"JBD2 publish requires an empty disposable log");
+    }
+    let plan = &recovery.publish;
+    let mut pages = [[0; PAGE_SIZE]; 2];
+    // Do not overwrite an existing log, even if it has no valid commit.
+    for &slot in &plan.slots {
+        for index in 0..8 {
+            let mut sector = [0; BLOCK_SIZE];
+            io.read(slot + index, &mut sector)?;
+            if sector.iter().any(|&byte| byte != 0) {
+                return Err(b"JBD2 publish fixture log is not empty");
+            }
+        }
+    }
+    for (index, byte) in pages[0].iter_mut().enumerate() {
+        *byte = (index as u8).wrapping_mul(79) ^ 0x33;
+    }
+    pages[1].fill(0x91);
+    pages[1][..4].copy_from_slice(&0xc03b_3998_u32.to_be_bytes());
+    let mut stored = [[0; PAGE_SIZE]; 2];
+    let mut descriptor = [0; PAGE_SIZE];
+    let mut commit = [0; PAGE_SIZE];
+    crate::jbd2::encode_transaction(
+        &plan.uuid,
+        plan.sequence,
+        &plan.targets[..plan.count],
+        &pages[..plan.count],
+        &mut stored[..plan.count],
+        &mut descriptor,
+        &mut commit,
+    )?;
+    io.write_page(plan.slots[0], &descriptor)?;
+    for (index, block) in stored[..plan.count].iter().enumerate() {
+        io.write_page(plan.slots[index + 1], block)?;
+    }
+    io.flush()?;
+    serial::write(b"sysVoid: JBD2 new descriptor and data flushed before commit\r\n");
+    if cfg!(feature = "ext4-journal-prepare-self-test") {
+        crate::halt();
+    }
+    write_and_verify_page(io, plan.slots[plan.count + 1], &commit)?;
+    serial::write(b"sysVoid: JBD2 new commit record flushed\r\n");
+    crate::halt();
 }

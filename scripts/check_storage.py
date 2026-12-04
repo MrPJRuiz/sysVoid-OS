@@ -37,6 +37,19 @@ def main() -> None:
         "ext4-journal-self-test": [
             ("ext4-journal", []), ("ext4-journal-tail", []),
             ("ext4-journal-uncommitted", []), ("ext4-journal-corrupt", []),
+            ("ext4-journal-target", []), ("ext4-journal-wrap", []), ("ext4-journal-sequence-wrap", []),
+            ("ext4-journal-descriptor-corrupt", []), ("ext4-journal-commit-corrupt", []),
+        ],
+        "ext4-journal-publish-self-test": [
+            ("ext4-journal-publish", ["--recovery-image", "target/ext4-journal-self-test/x86_64-unknown-uefi/release/sysvoid.efi"]),
+            ("ext4-journal-publish-guard", []), ("ext4-journal-publish-nonempty", []),
+        ],
+        "ext4-journal-prepare-self-test": [("ext4-journal-prepare", ["--recovery-image", "target/ext4-journal-self-test/x86_64-unknown-uefi/release/sysvoid.efi"])],
+        "ext4-journal-publish-multi-self-test": [("ext4-journal-publish-multi", ["--recovery-image", "target/ext4-journal-multi-self-test/x86_64-unknown-uefi/release/sysvoid.efi"])],
+        "ext4-journal-prepare-multi-self-test": [("ext4-journal-prepare-multi", ["--recovery-image", "target/ext4-journal-multi-self-test/x86_64-unknown-uefi/release/sysvoid.efi"])],
+        "ext4-journal-multi-self-test": [
+            ("ext4-journal-multi", []), ("ext4-journal-multi-tail", []),
+            ("ext4-journal-multi-duplicate", []), ("ext4-journal-multi-uncommitted", []), ("ext4-journal-multi-corrupt", []),
         ],
         "ext4-journal-write-self-test": [("ext4-journal-write", [])],
         "nvme-trim-self-test": [("nvme-trim", []), ("nvme-trim-guard", [])],
@@ -61,6 +74,10 @@ def main() -> None:
         "--manifest-path", "apps/boot-check/Cargo.toml",
         "--target", "x86_64-unknown-none", "--target-dir", "target",
     )
+    if selected & {"ext4-journal-publish", "ext4-journal-prepare"}:
+        run("cargo", "build", "--release", "--locked", "--offline", "--features", "ext4-journal-self-test", "--target-dir", "target/ext4-journal-self-test")
+    if selected & {"ext4-journal-publish-multi", "ext4-journal-prepare-multi"}:
+        run("cargo", "build", "--release", "--locked", "--offline", "--features", "ext4-journal-multi-self-test", "--target-dir", "target/ext4-journal-multi-self-test")
     if retirement in selected:
         run(
             "cargo", "build", "--release", "--locked", "--offline",

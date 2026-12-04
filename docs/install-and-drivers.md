@@ -115,6 +115,14 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
     --image target/ext4-journal-retire-self-test/x86_64-unknown-uefi/release/sysvoid.efi
 ```
 
+### Bounded journal writer and power-loss tests
+
+The opt-in `ext4-journal-publish-self-test` writes a new checksummed transaction into an empty log on the marked QEMU disk. The encoder accepts up to eight unique authorized block targets and handles checksum-v3 tags, shared UUID tags, and escaped data. The transport writes the descriptor and payload blocks, flushes them, then writes and flushes the commit record. It preserves the home blocks and recovery marker so replay can decide what became durable.
+
+The regression command tests single-block and two-block publication. Each test forcibly kills QEMU at a flush boundary, boots a separate read-only recovery image, compares the entire disk against the expected durable records, and independently replays a copy with `e2fsck`. Interrupting before commit must preserve the old file; interrupting after commit must recover all new data. Additional guards reject a missing fixture signature and a nonempty log without changing the disk. Recovery also rejects checksum-valid descriptors containing unauthorized or duplicate targets.
+
+These tests use a prevalidated filesystem with its recovery marker already set and a fixed, empty journal region. Mount-time journal initialization, live log-space management, metadata allocation transactions, and arbitrary device power failures remain outside this development subset.
+
 ## NVMe TRIM plan
 
 1. Expose discard as a namespace capability only when Identify reports support for Dataset Management. Read the controller's advertised range limits, translate filesystem extents into namespace LBAs, and split batches to fit those limits. Use the [NVMe NVM Command Set specification](https://nvmexpress.org/specification/nvm-command-set-specification/) as the command reference.
@@ -160,4 +168,4 @@ The suite also builds the interrupt image and runs the journal retirement test a
 
 ## Remaining installed-storage work
 
-The QEMU storage suite validates the implemented development subset. Completing installed storage still requires general file creation, allocation, deletion, truncation, nested paths, directory updates, and a journal writer. Recovery must handle multiple metadata blocks, revocation records, journal wraparound, and interruptions during writes. The block layer needs device discovery after firmware exit, error reporting, timeout recovery, and physical-controller qualification. Periodic TRIM needs synchronization with a live allocator. These capabilities are required before the installer can safely persist accounts or user files.
+The QEMU storage suite validates the implemented development subset. Completing installed storage still requires general file creation, allocation, deletion, truncation, directory updates, and integration of the bounded journal writer with metadata operations. Nested relative paths are implemented for the bounded read-only extent subset. Recovery now validates up to eight authorized blocks per transaction, restores escaped data, and stages every block until all transaction checksums pass. QEMU fixtures cover multi-block commits, uncommitted tails, data corruption in a later block, journal wraparound, and transaction sequence rollover; e2fsck independently verifies the valid fixtures. General metadata replay, revocation records, and interruptions during arbitrary writes remain pending. The block layer needs device discovery after firmware exit, error reporting, timeout recovery, and physical-controller qualification. Periodic TRIM needs synchronization with a live allocator. These capabilities are required before the installer can safely persist accounts or user files.
