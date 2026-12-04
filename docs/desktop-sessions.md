@@ -53,8 +53,7 @@ Foreground launches are currently synchronous. Input received during the finite
 diagnostic batch is handled after it finishes; sign-out therefore occurs after
 these tasks end and their descriptors close. Arbitrary long-running applications,
 interactive app windows, cancellation and background process policy require the
-future event-loop/process manager. This milestone does not implement native USB
-HID, mouse input or physical-disk installation.
+future event-loop/process manager. The optional [native USB input build](native-usb-input.md) now provides keyboard and pointer operation in QEMU. Broader input compatibility and physical-disk installation remain separate work.
 
 ## Verification and preview
 

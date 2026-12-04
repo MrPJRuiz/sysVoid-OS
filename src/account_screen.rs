@@ -9,6 +9,10 @@ const MUTED: [u8; 3] = [155, 148, 170];
 pub trait Canvas {
     fn size(&self) -> (usize, usize);
     fn put(&mut self, x: usize, y: usize, rgb: [u8; 3]);
+    #[allow(dead_code)]
+    fn get(&self, _x: usize, _y: usize) -> Option<[u8; 3]> {
+        None
+    }
     fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: [u8; 3]) {
         let (width, height) = self.size();
         for row in y..y.saturating_add(h).min(height) {

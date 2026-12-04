@@ -50,7 +50,7 @@ mod hardware;
 #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
 mod jbd2;
 mod kernel_stack;
-#[cfg(feature = "account-ui-self-test")]
+#[cfg(all(feature = "account-ui-self-test", not(feature = "usb-input-self-test")))]
 #[cfg_attr(feature = "exception-self-test", allow(dead_code, unused_imports))]
 mod keyboard;
 mod memory;
@@ -60,6 +60,8 @@ mod nvme;
 mod paging;
 #[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
 mod password_memory;
+#[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+mod pointer;
 mod serial;
 mod splash;
 #[cfg(feature = "ext4-mutation")]
@@ -68,6 +70,8 @@ mod timer;
 mod uefi;
 #[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
 mod ui_clock;
+#[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+mod usb;
 #[cfg(not(feature = "exception-self-test"))]
 mod user_buffer;
 #[cfg(not(feature = "exception-self-test"))]
@@ -99,6 +103,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
                 framebuffer,
                 #[cfg(feature = "nvme-self-test")]
                 nvme_bar: _inventory.qemu_nvme_bar,
+                #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+                xhci_bar: _inventory.qemu_xhci_bar,
                 #[cfg(not(feature = "exception-self-test"))]
                 executable,
             };
@@ -116,6 +122,8 @@ struct KernelContext {
     framebuffer: Option<framebuffer::Framebuffer>,
     #[cfg(feature = "nvme-self-test")]
     nvme_bar: Option<usize>,
+    #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+    xhci_bar: Option<(usize, u32)>,
     #[cfg(not(feature = "exception-self-test"))]
     executable: Result<&'static [u8], boot_file::ReadError>,
 }
@@ -127,6 +135,8 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
         context.framebuffer,
         #[cfg(feature = "nvme-self-test")]
         context.nvme_bar,
+        #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+        context.xhci_bar,
         #[cfg(not(feature = "exception-self-test"))]
         context.executable,
     )
@@ -136,6 +146,8 @@ fn kernel_main(
     memory_map: uefi::MemoryMap,
     framebuffer: Option<framebuffer::Framebuffer>,
     #[cfg(feature = "nvme-self-test")] nvme_bar: Option<usize>,
+    #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+    xhci_bar: Option<(usize, u32)>,
     #[cfg(not(feature = "exception-self-test"))] executable: Result<&[u8], boot_file::ReadError>,
 ) -> ! {
     // External interrupts stay disabled during bootstrap.
@@ -191,7 +203,30 @@ fn kernel_main(
         Ok(image) => {
             #[cfg(feature = "file-syscall-self-test")]
             {
-                nvme::verify_files(&mut frames, nvme_bar, image, timer_verified, framebuffer);
+                #[cfg(feature = "usb-input-self-test")]
+                let input = match xhci_bar.and_then(|bar| {
+                    match usb::Controller::new(&mut frames, bar.0, bar.1) {
+                        Ok(c) => Some(c),
+                        Err(e) => {
+                            serial::write(b"sysVoid: native USB init failed: ");
+                            serial::write(e);
+                            serial::write(b"\r\n");
+                            None
+                        }
+                    }
+                }) {
+                    Some(c) => Some(c),
+                    None => None,
+                };
+                nvme::verify_files(
+                    &mut frames,
+                    nvme_bar,
+                    image,
+                    timer_verified,
+                    framebuffer,
+                    #[cfg(feature = "usb-input-self-test")]
+                    input,
+                );
                 halt();
             }
             #[cfg(not(feature = "file-syscall-self-test"))]

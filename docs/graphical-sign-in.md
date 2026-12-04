@@ -24,7 +24,7 @@ There are no online accounts, network requests or telemetry in this flow.
 Tab/Shift-Tab moves focus; Enter submits; Backspace edits; Ctrl-U clears the
 focused field; Escape clears secret input or signs out. The current development
 keyboard layout is US ASCII. The authority supports UTF-8 passwords, but broader
-input layouts, compose/IME and USB HID are not implemented by this adapter.
+input layouts, compose/IME are not implemented by the US-layout adapter. The optional [native USB input build](native-usb-input.md) now supplies boot-HID keyboard and mouse input.
 The terminal-style font displays letters in uppercase; usernames themselves
 remain lowercase and case-sensitive as required by the authority.
 
@@ -47,9 +47,7 @@ qualification; the VM exposes RDSEED with `-cpu max`.
 A bounded i8042 initializer and translated set-1 decoder provide keyboard input
 for QEMU's development keyboard. Modifiers, caps lock, key releases, extended
 prefixes and Pause bytes are handled without exposing raw scan codes to forms.
-The driver polls with controller IRQs disabled and bounded setup waits. It does
-not provide a modern USB/xHCI driver, mouse input, firmware input after handoff,
-or physical-keyboard qualification.
+The driver polls with controller IRQs disabled and bounded setup waits. The optional USB build replaces it with native xHCI boot-HID input and pointer clicks. Neither adapter is a physical-keyboard qualification claim.
 
 The development monotonic clock calibrates TSC with PIT channel 2 and refuses
 unavailable/backward timing. It feeds the authority's login throttle; users cannot
@@ -89,8 +87,7 @@ cargo build --release --locked --offline --features account-ui-preview \
   --target-dir target/account-ui-preview
 ```
 
-Do not treat this as a physical-machine installer. A graphical installer, native
-USB/HID and pointer input, disk qualification, and a general desktop process/window manager remain subsequent integration work. The optional desktop build now launches and tears down its diagnostic tasks from a live authenticated session. The
+Do not treat this as a physical-machine installer. A graphical installer, broader USB hardware input, disk qualification, and a general desktop process/window manager remain subsequent integration work. The optional desktop build now launches and tears down its diagnostic tasks from a live authenticated session. The
 normal preview ISO continues to use its existing read-only boot path.
 
 Qualification on 2026-12-04 passed both native graphical boots (first setup and

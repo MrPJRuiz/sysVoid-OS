@@ -431,6 +431,17 @@ fn verify_ext4_trim(
     Ok(())
 }
 
+#[cfg(all(
+    feature = "file-syscall-self-test",
+    not(feature = "exception-self-test")
+))]
+struct FileTest<'a> {
+    image: &'a [u8],
+    timer: bool,
+    display: Option<crate::framebuffer::Framebuffer>,
+    #[cfg(feature = "usb-input-self-test")]
+    input: Option<crate::usb::Controller>,
+}
 fn run_storage_probe(
     registers: &Registers,
     frames: &mut FrameAllocator,
@@ -438,7 +449,7 @@ fn run_storage_probe(
         feature = "file-syscall-self-test",
         not(feature = "exception-self-test")
     ))]
-    file_test: Option<(&[u8], bool, Option<crate::framebuffer::Framebuffer>)>,
+    file_test: Option<FileTest<'_>>,
 ) -> Result<(), &'static [u8]> {
     let capabilities = registers.read64(CAP);
     if capabilities & 0xffff < u64::from(DEPTH - 1)
@@ -567,16 +578,18 @@ fn run_storage_probe(
             feature = "file-syscall-self-test",
             not(feature = "exception-self-test")
         ))]
-        if let Some((image, timer, display)) = file_test {
+        if let Some(test) = file_test {
             return verify_file_calls(
                 &mut blocks,
                 root,
                 partitions,
                 limit,
                 frames,
-                image,
-                timer,
-                display,
+                test.image,
+                test.timer,
+                test.display,
+                #[cfg(feature = "usb-input-self-test")]
+                test.input,
             );
         }
         return verify_mutations(&mut blocks, root, partitions, limit);
@@ -1280,13 +1293,24 @@ pub fn verify_files(
     image: &[u8],
     timer: bool,
     display: Option<crate::framebuffer::Framebuffer>,
+    #[cfg(feature = "usb-input-self-test")] input: Option<crate::usb::Controller>,
 ) {
     let Some(base) = bar else {
         serial::write(b"sysVoid: missing file-test NVMe controller\r\n");
         crate::halt();
     };
     let registers = Registers(base);
-    let result = run_storage_probe(&registers, frames, Some((image, timer, display)));
+    let result = run_storage_probe(
+        &registers,
+        frames,
+        Some(FileTest {
+            image,
+            timer,
+            display,
+            #[cfg(feature = "usb-input-self-test")]
+            input,
+        }),
+    );
     let stopped = registers.disable();
     if stopped.is_ok() {
         serial::write(b"sysVoid: file-call NVMe controller quiesced\r\n");
@@ -1319,6 +1343,7 @@ fn verify_file_calls(
     image: &[u8],
     timer: bool,
     _display: Option<crate::framebuffer::Framebuffer>,
+    #[cfg(feature = "usb-input-self-test")] input: Option<crate::usb::Controller>,
 ) -> Result<(), &'static [u8]> {
     let scratch = write_fixture_partition(partitions)?;
     check_scratch(io, scratch, &[0x69; 512])?;
@@ -1338,7 +1363,16 @@ fn verify_file_calls(
         let _ = (image, timer);
         let mut display = _display.ok_or(&b"account UI requires a framebuffer"[..])?;
         let mut mount = crate::access::Mount::new(&mut fs, false);
-        return crate::account_ui_boot::run(&mut mount, frames, &mut display, NOW, image, timer);
+        return crate::account_ui_boot::run(
+            &mut mount,
+            frames,
+            &mut display,
+            NOW,
+            image,
+            timer,
+            #[cfg(feature = "usb-input-self-test")]
+            input,
+        );
     }
     #[cfg(not(feature = "account-ui-self-test"))]
     {

@@ -19,12 +19,19 @@ struct PciIo {
     read_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *mut c_void) -> Status,
     #[cfg(feature = "nvme-self-test")]
     write_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *const c_void) -> Status,
+    #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+    after_config: [usize; 6],
+    #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+    get_location:
+        extern "efiapi" fn(*mut Self, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
 }
 
 #[derive(Default)]
 pub struct Inventory {
     #[cfg(feature = "nvme-self-test")]
     pub qemu_nvme_bar: Option<usize>,
+    #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+    pub qemu_xhci_bar: Option<(usize, u32)>,
 }
 
 pub unsafe fn report(services: *const BootServices) -> Inventory {
@@ -63,6 +70,32 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
     #[cfg(feature = "nvme-self-test")]
     if class == 0x0108 && config[0] == 0x0010_1b36 && _inventory.qemu_nvme_bar.is_none() {
         _inventory.qemu_nvme_bar = unsafe { prepare_qemu_nvme(pci, config[1] as u16) };
+    }
+    #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+    if class == 0x0c03
+        && (config[2] >> 8) & 255 == 0x30
+        && config[0] == 0x000d1b36
+        && _inventory.qemu_xhci_bar.is_none()
+    {
+        let (mut segment, mut bus, mut device, mut function) = (0, 0, 0, 0);
+        if unsafe { ((*pci).get_location)(pci, &mut segment, &mut bus, &mut device, &mut function) }
+            == 0
+            && segment == 0
+            && bus < 256
+            && device < 32
+            && function < 8
+        {
+            _inventory.qemu_xhci_bar =
+                unsafe { prepare_qemu_nvme(pci, config[1] as u16) }.map(|base| {
+                    (
+                        base,
+                        0x80000000
+                            | ((bus as u32) << 16)
+                            | ((device as u32) << 11)
+                            | ((function as u32) << 8),
+                    )
+                });
+        }
     }
     let message: &[u8] = match class {
         0x0300..=0x03ff => b"sysVoid: PCI display vendor=",

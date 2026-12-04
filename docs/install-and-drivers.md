@@ -17,7 +17,7 @@ The [local account authority](local-accounts.md) now implements the persistent a
 Remaining installation/session integration:
 
 1. Add a graphical installer that identifies disks, proposes partition changes and requires explicit confirmation before writing to the selected disk. Physical block-device qualification remains necessary.
-2. Integrate the [completed graphical setup/sign-in prototype](graphical-sign-in.md) with installer provisioning and native USB/HID input. The QEMU flow already uses password confirmation and hardware entropy.
+2. Integrate the [completed graphical setup/sign-in prototype](graphical-sign-in.md) with installer provisioning and broader physical input qualification. Native USB typing and pointer clicks now work through the [QEMU xHCI prototype](native-usb-input.md). The QEMU flow already uses password confirmation and hardware entropy.
 3. Extend the [authenticated desktop launcher](desktop-sessions.md) beyond its completed diagnostic-task lifecycle, and qualify the production platform clock. Add general application/window management and explicit cancellation/background-process policy.
 
 ## Credential-bound filesystem access

@@ -1,4 +1,6 @@
 //! Interactive development UI over the real account authority and GOP framebuffer.
+#[cfg(not(feature = "usb-input-self-test"))]
+use crate::keyboard::Keyboard;
 use crate::{
     access::Mount,
     account_form::{Action, Form, Message, Page},
@@ -6,7 +8,6 @@ use crate::{
     accounts::{self, Service, Session},
     ext4::write::Device,
     framebuffer::Framebuffer,
-    keyboard::Keyboard,
     memory::FrameAllocator,
     serial,
     ui_clock::Clock,
@@ -18,6 +19,7 @@ pub fn run<D: Device>(
     now: u32,
     image: &[u8],
     timer: bool,
+    #[cfg(feature = "usb-input-self-test")] input: Option<crate::usb::Controller>,
 ) -> Result<(), &'static [u8]> {
     #[cfg(not(feature = "desktop-session-self-test"))]
     let _ = (image, timer);
@@ -27,8 +29,17 @@ pub fn run<D: Device>(
         let mut entropy = crate::account_entropy::HardwareEntropy::new();
         let mut authority = Service::open(mount, &mut entropy)?;
         let mut form = Form::new(authority.needs_setup()?);
+        #[cfg(not(feature = "usb-input-self-test"))]
         let mut keyboard = Keyboard::new()?;
+        #[cfg(feature = "usb-input-self-test")]
+        let mut input = input.ok_or(&b"native USB input unavailable"[..])?;
         let clock = Clock::new()?;
+        #[cfg(feature = "usb-input-self-test")]
+        let mut pointer = {
+            use crate::account_screen::Canvas;
+            let (w, h) = display.size();
+            crate::pointer::Pointer::new(w, h)
+        };
         let mut session: Option<Session> = None;
         #[cfg(feature = "desktop-session-self-test")]
         let mut desktop = crate::desktop::Desktop::new();
@@ -40,13 +51,43 @@ pub fn run<D: Device>(
         let mut logged_out = false;
         account_screen::background(display);
         account_screen::render(display, &form.view(), true);
+        #[cfg(feature = "usb-input-self-test")]
+        pointer.show(display);
         serial::write(if form.view().page == Page::Setup {
             b"sysVoid: account UI setup ready\r\n"
         } else {
             b"sysVoid: account UI login ready\r\n"
         });
         loop {
-            let Some(key) = keyboard.poll() else {
+            #[cfg(not(feature = "usb-input-self-test"))]
+            let event = keyboard.poll();
+            #[cfg(feature = "usb-input-self-test")]
+            let event = match input.poll()? {
+                Some(crate::usb::hid::Event::Key(key)) => {
+                    pointer.hide(display);
+                    Some(key)
+                }
+                Some(crate::usb::hid::Event::Pointer { dx, dy, buttons }) => {
+                    pointer.hide(display);
+                    let pressed = pointer.motion(dx, dy, buttons);
+                    if pressed {
+                        let hit = pointer.hit(form.view().page);
+                        if hit.is_some() {
+                            serial::write(b"sysVoid: USB pointer activated UI target\r\n");
+                        }
+                        pointer.show(display);
+                        if hit.is_some() {
+                            pointer.hide(display);
+                        }
+                        hit
+                    } else {
+                        pointer.show(display);
+                        None
+                    }
+                }
+                None => None,
+            };
+            let Some(key) = event else {
                 core::hint::spin_loop();
                 continue;
             };
@@ -66,10 +107,16 @@ pub fn run<D: Device>(
                         )?;
                         desktop.state = crate::desktop::State::Complete;
                         crate::desktop::render(display, form.view().name, desktop.state);
+                        #[cfg(feature = "usb-input-self-test")]
+                        pointer.show(display);
                         serial::write(b"sysVoid: desktop application completed and task resources released\r\n");
                         continue;
                     }
-                    crate::desktop::Action::None => continue,
+                    crate::desktop::Action::None => {
+                        #[cfg(feature = "usb-input-self-test")]
+                        pointer.show(display);
+                        continue;
+                    }
                     crate::desktop::Action::Logout => {}
                 }
             }
@@ -152,9 +199,13 @@ pub fn run<D: Device>(
             #[cfg(feature = "desktop-session-self-test")]
             if form.view().page == Page::Session {
                 crate::desktop::render(display, form.view().name, desktop.state);
+                #[cfg(feature = "usb-input-self-test")]
+                pointer.show(display);
                 continue;
             }
             account_screen::render(display, &form.view(), old != form.view().page);
+            #[cfg(feature = "usb-input-self-test")]
+            pointer.show(display);
         }
     })();
     drop(work);

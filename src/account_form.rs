@@ -9,6 +9,8 @@ pub enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Text(u8),
+    #[allow(dead_code)]
+    Focus(usize),
     Tab(bool),
     Backspace,
     Clear,
@@ -127,6 +129,7 @@ impl Form {
         }
         let fields = if self.page == Page::Setup { 4 } else { 3 };
         match key {
+            Key::Focus(index) if index < fields => self.focus = index,
             Key::Tab(back) => {
                 self.focus = if back {
                     (self.focus + fields - 1) % fields

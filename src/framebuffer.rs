@@ -173,6 +173,17 @@ impl crate::account_screen::Canvas for Framebuffer {
     fn size(&self) -> (usize, usize) {
         (self.width, self.height)
     }
+    fn get(&self, x: usize, y: usize) -> Option<[u8; 3]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let b = unsafe { self.base.add(y * self.stride + x).read_volatile() }.to_le_bytes();
+        Some(if self.blue_first {
+            [b[2], b[1], b[0]]
+        } else {
+            [b[0], b[1], b[2]]
+        })
+    }
     fn put(&mut self, x: usize, y: usize, rgb: [u8; 3]) {
         if x < self.width && y < self.height {
             unsafe {

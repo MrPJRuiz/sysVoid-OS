@@ -6,6 +6,8 @@ license = "Apache-2.0"
 publish = false
 
 [features]
+usb-input-self-test = ["desktop-session-self-test"]
+usb-input-preview = ["usb-input-self-test", "desktop-session-preview"]
 desktop-session-self-test = ["account-ui-self-test"]
 desktop-session-preview = ["desktop-session-self-test", "account-ui-preview"]
 account-ui-self-test = ["accounts-self-test"]

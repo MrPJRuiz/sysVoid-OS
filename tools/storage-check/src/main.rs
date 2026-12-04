@@ -26,10 +26,16 @@ mod handles;
 mod jbd2;
 #[path = "../../../src/keyboard.rs"]
 mod keyboard;
+#[path = "../../../src/pointer.rs"]
+mod pointer;
 #[path = "../../../src/splash.rs"]
 mod splash;
 #[path = "../../../src/storage_setup.rs"]
 mod storage_setup;
+#[path = "../../../src/usb/hid.rs"]
+mod usb_hid;
+#[path = "../../../src/usb/ring.rs"]
+mod usb_ring;
 #[path = "../../../src/user_buffer.rs"]
 mod user_buffer;
 use ext4::write::{Device, Filesystem};
