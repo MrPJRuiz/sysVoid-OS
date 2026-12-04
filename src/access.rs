@@ -82,6 +82,13 @@ impl<'s, 'd, D: Device> Mount<'s, 'd, D> {
             handles: &mut self.handles,
         }
     }
+    pub fn open_handles(&self) -> usize {
+        self.handles
+            .slots
+            .iter()
+            .filter(|slot| slot.file.is_some())
+            .count()
+    }
     /// The scheduler supplies a nonzero, non-reused task ID; never a user argument.
     pub fn task_access<'m, 'c>(
         &'m mut self,

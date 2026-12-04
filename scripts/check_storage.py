@@ -32,6 +32,8 @@ def main() -> None:
             *(("nvme-ext4-error", ["--ext4-damage", kind])
               for kind in ("superblock", "group", "inode", "directory")),
         ],
+        "file-syscall-self-test": [("file-syscalls-abort", []), ("file-syscalls", []), ("file-syscalls-groups", [])],
+        "file-syscall-preemption-self-test": [("file-syscalls-preemption", []), ("file-syscalls-preemption-groups", [])],
         "ext4-mutation-self-test": [("ext4-mutation", []), ("ext4-mutation-groups", [])],
         "nvme-write-self-test": [("nvme-write", []), ("nvme-write-guard", [])],
         "ext4-write-self-test": [("ext4-write", []), ("ext4-write-guard", [])],

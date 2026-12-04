@@ -188,3 +188,15 @@ fn switch_root(root: u64) {
         );
     }
 }
+
+impl crate::file_calls::UserMemory for UserPages {
+    fn validate(&self, address: u64, length: usize, write: bool) -> bool {
+        self.buffer_plan(address, length, write).is_some()
+    }
+    fn copy_in(&self, address: u64, out: &mut [u8]) -> bool {
+        self.copy_from_user(address, out)
+    }
+    fn copy_out(&mut self, address: u64, bytes: &[u8]) -> bool {
+        self.copy_to_user(address, bytes)
+    }
+}

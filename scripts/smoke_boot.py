@@ -44,7 +44,8 @@ JOURNAL_PUBLISH_FAILURES = {
     "ext4-journal-publish-guard": b"NVMe write fixture signature or guard-sector mismatch",
     "ext4-journal-publish-nonempty": b"JBD2 publish requires an empty disposable log",
 }
-MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups")
+FILE_CALL_MODES = ("file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
+MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
@@ -174,6 +175,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
         marker = ELF_REJECTED if mode == "rejected" else ELF_MISSING
         if marker in output and ELF_VALIDATED not in output and PAGING not in output:
             return "boot executable was rejected before userspace entry"
+    elif mode == "file-syscalls-abort":
+        if b"sysVoid: file-call NVMe controller quiesced" in output and b"sysVoid: file syscall test failed: unexpected ring-3 exit status" in output and COMPLETED_TASKS not in output and b"sysVoid: ring-3 file calls finished" not in output:
+            return "aborted ring-3 task released handles and quiesced NVMe without claiming completion"
     elif mode == "isolation":
         fault = USER_PAGE_FAULT.search(output)
         if ELF_VALIDATED in output and PAGING in output and USER_COPY in output and fault and int(fault[1], 16) and int(fault[2], 16):
@@ -218,6 +222,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             elif mode in ("ext4-journal-uncommitted", "ext4-journal-multi-uncommitted", "ext4-journal-prepare", "ext4-journal-prepare-multi"):
                 if JOURNAL_UNCOMMITTED in output:
                     return "uncommitted JBD2 transaction ignored, matching e2fsck"
+            elif mode in FILE_CALL_MODES:
+                if b"sysVoid: ring-3 file calls finished with task cleanup and quiesced NVMe" in output:
+                    if "preemption" not in mode or (b"1", b"preempted") in events:
+                        return "ring-3 file calls, pointer guards, task cleanup, and native NVMe passed"
             elif mode in MUTATION_MODES:
                 if b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed" in output and b"sysVoid: filesystem free ranges trimmed while allocation held exclusively" in output and b"sysVoid: external extent growth read replacement truncate release verified" in output and b"sysVoid: sparse holes zero exposure and 64-bit writes verified" in output and b"sysVoid: credential-bound file access and read-only mounts verified" in output and b"sysVoid: task-owned handles retained renamed and unlinked inodes until close" in output:
                     return "journaled filesystem operations passed through native NVMe and e2fsck"
@@ -294,7 +302,7 @@ def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
         disk.write(primary)
         make_fat32_fixture(disk, esp_start, esp_sectors, mode == "nvme-fat-error")
         if mode in ("nvme", "nvme-ext4-error", *JOURNAL_MODES) or write_mode:
-            ext4 = make_ext4_fixture(path.parent, root_sectors, ext4_damage if mode == "nvme-ext4-error" else None, groups=mode == "ext4-mutation-groups")
+            ext4 = make_ext4_fixture(path.parent, root_sectors, ext4_damage if mode == "nvme-ext4-error" else None, groups=mode in ("ext4-mutation-groups", "file-syscalls-groups", "file-syscalls-preemption-groups"))
             if ext4_trim:
                 candidate = make_ext4_trim_fixture(ext4, mode)
                 if mode == "ext4-trim-dirty":
@@ -601,7 +609,13 @@ def smoke(
             if mode not in ("exception", "missing"):
                 executable = boot.parent / "SYSVOID" / "BOOTCHK.ELF"
                 executable.parent.mkdir()
-                shutil.copyfile(program, executable)
+                if mode == "file-syscalls-abort":
+                    payload=program.read_bytes()
+                    marker=b"SYSVOID FILE ABORT AFTER UNLINK"+bytes(1)
+                    if payload.count(marker)!=1: raise SystemExit("Missing unique guest-abort test marker")
+                    executable.write_bytes(payload.replace(marker,marker[:-1]+bytes([1])))
+                else:
+                    shutil.copyfile(program, executable)
             boot_media = ["-drive", "format=raw,file=fat:rw:esp"]
         nvme_media = []
         expected_disk_digest = None
@@ -779,6 +793,8 @@ def main() -> None:
     expectation.add_argument("--expect-ext4-journal-retire", dest="mode", action="store_const",
                              const="ext4-journal-retire", help="Verify restart during journal retirement")
     for mode in JOURNAL_EXTRA:
+        expectation.add_argument(f"--expect-{mode}", dest="mode", action="store_const", const=mode)
+    for mode in FILE_CALL_MODES:
         expectation.add_argument(f"--expect-{mode}", dest="mode", action="store_const", const=mode)
     expectation.add_argument("--expect-ext4-mutation-groups", dest="mode", action="store_const", const="ext4-mutation-groups")
     expectation.add_argument("--expect-ext4-mutation", dest="mode", action="store_const", const="ext4-mutation")

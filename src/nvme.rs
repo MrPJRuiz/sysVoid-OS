@@ -434,6 +434,11 @@ fn verify_ext4_trim(
 fn run_storage_probe(
     registers: &Registers,
     frames: &mut FrameAllocator,
+    #[cfg(all(
+        feature = "file-syscall-self-test",
+        not(feature = "exception-self-test")
+    ))]
+    file_test: Option<(&[u8], bool)>,
 ) -> Result<(), &'static [u8]> {
     let capabilities = registers.read64(CAP);
     if capabilities & 0xffff < u64::from(DEPTH - 1)
@@ -558,6 +563,13 @@ fn run_storage_probe(
             not(feature = "ext4-journal-self-test")
         )))]
         let limit = None;
+        #[cfg(all(
+            feature = "file-syscall-self-test",
+            not(feature = "exception-self-test")
+        ))]
+        if let Some((image, timer)) = file_test {
+            return verify_file_calls(&mut blocks, root, partitions, limit, frames, image, timer);
+        }
         return verify_mutations(&mut blocks, root, partitions, limit);
     }
     #[cfg(all(
@@ -809,13 +821,22 @@ fn check_recovered_file(file: &[u8; 8193], replayed: bool) -> Result<(), &'stati
     Ok(())
 }
 
+#[cfg_attr(feature = "file-syscall-self-test", allow(dead_code))]
 pub fn verify_read(frames: &mut FrameAllocator, bar: Option<usize>) {
     let Some(base) = bar else {
         serial::write(b"sysVoid: QEMU NVMe probe found no supported controller\r\n");
         crate::halt();
     };
     let registers = Registers(base);
-    let result = run_storage_probe(&registers, frames);
+    let result = run_storage_probe(
+        &registers,
+        frames,
+        #[cfg(all(
+            feature = "file-syscall-self-test",
+            not(feature = "exception-self-test")
+        ))]
+        None,
+    );
     // The allocator retains all DMA pages, including after errors.
     let stopped = registers.disable();
     if let Err(reason) = result.and(stopped) {
@@ -1169,6 +1190,9 @@ fn verify_mutations(
             }
             user.close_task()?;
         }
+        if mount.open_handles() != 0 {
+            return Err(b"native task teardown left open handles");
+        }
     }
     fs.remove(b"private", NOW)?;
     serial::write(
@@ -1208,5 +1232,94 @@ fn verify_mutations(
     serial::write(
         b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed\r\n",
     );
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "file-syscall-self-test",
+    not(feature = "exception-self-test")
+))]
+pub fn verify_files(frames: &mut FrameAllocator, bar: Option<usize>, image: &[u8], timer: bool) {
+    let Some(base) = bar else {
+        serial::write(b"sysVoid: missing file-test NVMe controller\r\n");
+        crate::halt();
+    };
+    let registers = Registers(base);
+    let result = run_storage_probe(&registers, frames, Some((image, timer)));
+    let stopped = registers.disable();
+    if stopped.is_ok() {
+        serial::write(b"sysVoid: file-call NVMe controller quiesced\r\n");
+    }
+    if let Err(reason) = result.and(stopped) {
+        serial::write(b"sysVoid: file syscall test failed: ");
+        serial::write(reason);
+        serial::write(b"\r\n");
+        crate::halt();
+    }
+    if !crate::kernel_stack::verify() {
+        serial::write(b"sysVoid: file-call stack guard failed\r\n");
+        crate::halt();
+    }
+    serial::write(b"sysVoid: ring-3 file calls finished with task cleanup and quiesced NVMe\r\n");
+}
+#[cfg(all(
+    feature = "file-syscall-self-test",
+    not(feature = "exception-self-test")
+))]
+fn verify_file_calls(
+    io: &mut BlockIo<'_>,
+    root: gpt::Partition,
+    partitions: gpt::Partitions,
+    trim_limit: Option<u32>,
+    frames: &mut FrameAllocator,
+    image: &[u8],
+    timer: bool,
+) -> Result<(), &'static [u8]> {
+    let scratch = write_fixture_partition(partitions)?;
+    check_scratch(io, scratch, &[0x69; 512])?;
+    let mut device = MountedNvme {
+        io,
+        partition: root,
+        trim_limit,
+    };
+    let mut fs = ext4::write::Filesystem::open(&mut device)?;
+    const NOW: u32 = 1_796_342_400;
+    fs.create(b"calls", true, 0, 0, 0o777, NOW)?;
+    for (path, uid) in [(b"calls/user1.dat", 1000), (b"calls/user2.dat", 1001)] {
+        fs.create(path, false, uid, uid, 0o600, NOW)?;
+        fs.write_at(path, 0, b"seeddata", NOW)?;
+    }
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        let identities = [
+            (1, crate::access::Credentials::new(1000, 1000, &[], 0o077)?),
+            (2, crate::access::Credentials::new(1001, 1001, &[], 0o077)?),
+        ];
+        let mut service = crate::file_calls::Files::new(&mut mount, &identities, NOW)?;
+        crate::userspace::run_with_service(frames, image, timer, &mut service)?;
+        if service.successes.iter().any(|&n| n == 0)
+            || service.faults < 8
+            || service.rejected < 4
+            || service.closed_tasks != 2
+            || service.handles_remaining() != 0
+        {
+            return Err(b"incomplete guest file-call coverage or task cleanup");
+        }
+    }
+    for path in [
+        b"calls/user1.dat",
+        b"calls/user2.dat",
+        b"calls/move1.dat",
+        b"calls/move2.dat",
+    ] {
+        if fs.metadata(path).is_ok() {
+            return Err(b"guest file namespace cleanup failed");
+        }
+    }
+    fs.remove(b"calls", NOW)?;
+    fs.sync()?;
+    drop(fs);
+    ext4::write::Filesystem::open_read_only(&mut device)?;
+    check_scratch(io, scratch, &[0x69; 512])?;
     Ok(())
 }

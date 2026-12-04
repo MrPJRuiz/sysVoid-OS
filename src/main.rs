@@ -15,6 +15,12 @@ mod exceptions;
 mod ext4;
 #[cfg(feature = "nvme-self-test")]
 mod fat32;
+#[cfg(not(feature = "exception-self-test"))]
+#[cfg_attr(
+    not(feature = "file-syscall-self-test"),
+    allow(dead_code, unused_imports)
+)]
+mod file_calls;
 mod framebuffer;
 #[cfg(feature = "nvme-self-test")]
 mod gpt;
@@ -125,7 +131,13 @@ fn kernel_main(
     } else {
         serial::write(b"sysVoid: no supported GOP framebuffer at 1920x1080 or higher\r\n");
     }
-    #[cfg(feature = "nvme-self-test")]
+    #[cfg(all(
+        feature = "nvme-self-test",
+        any(
+            not(feature = "file-syscall-self-test"),
+            feature = "exception-self-test"
+        )
+    ))]
     nvme::verify_read(&mut frames, nvme_bar);
     if !kernel_stack::verify() {
         serial::write(b"sysVoid: bootstrap stack guard failed\r\n");
@@ -145,7 +157,15 @@ fn kernel_main(
 
     #[cfg(not(feature = "exception-self-test"))]
     match executable {
-        Ok(image) => userspace::run(&mut frames, image, timer_verified),
+        Ok(image) => {
+            #[cfg(feature = "file-syscall-self-test")]
+            {
+                nvme::verify_files(&mut frames, nvme_bar, image, timer_verified);
+                halt();
+            }
+            #[cfg(not(feature = "file-syscall-self-test"))]
+            userspace::run(&mut frames, image, timer_verified)
+        }
         Err(error) => {
             use boot_file::ReadError;
             serial::write(b"sysVoid: could not read boot executable");

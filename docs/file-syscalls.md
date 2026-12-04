@@ -1,46 +1,81 @@
-# Next integration: file calls from ring 3
+# Development file-call ABI
 
-This is an implementation handoff, not an exposed or stable ABI. The current ring-3 handler accepts exit, the arithmetic probe, and yield. File operations are implemented only through the tested kernel-facing `access::Mount` and task sessions.
+The prototype now executes file calls from the external ring-3 ELF through the credential-bound mount service. This is an experimental sysVoid ABI, not the Linux or POSIX syscall ABI. Normal preview builds have no mounted file service and return `Unavailable` for these calls. Storage writes remain gated to the named, explicitly marked disposable QEMU fixture in the file-call self-test builds.
 
-## Ownership and execution
+## Registers and results
 
-Keep the filesystem, native controller queues, DMA frames, mount, and handle table alive for the entire userspace run. The current native storage probe returns after its test and quiesces its controller; its temporary `BlockIo` cannot simply be stored as a dangling global pointer. Introduce a service parameter whose Rust lifetime spans the scheduler instead. Keep controller allocation below the task allocator checkpoint, and quiesce it before any DMA frame can be reclaimed.
+Invoke `int 0x80` with the operation number in RAX. The four argument registers are RDI, RSI, RDX, and R10. The return value is in RAX, with a separate status in RDX; callers must check status before interpreting the value. This preserves the complete unsigned 64-bit token/offset space without confusing a valid high-bit token with an error. Ignore RAX when status is nonzero. Calls 1–3 retain their existing exit/arithmetic/yield probe behavior.
 
-File requests must execute on the owned kernel stack. The ring-0 interrupt transition stack is only 16 KiB; the filesystem's journal/extent operations need substantially more. The interrupt handler should validate call origin and return a distinct scheduler action for a file request. After restoring the kernel page-table root, the scheduler services the saved request, updates the saved return registers, and resumes the task. Do not invoke the filesystem directly on the transition stack.
+| Status | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Unsupported operation/mode/origin or invalid transfer size |
+| 2 | Invalid, inaccessible, or non-writable user buffer |
+| 3 | File operation failed: access, token, namespace, capacity, or I/O error |
+| 4 | No file service is available |
 
-Obtain the task ID and credentials from the running kernel task, never from argument registers. The scheduler must call `close_task` before releasing that task's pages, changing its authenticated identity, or reusing its ID. The existing mount tokens are opaque 64-bit values local to that mount; they are not small POSIX descriptors and do not implement inheritance or descriptor passing.
+These coarse statuses do not provide a full errno interface. Invalid handles, denied access, missing paths, and storage errors currently share status 3. Unknown calls fail without inspecting pointers. Unsupported open modes and seek origins are rejected before performing their operation. Path syntax is validated by the credential layer after copying the byte string.
 
-## Copy and authorization order
+| RAX | Operation | RDI | RSI | RDX input | R10 | Successful RAX |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10 | Open existing file | Path pointer | Path byte count | Mode | Unused | Opaque mount token |
+| 11 | Read | Token | Writable buffer | Byte count | Unused | Bytes copied |
+| 12 | Write | Token | Readable buffer | Byte count | Unused | Bytes committed |
+| 13 | Seek | Token | Absolute offset or signed delta | Origin | Unused | New offset |
+| 14 | Close | Token | Unused | Unused | Unused | 0 |
+| 15 | Truncate | Token | New length | Unused | Unused | 0 |
+| 16 | Remove name | Path pointer | Path byte count | Unused | Unused | 0 |
+| 17 | Rename name | Old path pointer | Old byte count | New path pointer | New byte count | 0 |
+| 18 | Metadata | Token | Writable output | Exactly 32 | Unused | 32 |
+| 19 | Synchronize | Token | Unused | Unused | Unused | 0 |
 
-For a pathname request, validate its byte count, copy at most 1,024 bytes through `UserPages::copy_from_user`, then pass the resulting kernel slice to the credential session. No user pointer should reach a filesystem routine. Existing path validation rejects absolute paths, empty components, dot/dotdot, NUL, excessive depth, and oversized components.
+Open modes are 0 read, 1 write, 2 read/write, 3 append, and 4 read/append. Open does not create or truncate a file. Seek origins are 0 absolute, 1 current, and 2 EOF; deltas for current/EOF are signed two's-complement 64-bit values. Invalid underflow, overflow, or offsets above the supported logical file limit leave the offset unchanged. Truncate does not move the offset. Close invalidates the token even if deferred reclamation reports an I/O error; do not retry it as though it still identified the old file. Unused argument registers are ignored.
 
-For writes, copy at most 4 KiB into an initialized kernel buffer before calling `write_file`. For reads, preflight the entire destination as writable before reading the file or advancing its offset. Read into an initialized kernel buffer and copy only the successfully returned byte count. Add a public preflight helper around the existing private buffer plan; task mappings must remain pinned between preflight and copy. Failed pointer checks must not allocate a handle, change an offset, mutate storage, or partially fill a destination.
+## Buffer and metadata layout
 
-Handle lookup verifies the token generation, task ID, and user ID. Rights come from open; subsequent pathname permission changes do not revoke the open description. Append selects EOF inside the exclusive mount borrow. A truncate request leaves the current offset unchanged. Close invalidates its token even if deferred orphan cleanup reports an I/O error; callers must not retry it as though it still identified the old file.
+Pathnames contain 1–1,024 explicit bytes and need no NUL terminator. Existing path rules reject absolute paths, empty components, dot/dotdot, embedded NUL, excessive depth, and oversized components. File transfers accept at most 4 KiB; zero-byte transfers do not dereference the pointer but still validate the handle and access mode.
 
-## Development call set
+The dispatcher copies path/write inputs into initialized kernel buffers. For reads and metadata it preflights the complete writable destination before reading storage or advancing an offset, then copies only the successfully returned bytes. EOF leaves the rest of the user's buffer unchanged. User page tables and frames remain pinned between validation and copy. No submitted pointer reaches the filesystem backend directly.
 
-Assign numbers and freeze their encoding only with the implementation and guest tests. Keep the existing three probe calls intact. The first file-call set should expose:
+The metadata record uses little-endian integers and explicit byte encoding; it does not expose Rust struct padding.
 
-| Operation | Inputs | Successful result |
+| Byte offset | Size | Field |
 | --- | --- | --- |
-| Open existing file | Path bytes, read/write/append mode | Opaque mount token |
-| Read | Token, writable buffer, count | Bytes copied |
-| Write | Token, readable buffer, count | Bytes committed |
-| Seek | Token, origin, signed delta or absolute offset | New offset |
-| Truncate | Token, new length | Completion |
-| Metadata | Token, fixed-layout output buffer | Initialized metadata record |
-| Synchronize | Token | Completion |
-| Close | Token | Completion |
-| Remove name | Path bytes | Completion |
-| Rename name | Two path byte strings | Completion |
+| 0 | 4 | User ID |
+| 4 | 4 | Group ID |
+| 8 | 2 | Permission mode |
+| 10 | 2 | Link count |
+| 12 | 4 | Zero, reserved |
+| 16 | 8 | Logical size |
+| 24 | 4 | Type: 1 regular, 2 directory |
+| 28 | 4 | Record version, currently 1 |
 
-Use an explicit error encoding with no collision with valid tokens or offsets. Unknown calls and unsupported flags must fail without interpreting pointers. Every metadata record must have a documented layout and zero-initialized padding. Creation and directory enumeration can follow once their atomicity, output encoding, and error behavior are defined; the existing path API must not be presented as a finished userspace interface.
+Only regular-file handles are currently exposed. Creation, directory handles/enumeration, duplicate/shared descriptions, inheritance, descriptor passing, asynchronous I/O, libc integration, and a stable application SDK remain pending.
 
-## Required guest checks
+## Execution and lifetime
 
-Extend a separate filesystem test ELF or an explicitly gated branch of the boot-check ELF. Use the named disposable QEMU write fixture and precreated per-user files; normal preview builds must continue to leave physical disks untouched. Test two tasks under distinct trusted test credentials and a shared mount. These credentials are fixtures, not authenticated local accounts.
+The ring-0 interrupt handler validates call origin and returns a file-request scheduler action without running filesystem code. The scheduler restores its kernel page-table root and performs the request on the owned kernel stack, not the 16 KiB interrupt transition stack. It updates the saved result registers and resumes the task through the ordinary context-switch path.
 
-The guest must exercise valid reads/writes, independent offsets, append, rename/unlink lifetime, last-close reclamation, task-exit cleanup, and rejection of another task's token. Submit supervisor aliases, code-page destinations, guard-page crossings, overflowing ranges, invalid lengths, stale tokens, and unsupported flags. Check that rejected calls preserve output buffers, offsets, and the disk. Run both cooperative and timer-preempted scheduling, then independently inspect the image with e2fsprogs and verify that all bytes outside the root partition remain unchanged.
+The service receives trusted task IDs and a bounded kernel-owned credential registry. User argument registers cannot select an identity. The native tests use distinct fixture user IDs; this is not a persistent account database or authenticated login. The service also receives its mutation timestamp from trusted setup. The reproducible tests use a fixed epoch; an RTC/time service is not implemented yet.
 
-Physical NVMe qualification, controller timeout recovery, installed-account authentication, and a production mount service remain separate prerequisites for enabling this on real installations.
+The native controller queues, DMA frames, filesystem, mount, handle table, and registry stay alive through the userspace scheduler call using ordinary Rust borrows. Controller allocations precede the task allocator checkpoint. The scheduler closes each task's handles before its pages can be reclaimed or its identity reused. On a guest/service error it returns through mount cleanup and controller shutdown; retained DMA pages are not reclaimed. Fatal CPU exceptions still halt with pages retained.
+
+The file-call self-test starts a live service after the boot timer probe, verifies successful task teardown, checks that no handles remain, removes its test directory, remounts the resulting filesystem read-only, and quiesces the controller. It verifies the kernel-stack boundary canary afterward. The default boot continues to use the unavailable service and leaves physical disks untouched.
+
+## Verification
+
+```sh
+uv run --no-project python scripts/check_file_calls.py
+uv run --no-project python scripts/check_storage.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" \
+  --qemu "$SYSVOID_QEMU" --case file-syscalls --case file-syscalls-groups \
+  --case file-syscalls-preemption --case file-syscalls-preemption-groups \
+  --case file-syscalls-abort
+```
+
+The latest complete native storage run passes 50 cases, including the file-call matrix and abort path. All ten hosted suites pass their quick checks; separate normal boot, supervisor isolation, and timer-preemption checks also pass.
+
+The host runs the real dispatcher with a permission-aware memory model. It checks whole-range preflight, invalid lengths/flags/tasks, no offset advance after a bad buffer, EOF copies, initialized metadata padding, unchanged neighboring files, and orphan reclamation after task teardown.
+
+The external guest ELF checks successful operations, private user files, another task's token, closed tokens, code-page destinations, supervisor aliases, guard/out-of-range buffers, integer overflow, append/seek, rename/unlink lifetime, metadata, synchronization, and exit with an intentionally open unlinked file. The matrix uses one and eight allocation groups under cooperative and timer-preempted scheduling. A negative variant aborts after unlink and proves mount cleanup and controller quiescence without reporting task completion. The host runs e2fsck and verifies every byte outside the root partition after each case.
+
+Physical NVMe qualification, controller timeout recovery, installed-account authentication, and a production mount service remain prerequisites for enabling this on real installations.

@@ -1,6 +1,8 @@
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 
+use crate::file_calls::{Request, Service};
+
 use crate::{
     elf::Executable, memory::FrameAllocator, paging::UserPages, serial, timer::SliceTimer,
 };
@@ -86,7 +88,7 @@ struct Context {
 }
 
 impl Context {
-    fn new(pages: &UserPages, input: u64, probe: bool, timer_enabled: bool) -> Self {
+    fn new(pages: &UserPages, input: u64, probe: bool, timer_enabled: bool, files: bool) -> Self {
         let mut fx = [0; 512];
         fx[..2].copy_from_slice(&0x037f_u16.to_le_bytes());
         fx[24..28].copy_from_slice(&0x1f80_u32.to_le_bytes());
@@ -99,6 +101,8 @@ impl Context {
                 rsp: pages.stack_top,
                 ss: u64::from(USER_DATA),
                 rdi: input,
+                r8: u64::from(files),
+                r9: if files { pages.supervisor_alias } else { 0 },
                 rdx: u64::from(cfg!(feature = "preemption-self-test") && input == 41),
                 rsi: if probe { pages.supervisor_alias } else { 0 },
                 ..Registers::default()
@@ -144,6 +148,7 @@ impl Task {
         id: u64,
         input: u64,
         timer_enabled: bool,
+        files: bool,
     ) -> Option<Self> {
         let mut pages = UserPages::build(frames, program)?;
         let address = pages.stack_top - 32;
@@ -169,6 +174,7 @@ impl Task {
             input,
             cfg!(feature = "user-isolation-self-test"),
             timer_enabled,
+            files,
         );
         Some(Self {
             pages,
@@ -179,7 +185,11 @@ impl Task {
         })
     }
 
-    fn dispatch(&mut self, timer: Option<&SliceTimer>) {
+    fn dispatch(
+        &mut self,
+        timer: Option<&SliceTimer>,
+        service: &mut impl Service,
+    ) -> Result<(), &'static [u8]> {
         self.pages.activate();
         if let Some(timer) = timer {
             timer.arm();
@@ -196,16 +206,28 @@ impl Task {
                 serial::write(b"\r\n");
                 if self.context.registers.rax != self.expected_status {
                     serial::write(b"sysVoid: unexpected ring-3 exit status\r\n");
-                    crate::halt();
+                    return Err(b"unexpected ring-3 exit status");
                 }
+                service.close_task(self.id)?;
                 self.finished = true;
             }
             2 => {
                 self.log(b" yielded\r\n");
             }
             3 => self.log(b" preempted\r\n"),
-            _ => crate::halt(),
+            4 => {
+                let r = &self.context.registers;
+                let request = Request {
+                    operation: r.rax,
+                    args: [r.rdi, r.rsi, r.rdx, r.r10],
+                };
+                let reply = service.call(self.id, &mut self.pages, request);
+                self.context.registers.rax = reply.value;
+                self.context.registers.rdx = reply.status as u64;
+            }
+            _ => return Err(b"unknown userspace scheduler action"),
         }
+        Ok(())
     }
 
     fn log(&self, message: &[u8]) {
@@ -215,10 +237,27 @@ impl Task {
     }
 }
 
+#[cfg_attr(feature = "file-syscall-self-test", allow(dead_code))]
 pub fn run(frames: &mut FrameAllocator, image: &[u8], timer_verified: bool) -> ! {
+    if let Err(error) = run_with_service(
+        frames,
+        image,
+        timer_verified,
+        &mut crate::file_calls::Unavailable,
+    ) {
+        serial::write(error);
+    }
+    crate::halt()
+}
+pub fn run_with_service(
+    frames: &mut FrameAllocator,
+    image: &[u8],
+    timer_verified: bool,
+    service: &mut impl Service,
+) -> Result<(), &'static [u8]> {
     let Some(program) = Executable::parse(image) else {
         serial::write(b"sysVoid: rejected boot executable ELF\r\n");
-        crate::halt();
+        return Err(b"rejected boot executable ELF");
     };
     serial::write(b"sysVoid: validated external x86-64 ELF\r\n");
     install_segments();
@@ -232,15 +271,15 @@ pub fn run(frames: &mut FrameAllocator, image: &[u8], timer_verified: bool) -> !
     let checkpoint = frames.checkpoint();
     let first_root = {
         let (Some(first), Some(second)) = (
-            Task::new(frames, &program, 1, 41, timer.is_some()),
-            Task::new(frames, &program, 2, 6, timer.is_some()),
+            Task::new(frames, &program, 1, 41, timer.is_some(), service.enabled()),
+            Task::new(frames, &program, 2, 6, timer.is_some(), service.enabled()),
         ) else {
             serial::write(b"sysVoid: could not construct two userspace address spaces\r\n");
-            crate::halt();
+            return Err(b"could not construct userspace address spaces");
         };
         if first.pages.supervisor_alias == second.pages.supervisor_alias {
             serial::write(b"sysVoid: tasks received overlapping code frames\r\n");
-            crate::halt();
+            return Err(b"overlapping userspace code frames");
         }
         let first_root = first.pages.root_address();
         let mut first_stack = [0; 32];
@@ -255,7 +294,7 @@ pub fn run(frames: &mut FrameAllocator, image: &[u8], timer_verified: bool) -> !
             || second_stack != [2; 32]
         {
             serial::write(b"sysVoid: user buffer copies crossed task address spaces\r\n");
-            crate::halt();
+            return Err(b"user buffer address-space isolation failed");
         }
         serial::write(
             b"sysVoid: checked user buffer copies and invalid-pointer isolation verified\r\n",
@@ -264,7 +303,7 @@ pub fn run(frames: &mut FrameAllocator, image: &[u8], timer_verified: bool) -> !
         serial::write(b"sysVoid: switched to kernel-owned page-table roots for two tasks\r\n");
         while tasks.iter().any(|task| !task.finished) {
             for task in tasks.iter_mut().filter(|task| !task.finished) {
-                task.dispatch(timer.as_ref());
+                task.dispatch(timer.as_ref(), service)?;
             }
         }
         first_root
@@ -277,10 +316,10 @@ pub fn run(frames: &mut FrameAllocator, image: &[u8], timer_verified: bool) -> !
         .is_none_or(|frame| frame.address() != first_root)
     {
         serial::write(b"sysVoid: could not reuse reclaimed task frames\r\n");
-        crate::halt();
+        return Err(b"could not reuse reclaimed task frames");
     }
     serial::write(b"sysVoid: completed two cooperative ring-3 tasks with reclaimed frames\r\n");
-    crate::halt()
+    Ok(())
 }
 
 fn install_segments() {
@@ -350,8 +389,10 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
             registers.rax = 0;
             2 // Yield to the scheduler.
         }
+        crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
+            registers.rdx = crate::file_calls::Status::Invalid as u64;
             0
         }
     }

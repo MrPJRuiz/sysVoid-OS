@@ -92,4 +92,4 @@ uv run --no-project python scripts/check_buffers.py
 
 The host suite checks permission failures at every level, unaligned spans, unmapped second pages, size/address boundaries, unsupported huge pages, leaf PAT/NX bits, and empty transfers. Before either ring-3 task runs, the kernel tests copying its private stack, refusal to write its code page, rejection of supervisor aliases and guard/out-of-range pointers without changing outputs, and isolation of the two tasks' stack contents. The boot harness requires the success marker for normal and isolation/preemption tests.
 
-File syscalls and authenticated task credentials are still pending. These helpers provide the memory-copy boundary needed to implement them; they do not expose storage to applications by themselves.
+These helpers now form the memory-copy boundary for the [development file-call service](file-syscalls.md). The gated native test invokes that service from ring 3 using trusted fixture identities. Persistent account authentication, a production mount service, and a stable application ABI remain pending.

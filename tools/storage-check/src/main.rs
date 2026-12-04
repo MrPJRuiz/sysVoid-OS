@@ -2,8 +2,12 @@
 #![allow(dead_code)]
 #[path = "../../../src/access.rs"]
 mod access;
+#[path = "calls.rs"]
+mod calls;
 #[path = "../../../src/ext4.rs"]
 mod ext4;
+#[path = "../../../src/file_calls.rs"]
+mod file_calls;
 #[path = "../../../src/gpt.rs"]
 mod gpt;
 #[path = "handles.rs"]
@@ -123,6 +127,7 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     let now = 1_796_342_400;
     let path = || args.get(1).map(|s| s.as_bytes()).unwrap_or(b"");
     match args.first().map(String::as_str).unwrap_or("check") {
+        "calls-test" => calls::run(&mut fs)?,
         "check" => {}
         "check-ro" => {
             if !fs.is_read_only()
