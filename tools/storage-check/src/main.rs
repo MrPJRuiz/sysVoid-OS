@@ -14,6 +14,8 @@ mod gpt;
 mod handles;
 #[path = "../../../src/jbd2.rs"]
 mod jbd2;
+#[path = "../../../src/storage_setup.rs"]
+mod storage_setup;
 #[path = "../../../src/user_buffer.rs"]
 mod user_buffer;
 use ext4::write::{Device, Filesystem};
@@ -107,8 +109,7 @@ impl Device for Disk {
     }
 }
 fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
-    let read_only = args.first().is_some_and(|s| s == "check-ro")
-        || args.first().is_some_and(|s| s == "handles-ro")
+    let read_only = args.first().is_some_and(|s| s.ends_with("-ro"))
         || (args.first().is_some_and(|s| s == "as") && args.get(5).is_some_and(|s| s == "ro"));
     let mut fs = if read_only {
         Filesystem::open_read_only(disk)?
@@ -128,6 +129,97 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     let path = || args.get(1).map(|s| s.as_bytes()).unwrap_or(b"");
     match args.first().map(String::as_str).unwrap_or("check") {
         "calls-test" => calls::run(&mut fs)?,
+        "prepare-accounts" | "prepare-accounts-ro" => {
+            let mut mount = access::Mount::new(&mut fs, false);
+            storage_setup::prepare(&mut mount, now)?;
+        }
+        "reserve-test" => {
+            let mut mount = access::Mount::new(&mut fs, false);
+            storage_setup::prepare_home(&mut mount, 1000, 1000, now)?;
+            let credentials = access::Credentials::new(1000, 1000, &[], 0o077)?;
+            let mut user = mount.task_access(91, &credentials)?;
+            if args[1] == "blocks" {
+                user.create(b"home/1000/filler", false, 0o600, now)?;
+                let mut offset = 0;
+                loop {
+                    match user.write_at(b"home/1000/filler", offset, &[0x56; 4096], now) {
+                        Ok(4096) => offset += 4096,
+                        Err(error) if error == b"filesystem system block reserve reached" => break,
+                        _ => return Err(b"unexpected data reserve result"),
+                    }
+                }
+                let descriptor = user.open(b"home/1000/filler", access::OpenMode::ReadWrite)?;
+                user.seek_file(descriptor, access::Seek::Start(offset))?;
+                if user.write_file(descriptor, &[0x56; 4096], now)
+                    != Err(b"filesystem system block reserve reached" as &[u8])
+                {
+                    return Err(b"file handle bypassed system reserve");
+                }
+                user.seek_file(descriptor, access::Seek::Start(0))?;
+                if user.write_file(descriptor, &[0x56; 4096], now)? != 4096 {
+                    return Err(b"reserve blocked an allocated-block overwrite");
+                }
+                user.close_file(descriptor)?;
+            } else {
+                for index in 0..100000 {
+                    let name = format!("home/1000/filler-{index}");
+                    match user.create(name.as_bytes(), false, 0o600, now) {
+                        Ok(()) => {}
+                        Err(error) if error == b"filesystem system inode reserve reached" => break,
+                        _ => return Err(b"unexpected inode reserve result"),
+                    }
+                    if index == 99999 {
+                        return Err(b"inode reserve was never reached");
+                    }
+                }
+            }
+            storage_setup::replace_private(&mut mount, b"users.db", &[0x87; 65536], now)?;
+            storage_setup::prepare_home(&mut mount, 1001, 1001, now)?;
+            storage_setup::verify(&mut mount)?;
+        }
+        "prepare-home" => {
+            let uid = args[1].parse().map_err(|_| &b"invalid home uid"[..])?;
+            let gid = args[2].parse().map_err(|_| &b"invalid home gid"[..])?;
+            let mut mount = access::Mount::new(&mut fs, false);
+            storage_setup::prepare_home(&mut mount, uid, gid, now)?;
+        }
+        "maintain-accounts" => {
+            let mut mount = access::Mount::new(&mut fs, false);
+            let mut maintenance = storage_setup::Maintenance::new();
+            let utc: u64 = args[1]
+                .parse()
+                .map_err(|_| &b"invalid maintenance time"[..])?;
+            assert_eq!(
+                maintenance.run(&mut mount, utc, false)?,
+                storage_setup::MaintenanceResult::Busy
+            );
+            println!("{:?}", maintenance.run(&mut mount, utc, true)?);
+            assert_eq!(
+                maintenance.run(&mut mount, utc + 1, true)?,
+                storage_setup::MaintenanceResult::Throttled
+            );
+            assert_eq!(
+                maintenance.run(&mut mount, utc - 1, true)?,
+                storage_setup::MaintenanceResult::ClockBackwards
+            );
+        }
+        "verify-accounts" | "verify-accounts-ro" => {
+            let mut mount = access::Mount::new(&mut fs, false);
+            storage_setup::verify(&mut mount)?;
+        }
+        "replace-account" | "replace-account-ro" => {
+            let data =
+                std::fs::read(&args[2]).map_err(|_| &b"account test input read failed"[..])?;
+            let mut mount = access::Mount::new(&mut fs, false);
+            storage_setup::replace_private(&mut mount, args[1].as_bytes(), &data, now)?;
+        }
+        "read-account" | "read-account-ro" => {
+            let mut mount = access::Mount::new(&mut fs, false);
+            let mut data = vec![0; storage_setup::MAX_RECORD];
+            let size = storage_setup::read_private(&mut mount, args[1].as_bytes(), &mut data)?;
+            std::fs::write(&args[2], &data[..size])
+                .map_err(|_| &b"account test output write failed"[..])?;
+        }
         "check" => {}
         "check-ro" => {
             if !fs.is_read_only()

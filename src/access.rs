@@ -63,6 +63,7 @@ pub struct Mount<'s, 'd, D: Device> {
     fs: &'s mut Filesystem<'d, D>,
     read_only: bool,
     handles: handles::Table,
+    epoch: u64,
 }
 impl<'s, 'd, D: Device> Mount<'s, 'd, D> {
     pub fn new(fs: &'s mut Filesystem<'d, D>, read_only: bool) -> Self {
@@ -71,6 +72,7 @@ impl<'s, 'd, D: Device> Mount<'s, 'd, D> {
             fs,
             read_only,
             handles: handles::Table::new(),
+            epoch: 1,
         }
     }
     pub fn access<'m, 'c>(&'m mut self, credentials: &'c Credentials) -> Access<'m, 'd, 'c, D> {
@@ -80,7 +82,11 @@ impl<'s, 'd, D: Device> Mount<'s, 'd, D> {
             read_only: self.read_only,
             task: None,
             handles: &mut self.handles,
+            epoch: &mut self.epoch,
         }
+    }
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
     pub fn open_handles(&self) -> usize {
         self.handles
@@ -104,6 +110,7 @@ impl<'s, 'd, D: Device> Mount<'s, 'd, D> {
             read_only: self.read_only,
             task: Some(task),
             handles: &mut self.handles,
+            epoch: &mut self.epoch,
         })
     }
 }
@@ -125,6 +132,7 @@ pub struct Access<'s, 'd, 'c, D: Device> {
     read_only: bool,
     task: Option<u64>,
     handles: &'s mut handles::Table,
+    epoch: &'s mut u64,
 }
 impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
     fn writable(&self) -> Result<()> {
@@ -192,6 +200,9 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
     }
     fn mutation_parent(&mut self, path: &[u8]) -> Result<Metadata> {
         self.writable()?;
+        if *self.epoch == u64::MAX {
+            return Err(b"namespace epoch exhausted");
+        }
         let parent = self.parent(path)?;
         self.credentials.allow(&parent, 3)?;
         Ok(parent)
@@ -206,6 +217,10 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
         } else {
             Ok(())
         }
+    }
+    /// Directory cursors are scoped to this mount and namespace epoch.
+    pub fn namespace_epoch(&self) -> u64 {
+        *self.epoch
     }
     pub fn metadata(&mut self, path: &[u8]) -> Result<Metadata> {
         self.entry(path)
@@ -236,7 +251,9 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
             return Err(b"not a regular file");
         }
         self.credentials.allow(&metadata, 2)?;
-        self.fs.write_at(path, offset, data, now)
+        self.fs.allocation_policy(self.credentials.uid == 0, |fs| {
+            fs.write_at(path, offset, data, now)
+        })
     }
     pub fn truncate(&mut self, path: &[u8], size: u64, now: u32) -> Result<()> {
         self.writable()?;
@@ -252,20 +269,26 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
         if mode & !0o1777 != 0 || (!directory && mode & 0o1000 != 0) {
             return Err(b"unsupported creation mode");
         }
-        self.fs.create(
-            path,
-            directory,
-            self.credentials.uid,
-            self.credentials.gid,
-            mode & !self.credentials.umask,
-            now,
-        )
+        self.fs.allocation_policy(self.credentials.uid == 0, |fs| {
+            fs.create(
+                path,
+                directory,
+                self.credentials.uid,
+                self.credentials.gid,
+                mode & !self.credentials.umask,
+                now,
+            )
+        })?;
+        *self.epoch += 1;
+        Ok(())
     }
     pub fn remove(&mut self, path: &[u8], now: u32) -> Result<()> {
         let parent = self.mutation_parent(path)?;
         let metadata = self.fs.metadata(path)?;
         self.sticky(&parent, &metadata)?;
-        self.fs.remove(path, now)
+        self.fs.remove(path, now)?;
+        *self.epoch += 1;
+        Ok(())
     }
     pub fn rename(&mut self, old: &[u8], new: &[u8], now: u32) -> Result<()> {
         // Validate both paths before looking anything up.
@@ -283,7 +306,10 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
         if metadata.directory && Self::parent_path(old) != Self::parent_path(new) {
             self.credentials.allow(&metadata, 2)?;
         }
-        self.fs.rename(old, new, now)
+        self.fs
+            .allocation_policy(self.credentials.uid == 0, |fs| fs.rename(old, new, now))?;
+        *self.epoch += 1;
+        Ok(())
     }
     /// Owner-only hard links prevent linking another user's sensitive inode.
     pub fn link(&mut self, old: &[u8], new: &[u8], now: u32) -> Result<()> {
@@ -294,7 +320,10 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
             return Err(DENIED);
         }
         self.mutation_parent(new)?;
-        self.fs.link(old, new, now)
+        self.fs
+            .allocation_policy(self.credentials.uid == 0, |fs| fs.link(old, new, now))?;
+        *self.epoch += 1;
+        Ok(())
     }
     pub fn chmod(&mut self, path: &[u8], mode: u16, now: u32) -> Result<()> {
         self.writable()?;
@@ -327,6 +356,12 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
         if self.credentials.uid != 0 {
             return Err(DENIED);
         }
+        // Maintenance can publish private names before a later error. Invalidate
+        // cursors conservatively before entering that multi-transaction operation.
+        *self.epoch = self
+            .epoch
+            .checked_add(1)
+            .ok_or(b"namespace epoch exhausted" as &[u8])?;
         self.fs.trim_if_due(now)
     }
 }

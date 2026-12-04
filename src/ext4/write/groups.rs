@@ -446,6 +446,12 @@ impl<D: Device> Filesystem<'_, D> {
         self.finish_map(&map, if allocate { -1 } else { 1 })
     }
     pub(super) fn allocate_inode(&mut self, preferred: u32) -> Result<u32> {
+        if self.enforce_reserve {
+            let slot = self.edit(0)?;
+            if dword(&self.pages[slot], 1024 + 0x10) <= 8 {
+                return Err(b"filesystem system inode reserve reached");
+            }
+        }
         let first_group = (preferred - 1) / self.volume.inodes_per_group;
         for step in 0..self.groups() {
             let group = (first_group + step) % self.groups();
@@ -469,6 +475,17 @@ impl<D: Device> Filesystem<'_, D> {
         Err(b"no free inodes")
     }
     pub(super) fn allocate_block(&mut self, preferred: u64) -> Result<u64> {
+        if self.enforce_reserve {
+            let slot = self.edit(0)?;
+            let page = &self.pages[slot];
+            let reserved = address(page, 1024 + 0x8, 1024 + 0x154);
+            if reserved > self.volume.blocks {
+                return Err(b"invalid filesystem system reserve");
+            }
+            if address(page, 1024 + 0xc, 1024 + 0x158) <= reserved.max(64) {
+                return Err(b"filesystem system block reserve reached");
+            }
+        }
         let first_group = if preferred < self.volume.blocks {
             (preferred / u64::from(self.volume.blocks_per_group)) as u32
         } else {

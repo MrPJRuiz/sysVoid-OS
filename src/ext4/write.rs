@@ -52,6 +52,7 @@ pub struct Filesystem<'a, D: Device> {
     sparse_super: bool,
     first_inode: u32,
     read_only: bool,
+    enforce_reserve: bool,
     pins: [open::Lease; 32],
 }
 
@@ -84,6 +85,18 @@ impl<'a, D: Device> Filesystem<'a, D> {
     }
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+    /// Apply allocation reserves only at the unprivileged credential boundary.
+    pub(crate) fn allocation_policy<T>(
+        &mut self,
+        privileged: bool,
+        operation: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let previous = self.enforce_reserve;
+        self.enforce_reserve = !privileged;
+        let result = operation(self);
+        self.enforce_reserve = previous;
+        result
     }
     fn open_mode(dev: &'a mut D, read_only: bool) -> Result<Self> {
         let sectors = dev.sectors();
@@ -139,6 +152,7 @@ impl<'a, D: Device> Filesystem<'a, D> {
             sparse_super,
             first_inode,
             read_only,
+            enforce_reserve: false,
             pins: [open::Lease::EMPTY; 32],
         };
         let block = fs.journal_block(0)?;

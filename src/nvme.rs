@@ -981,6 +981,10 @@ fn verify_mutations(
     };
     let mut fs = ext4::write::Filesystem::open(&mut mounted)?;
     const NOW: u32 = 1_796_342_400;
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        crate::storage_setup::verify_record_roundtrip(&mut mount, NOW)?;
+    }
     fs.create(b"native.dat", false, 1000, 1000, 0o600, NOW)?;
     fs.create(b"users", true, 1000, 1000, 0o700, NOW)?;
     let attributes = fs.metadata(b"native.dat")?;
@@ -1215,6 +1219,27 @@ fn verify_mutations(
     } else if fs.trim().is_ok() {
         return Err(b"unexpected discard support in the mutation adapter");
     }
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        crate::storage_setup::prepare(&mut mount, NOW)?;
+    }
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        let mut maintenance = crate::storage_setup::Maintenance::new();
+        if maintenance.run(&mut mount, u64::from(NOW), false)?
+            != crate::storage_setup::MaintenanceResult::Busy
+        {
+            return Err(b"busy storage maintenance ran unexpectedly");
+        }
+        maintenance.run(&mut mount, u64::from(NOW), true)?;
+        if maintenance.run(&mut mount, u64::from(NOW) + 1, true)?
+            != crate::storage_setup::MaintenanceResult::Throttled
+        {
+            return Err(b"storage maintenance throttle failed");
+        }
+        crate::storage_setup::verify_record_contents(&mut mount)?;
+    }
+    fs.remove(b"system/accounts/storage-probe", NOW)?;
     fs.sync()?;
     drop(fs);
     {
@@ -1223,6 +1248,7 @@ fn verify_mutations(
             return Err(b"native read-only remount failed");
         }
         let mut mount = crate::access::Mount::new(&mut readonly, false);
+        crate::storage_setup::verify(&mut mount)?;
         let mut system = mount.access(&administrator);
         if system.create(b"readonly-probe", false, 0o600, NOW).is_ok() {
             return Err(b"native session weakened a read-only filesystem");
@@ -1284,6 +1310,10 @@ fn verify_file_calls(
     };
     let mut fs = ext4::write::Filesystem::open(&mut device)?;
     const NOW: u32 = 1_796_342_400;
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        crate::storage_setup::verify_record_roundtrip(&mut mount, NOW)?;
+    }
     fs.create(b"calls", true, 0, 0, 0o777, NOW)?;
     for (path, uid) in [(b"calls/user1.dat", 1000), (b"calls/user2.dat", 1001)] {
         fs.create(path, false, uid, uid, 0o600, NOW)?;
@@ -1296,11 +1326,13 @@ fn verify_file_calls(
             (2, crate::access::Credentials::new(1001, 1001, &[], 0o077)?),
         ];
         let mut service = crate::file_calls::Files::new(&mut mount, &identities, NOW)?;
+        service.update_time(NOW);
         crate::userspace::run_with_service(frames, image, timer, &mut service)?;
-        if service.successes.iter().any(|&n| n == 0)
+        if service.successes[..16].iter().any(|&n| n == 0)
             || service.faults < 8
             || service.rejected < 4
             || service.closed_tasks != 2
+            || service.maintenance_checks != 1
             || service.handles_remaining() != 0
         {
             return Err(b"incomplete guest file-call coverage or task cleanup");
@@ -1317,6 +1349,27 @@ fn verify_file_calls(
         }
     }
     fs.remove(b"calls", NOW)?;
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        crate::storage_setup::prepare(&mut mount, NOW)?;
+    }
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        let mut maintenance = crate::storage_setup::Maintenance::new();
+        if maintenance.run(&mut mount, u64::from(NOW), false)?
+            != crate::storage_setup::MaintenanceResult::Busy
+        {
+            return Err(b"busy storage maintenance ran unexpectedly");
+        }
+        maintenance.run(&mut mount, u64::from(NOW), true)?;
+        if maintenance.run(&mut mount, u64::from(NOW) + 1, true)?
+            != crate::storage_setup::MaintenanceResult::Throttled
+        {
+            return Err(b"storage maintenance throttle failed");
+        }
+        crate::storage_setup::verify_record_contents(&mut mount)?;
+    }
+    fs.remove(b"system/accounts/storage-probe", NOW)?;
     fs.sync()?;
     drop(fs);
     ext4::write::Filesystem::open_read_only(&mut device)?;

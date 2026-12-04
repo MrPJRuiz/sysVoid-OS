@@ -309,6 +309,7 @@ pub fn run_with_service(
         first_root
     };
 
+    service.idle()?;
     // Both tasks have exited, and the original root is active again.
     unsafe { frames.rewind(checkpoint) };
     if frames

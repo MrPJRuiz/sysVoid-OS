@@ -5,6 +5,7 @@
 compile_error!("sysVoid currently requires the x86_64-unknown-uefi target");
 
 #[cfg(feature = "ext4-mutation")]
+#[cfg_attr(feature = "exception-self-test", allow(dead_code))]
 mod access;
 #[cfg(not(feature = "exception-self-test"))]
 mod boot_file;
@@ -35,6 +36,8 @@ mod nvme;
 mod paging;
 mod serial;
 mod splash;
+#[cfg(feature = "ext4-mutation")]
+mod storage_setup;
 mod timer;
 mod uefi;
 #[cfg(not(feature = "exception-self-test"))]

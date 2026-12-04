@@ -73,9 +73,11 @@ fn call(
 pub fn run(fs: &mut Filesystem<'_, Disk>) -> Result<()> {
     let mut memory = Memory::new();
     let mut mount = access::Mount::new(fs, false);
+    crate::storage_setup::prepare(&mut mount, 1_796_342_400)?;
     let identities = [
         (1, access::Credentials::new(1000, 1000, &[], 0o077)?),
         (2, access::Credentials::new(1001, 1001, &[], 0o077)?),
+        (3, access::Credentials::new(0, 0, &[], 0o077)?),
     ];
     let duplicate = [
         (1, access::Credentials::new(1000, 1000, &[], 0o077)?),
@@ -220,6 +222,218 @@ pub fn run(fs: &mut Filesystem<'_, Disk>) -> Result<()> {
     );
     service.close_task(2)?;
     assert_eq!(service.handles_remaining(), 0);
+    // The account-facing namespace ABI: exclusive creation, ownership, pages,
+    // stale cursors, access denial, and initialized name records.
+    memory.put(BASE + 300, b"public/created");
+    memory.put(BASE + 400, b"public/created/file");
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 21, [BASE + 300, 14, 0o777, 0]).status,
+        Status::Ok
+    );
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 20, [BASE + 400, 19, 0o666, 0]).status,
+        Status::Ok
+    );
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 20, [BASE + 400, 19, 0o600, 0]).status,
+        Status::Operation
+    );
+    assert_eq!(
+        call(
+            &mut service,
+            &mut memory,
+            1,
+            25,
+            [BASE + 400, 19, BASE + 8192, 32]
+        )
+        .status,
+        Status::Ok
+    );
+    assert_eq!(&memory.bytes[8200..8202], &0o600_u16.to_le_bytes());
+    let touches = memory.touches.get();
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 20, [u64::MAX, 19, 0o4755, 0]).status,
+        Status::Invalid
+    );
+    assert_eq!(
+        call(
+            &mut service,
+            &mut memory,
+            1,
+            24,
+            [u64::MAX, 19, u64::MAX, 0]
+        )
+        .status,
+        Status::Invalid
+    );
+    assert_eq!(memory.touches.get(), touches);
+    memory.put(BASE + 8192, &[0; 16]);
+    assert_eq!(
+        call(
+            &mut service,
+            &mut memory,
+            1,
+            22,
+            [BASE + 300, 14, BASE + 8192, 296]
+        )
+        .status,
+        Status::Ok
+    );
+    assert_eq!(
+        u32::from_le_bytes(memory.bytes[8212..8216].try_into().unwrap()),
+        1
+    );
+    memory.put(BASE + 500, b"public/created/later");
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 20, [BASE + 500, 20, 0o600, 0]).status,
+        Status::Ok
+    );
+    let snapshot = memory.bytes.clone();
+    assert_eq!(
+        call(
+            &mut service,
+            &mut memory,
+            1,
+            22,
+            [BASE + 300, 14, BASE + 8192, 296]
+        )
+        .status,
+        Status::Stale
+    );
+    assert_eq!(memory.bytes, snapshot);
+    for i in 0..17 {
+        let path = std::format!("public/created/item-{i:02}");
+        memory.put(BASE + 500, path.as_bytes());
+        assert_eq!(
+            call(
+                &mut service,
+                &mut memory,
+                1,
+                20,
+                [BASE + 500, path.len() as u64, 0o600, 0]
+            )
+            .status,
+            Status::Ok
+        );
+    }
+    memory.put(BASE + 8192, &[0; 16]);
+    let snapshot = memory.bytes.clone();
+    assert_eq!(
+        call(
+            &mut service,
+            &mut memory,
+            2,
+            22,
+            [BASE + 300, 14, BASE + 8192, 4096]
+        )
+        .status,
+        Status::Operation
+    );
+    assert_eq!(memory.bytes, snapshot);
+    let mut names = Vec::new();
+    let mut cookie = 0_u64;
+    let mut epoch = 0_u64;
+    loop {
+        memory.put(BASE + 8192, &[0xcc; 4096]);
+        memory.put(BASE + 8192, &cookie.to_le_bytes());
+        memory.put(BASE + 8200, &epoch.to_le_bytes());
+        let reply = call(
+            &mut service,
+            &mut memory,
+            1,
+            22,
+            [BASE + 300, 14, BASE + 8192, 4096],
+        );
+        assert_eq!(reply.status, Status::Ok);
+        let next = u64::from_le_bytes(memory.bytes[8192..8200].try_into().unwrap());
+        epoch = u64::from_le_bytes(memory.bytes[8200..8208].try_into().unwrap());
+        let used = u32::from_le_bytes(memory.bytes[8208..8212].try_into().unwrap()) as usize;
+        let count = u32::from_le_bytes(memory.bytes[8212..8216].try_into().unwrap()) as usize;
+        assert_eq!(used, 32 + count * 264);
+        assert_eq!(reply.value, used as u64);
+        assert!(next >= cookie);
+        assert!(epoch != 0);
+        for record in memory.bytes[8224..8192 + used].chunks_exact(264) {
+            let n = u16::from_le_bytes(record[6..8].try_into().unwrap()) as usize;
+            assert!(n <= 255);
+            assert_eq!(record[5], 0);
+            assert!(record[8 + n..].iter().all(|&b| b == 0));
+            names.push(record[8..8 + n].to_vec());
+        }
+        assert!(memory.bytes[8192 + used..12288].iter().all(|&b| b == 0xcc));
+        cookie = next;
+        if memory.bytes[8216] == 1 {
+            break;
+        }
+    }
+    names.sort();
+    assert_eq!(names.len(), 21);
+    assert!(names.contains(&b"file".to_vec()));
+    assert!(names.contains(&b"item-16".to_vec()));
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 23, [BASE + 400, 19, 0o640, 0]).status,
+        Status::Ok
+    );
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 24, [BASE + 400, 19, 0, 0]).status,
+        Status::Operation
+    );
+    assert_eq!(
+        call(
+            &mut service,
+            &mut memory,
+            3,
+            24,
+            [BASE + 400, 19, 70000, 80000]
+        )
+        .status,
+        Status::Ok
+    );
+    assert_eq!(
+        call(
+            &mut service,
+            &mut memory,
+            3,
+            25,
+            [BASE + 400, 19, BASE + 8192, 32]
+        )
+        .status,
+        Status::Ok
+    );
+    assert_eq!(&memory.bytes[8192..8196], &70000_u32.to_le_bytes());
+    assert_eq!(&memory.bytes[8196..8200], &80000_u32.to_le_bytes());
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 26, [0; 4]).status,
+        Status::Operation
+    );
+    assert_eq!(
+        call(&mut service, &mut memory, 3, 26, [u64::MAX; 4]).status,
+        Status::Ok
+    );
+    memory.put(BASE + 600, b"system/accounts/storage-ready");
+    assert_eq!(
+        call(&mut service, &mut memory, 1, 10, [BASE + 600, 29, 0, 0]).status,
+        Status::Operation
+    );
+    assert_eq!(
+        call(
+            &mut service,
+            &mut memory,
+            1,
+            25,
+            [u64::MAX, 0, BASE + 8192, 32]
+        )
+        .status,
+        Status::Ok
+    );
+    assert_eq!(memory.bytes[8216], 2);
+    assert!(service.successes.iter().all(|&n| n > 0));
+    service.update_time(1_796_342_400 + 3600);
+    service.idle()?;
+    assert_eq!(service.maintenance_checks, 1);
+    println!(
+        "PASS: creation, directory pages, stale cursors, ownership, and privileged maintenance"
+    );
     let before = memory.touches.get();
     let reply = call(
         &mut file_calls::Unavailable,

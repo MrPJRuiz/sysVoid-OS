@@ -1,7 +1,7 @@
 //! Provisional int-0x80 file calls. RAX is the value; RDX is a separate status.
 //! The scheduler, not the caller's registers, supplies the task identity.
 pub const FIRST: u64 = 10;
-pub const LAST: u64 = 19;
+pub const LAST: u64 = 26;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum Status {
@@ -10,6 +10,7 @@ pub enum Status {
     Fault = 2,
     Operation = 3,
     Unavailable = 4,
+    Stale = 5,
 }
 pub struct Request {
     pub operation: u64,
@@ -39,6 +40,10 @@ pub trait Service {
     fn enabled(&self) -> bool;
     fn call(&mut self, task: u64, memory: &mut impl UserMemory, request: Request) -> Reply;
     fn close_task(&mut self, task: u64) -> core::result::Result<(), &'static [u8]>;
+    /// Called only by the scheduler when no task remains runnable.
+    fn idle(&mut self) -> core::result::Result<(), &'static [u8]> {
+        Ok(())
+    }
 }
 pub struct Unavailable;
 impl Service for Unavailable {
@@ -68,7 +73,9 @@ mod storage {
         mount: &'a mut Mount<'s, 'd, D>,
         identities: &'a [(u64, Credentials)],
         now: u32,
-        pub successes: [u32; 10],
+        maintenance: crate::storage_setup::Maintenance,
+        pub maintenance_checks: u32,
+        pub successes: [u32; 17],
         pub faults: u32,
         pub rejected: u32,
         pub closed_tasks: u32,
@@ -86,15 +93,24 @@ mod storage {
             {
                 return Err(b"invalid file service identities");
             }
+            if !identities.is_empty() {
+                crate::storage_setup::verify(mount)?;
+            }
             Ok(Self {
                 mount,
                 identities,
                 now,
-                successes: [0; 10],
+                maintenance: crate::storage_setup::Maintenance::new(),
+                maintenance_checks: 0,
+                successes: [0; 17],
                 faults: 0,
                 rejected: 0,
                 closed_tasks: 0,
             })
+        }
+        /// Trusted clock/event-loop integration; never populated from user arguments.
+        pub fn update_time(&mut self, now: u32) {
+            self.now = now;
         }
         pub fn handles_remaining(&self) -> usize {
             self.mount.open_handles()
@@ -206,15 +222,7 @@ mod storage {
                         return Err(Status::Fault);
                     }
                     let m = session.file_metadata(a).map_err(|_| Status::Operation)?;
-                    let mut bytes = [0; 32];
-                    bytes[..4].copy_from_slice(&m.uid.to_le_bytes());
-                    bytes[4..8].copy_from_slice(&m.gid.to_le_bytes());
-                    bytes[8..10].copy_from_slice(&m.mode.to_le_bytes());
-                    bytes[10..12].copy_from_slice(&m.links.to_le_bytes());
-                    bytes[16..24].copy_from_slice(&m.size.to_le_bytes());
-                    bytes[24..28]
-                        .copy_from_slice(&(if m.directory { 2_u32 } else { 1_u32 }).to_le_bytes());
-                    bytes[28..32].copy_from_slice(&1_u32.to_le_bytes());
+                    let bytes = metadata_bytes(&m);
                     if !memory.copy_out(b, &bytes) {
                         return Err(Status::Fault);
                     }
@@ -222,6 +230,117 @@ mod storage {
                 }
                 19 => session
                     .sync_file(a)
+                    .map(|_| 0)
+                    .map_err(|_| Status::Operation),
+                20 | 21 => {
+                    if d != 0
+                        || c > u64::from(u16::MAX)
+                        || c & !0o1777 != 0
+                        || (request.operation == 20 && c & 0o1000 != 0)
+                    {
+                        return Err(Status::Invalid);
+                    }
+                    let mut path = [0; 1024];
+                    let n = path_in(memory, a, b, &mut path)?;
+                    session
+                        .create(&path[..n], request.operation == 21, c as u16, self.now)
+                        .map(|_| 0)
+                        .map_err(|_| Status::Operation)
+                }
+                22 => {
+                    let capacity = length(d, 4096)?;
+                    if capacity < 296 {
+                        return Err(Status::Invalid);
+                    }
+                    if !memory.validate(c, capacity, true) {
+                        return Err(Status::Fault);
+                    }
+                    let mut header = [0; 16];
+                    if !memory.copy_in(c, &mut header) {
+                        return Err(Status::Fault);
+                    }
+                    let cookie = u64::from_le_bytes(header[..8].try_into().unwrap());
+                    let epoch = u64::from_le_bytes(header[8..16].try_into().unwrap());
+                    let current = session.namespace_epoch();
+                    if !(cookie == 0 && epoch == 0) && epoch != current {
+                        return Err(Status::Stale);
+                    }
+                    let mut path = [0; 1024];
+                    let n = path_in_root(memory, a, b, &mut path)?;
+                    let mut bytes = [0; 4096];
+                    let mut used = 32;
+                    let mut count = 0_u32;
+                    let mut eof = true;
+                    let next = session
+                        .read_dir(&path[..n], cookie, |entry| {
+                            if used + 264 > capacity {
+                                eof = false;
+                                return false;
+                            }
+                            bytes[used..used + 4].copy_from_slice(&entry.inode.to_le_bytes());
+                            bytes[used + 4] = entry.file_type;
+                            bytes[used + 6..used + 8]
+                                .copy_from_slice(&(entry.name.len() as u16).to_le_bytes());
+                            bytes[used + 8..used + 8 + entry.name.len()]
+                                .copy_from_slice(entry.name);
+                            used += 264;
+                            count += 1;
+                            true
+                        })
+                        .map_err(|_| Status::Operation)?;
+                    if next < cookie {
+                        return Err(Status::Invalid);
+                    }
+                    bytes[..8].copy_from_slice(&next.to_le_bytes());
+                    bytes[8..16].copy_from_slice(&current.to_le_bytes());
+                    bytes[16..20].copy_from_slice(&(used as u32).to_le_bytes());
+                    bytes[20..24].copy_from_slice(&count.to_le_bytes());
+                    bytes[24..28].copy_from_slice(&u32::from(eof).to_le_bytes());
+                    bytes[28..32].copy_from_slice(&1_u32.to_le_bytes());
+                    if !memory.copy_out(c, &bytes[..used]) {
+                        return Err(Status::Fault);
+                    }
+                    Ok(used as u64)
+                }
+                23 | 24 => {
+                    if request.operation == 23
+                        && (d != 0 || c > u64::from(u16::MAX) || c & !0o1777 != 0)
+                    {
+                        return Err(Status::Invalid);
+                    }
+                    if request.operation == 24
+                        && (c > u64::from(u32::MAX) || d > u64::from(u32::MAX))
+                    {
+                        return Err(Status::Invalid);
+                    }
+                    let mut path = [0; 1024];
+                    let n = path_in(memory, a, b, &mut path)?;
+                    let result = if request.operation == 23 {
+                        session.chmod(&path[..n], c as u16, self.now)
+                    } else {
+                        session.chown(&path[..n], c as u32, d as u32, self.now)
+                    };
+                    result.map(|_| 0).map_err(|_| Status::Operation)
+                }
+                25 => {
+                    if d != 32 {
+                        return Err(Status::Invalid);
+                    }
+                    if !memory.validate(c, 32, true) {
+                        return Err(Status::Fault);
+                    }
+                    let mut path = [0; 1024];
+                    let n = path_in_root(memory, a, b, &mut path)?;
+                    let m = session
+                        .metadata(&path[..n])
+                        .map_err(|_| Status::Operation)?;
+                    if !memory.copy_out(c, &metadata_bytes(&m)) {
+                        return Err(Status::Fault);
+                    }
+                    Ok(32)
+                }
+                26 => session
+                    .trim_if_due(u64::from(self.now))
                     .map(|_| 0)
                     .map_err(|_| Status::Operation),
                 _ => Err(Status::Invalid),
@@ -249,6 +368,15 @@ mod storage {
             }
             Reply::result(result)
         }
+        fn idle(&mut self) -> core::result::Result<(), &'static [u8]> {
+            if self.identities.is_empty() {
+                return Ok(());
+            }
+            self.maintenance
+                .run(self.mount, u64::from(self.now), true)?;
+            self.maintenance_checks = self.maintenance_checks.saturating_add(1);
+            Ok(())
+        }
         fn close_task(&mut self, task: u64) -> core::result::Result<(), &'static [u8]> {
             let credentials = &self
                 .identities
@@ -260,6 +388,28 @@ mod storage {
             self.closed_tasks = self.closed_tasks.saturating_add(1);
             Ok(())
         }
+    }
+    fn metadata_bytes(m: &crate::ext4::write::Metadata) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        bytes[..4].copy_from_slice(&m.uid.to_le_bytes());
+        bytes[4..8].copy_from_slice(&m.gid.to_le_bytes());
+        bytes[8..10].copy_from_slice(&m.mode.to_le_bytes());
+        bytes[10..12].copy_from_slice(&m.links.to_le_bytes());
+        bytes[16..24].copy_from_slice(&m.size.to_le_bytes());
+        bytes[24..28].copy_from_slice(&(if m.directory { 2_u32 } else { 1_u32 }).to_le_bytes());
+        bytes[28..32].copy_from_slice(&1_u32.to_le_bytes());
+        bytes
+    }
+    fn path_in_root(
+        memory: &impl UserMemory,
+        address: u64,
+        count: u64,
+        out: &mut [u8; 1024],
+    ) -> Result<usize> {
+        if count == 0 {
+            return Ok(0);
+        }
+        path_in(memory, address, count, out)
     }
     fn length(value: u64, max: usize) -> Result<usize> {
         usize::try_from(value)

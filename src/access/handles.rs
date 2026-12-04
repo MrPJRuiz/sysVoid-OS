@@ -129,7 +129,9 @@ impl<D: Device> Access<'_, '_, '_, D> {
         } else {
             file.offset
         };
-        let count = self.fs.write_pin(&file.pin, offset, bytes, now)?;
+        let count = self.fs.allocation_policy(self.credentials.uid == 0, |fs| {
+            fs.write_pin(&file.pin, offset, bytes, now)
+        })?;
         file.offset = offset + count as u64;
         Ok(count)
     }

@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITES = ('mutations', 'groups', 'extents', 'orphans', 'sparse', 'maintenance', 'access', 'buffers', 'handles', 'file_calls')
+SUITES = ('mutations', 'groups', 'extents', 'orphans', 'sparse', 'maintenance', 'access', 'buffers', 'handles', 'file_calls', 'storage_ready')
 
 
 def main() -> None:

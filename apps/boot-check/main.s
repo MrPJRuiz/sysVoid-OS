@@ -103,6 +103,9 @@ file_probe:
     mov byte ptr [rip + file_path + 10], '2'
     mov byte ptr [rip + moved_path + 10], '2'
     mov byte ptr [rip + other_path + 10], '1'
+    mov byte ptr [rip + create_dir + 9], '2'
+    mov byte ptr [rip + create_path + 9], '2'
+    mov byte ptr [rip + extra_path + 9], '2'
     mov ebp, 1001
 7:
     lea rdi, [rip + file_path]
@@ -271,6 +274,130 @@ file_probe:
     mov rdi, r12
     file_call 19
     file_ok
+    // Create an owned private directory and exclusively create a new file.
+    lea rdi, [rip + create_dir]
+    mov esi, 10
+    mov edx, 0x1c0 // 0700
+    xor r10d, r10d
+    file_call 21
+    file_ok
+    lea rdi, [rip + create_path]
+    mov esi, 14
+    mov edx, 0x180 // 0600
+    xor r10d, r10d
+    file_call 20
+    file_ok
+    lea rdi, [rip + create_path]
+    mov esi, 14
+    mov edx, 2
+    file_call 10
+    file_ok
+    mov rbx, rax
+    mov rdi, rbx
+    lea rsi, [rip + file_payload]
+    mov edx, 9
+    file_call 12
+    file_ok
+    mov rdi, rbx
+    file_call 14
+    file_ok
+    lea rdi, [rip + create_path]
+    mov esi, 14
+    mov edx, 0x180
+    xor r10d, r10d
+    file_call 20
+    cmp edx, 3 // Existing files must remain untouched.
+    jne file_fail
+    lea rdi, [rip + create_path]
+    mov esi, 14
+    lea rdx, [rip + file_stat]
+    mov r10d, 32
+    file_call 25
+    file_ok
+    cmp qword ptr [rip + file_stat + 16], 9
+    jne file_fail
+    cmp dword ptr [rip + file_stat], ebp
+    jne file_fail
+    // Fetch one directory record, invalidate its cursor, then restart in full.
+    mov qword ptr [rip + directory_output], 0
+    mov qword ptr [rip + directory_output + 8], 0
+    lea rdi, [rip + create_dir]
+    mov esi, 10
+    lea rdx, [rip + directory_output]
+    mov r10d, 296
+    file_call 22
+    file_ok
+    cmp dword ptr [rip + directory_output + 20], 1
+    jne file_fail
+    lea rdi, [rip + extra_path]
+    mov esi, 15
+    mov edx, 0x180
+    xor r10d, r10d
+    file_call 20
+    file_ok
+    lea rdi, [rip + create_dir]
+    mov esi, 10
+    lea rdx, [rip + directory_output]
+    mov r10d, 296
+    file_call 22
+    cmp edx, 5
+    jne file_fail
+    mov qword ptr [rip + directory_output], 0
+    mov qword ptr [rip + directory_output + 8], 0
+    lea rdi, [rip + create_dir]
+    mov esi, 10
+    lea rdx, [rip + directory_output]
+    mov r10d, 4096
+    file_call 22
+    file_ok
+    cmp dword ptr [rip + directory_output + 20], 4
+    jne file_fail
+    cmp dword ptr [rip + directory_output + 24], 1
+    jne file_fail
+    lea rdi, [rip + create_path]
+    mov esi, 14
+    mov edx, 0x1a0 // 0640
+    xor r10d, r10d
+    file_call 23
+    file_ok
+    lea rdi, [rip + create_path]
+    mov esi, 14
+    mov edx, ebp
+    mov r10d, ebp
+    file_call 24
+    file_ok
+    lea rdi, [rip + create_path]
+    mov esi, 14
+    xor edx, edx
+    xor r10d, r10d
+    file_call 24
+    cmp edx, 3 // A user cannot transfer its inode to root.
+    jne file_fail
+    file_call 26
+    cmp edx, 3 // Maintenance requires a privileged identity.
+    jne file_fail
+    // The root-owned account store is present but private.
+    mov qword ptr [rip + directory_output], 0
+    mov qword ptr [rip + directory_output + 8], 0
+    lea rdi, [rip + accounts_path]
+    mov esi, 15
+    lea rdx, [rip + directory_output]
+    mov r10d, 4096
+    file_call 22
+    cmp edx, 3
+    jne file_fail
+    lea rdi, [rip + create_path]
+    mov esi, 14
+    file_call 16
+    file_ok
+    lea rdi, [rip + extra_path]
+    mov esi, 15
+    file_call 16
+    file_ok
+    lea rdi, [rip + create_dir]
+    mov esi, 10
+    file_call 16
+    file_ok
     // Leave R12 open: scheduler task-exit cleanup must reclaim this orphan.
     xor eax, eax
     jmp file_done
@@ -294,8 +421,16 @@ file_abort_after_unlink: .byte 0
 file_seed: .ascii "seeddata"
 file_payload: .ascii "guestfile"
 file_suffix: .ascii "!"
+create_dir: .ascii "calls/dir1"
+create_path: .ascii "calls/dir1/new"
+extra_path: .ascii "calls/dir1/more"
+accounts_path: .ascii "system/accounts"
 .bss
 .p2align 3
 file_stack_top: .zero 8
 file_stat: .zero 32
 file_output: .zero 64
+
+.bss
+.p2align 12
+directory_output: .zero 4096

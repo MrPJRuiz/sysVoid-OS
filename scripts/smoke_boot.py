@@ -482,6 +482,11 @@ def make_ext4_fixture(work: Path, sectors: int, damage: str | None, *, groups: b
         ],
         check=True,
     )
+    # Source scratch files belong to the host executor user. The system tree
+    # inside an OS image must instead be explicitly owned by the system identity.
+    ownership = work / "ext4-ownership.txt"
+    ownership.write_text("\n".join(f"set_inode_field /{path} {field} 0" for path in ("system", "system/config", "system/config/probe.dat") for field in ("uid", "gid"))+"\n")
+    subprocess.run([ext4_tool("debugfs"), "-w", "-f", str(ownership), str(image)], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([e2fsck, "-fn", str(image)], check=True)
     if damage is not None:
         corrupt_ext4_checksum(image, damage)
