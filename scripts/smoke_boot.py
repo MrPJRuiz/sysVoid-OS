@@ -44,7 +44,7 @@ JOURNAL_PUBLISH_FAILURES = {
     "ext4-journal-publish-guard": b"NVMe write fixture signature or guard-sector mismatch",
     "ext4-journal-publish-nonempty": b"JBD2 publish requires an empty disposable log",
 }
-FILE_CALL_MODES = ("file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
+FILE_CALL_MODES = ("file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
 MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
@@ -175,7 +175,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
         marker = ELF_REJECTED if mode == "rejected" else ELF_MISSING
         if marker in output and ELF_VALIDATED not in output and PAGING not in output:
             return "boot executable was rejected before userspace entry"
-    elif mode == "file-syscalls-abort":
+    elif mode in ("file-syscalls-abort", "file-syscalls-accounts-abort"):
         if b"sysVoid: file-call NVMe controller quiesced" in output and b"sysVoid: file syscall test failed: unexpected ring-3 exit status" in output and COMPLETED_TASKS not in output and b"sysVoid: ring-3 file calls finished" not in output:
             return "aborted ring-3 task released handles and quiesced NVMe without claiming completion"
     elif mode == "isolation":
@@ -223,7 +223,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                 if JOURNAL_UNCOMMITTED in output:
                     return "uncommitted JBD2 transaction ignored, matching e2fsck"
             elif mode in FILE_CALL_MODES:
-                if b"sysVoid: ring-3 file calls finished with task cleanup and quiesced NVMe" in output:
+                if b"sysVoid: ring-3 file calls finished with task cleanup and quiesced NVMe" in output and ("accounts" not in mode or b"sysVoid: local account setup Argon2id login and task identities verified" in output):
                     if "preemption" not in mode or (b"1", b"preempted") in events:
                         return "ring-3 file calls, pointer guards, task cleanup, and native NVMe passed"
             elif mode in MUTATION_MODES:
@@ -567,7 +567,7 @@ def make_fat32_fixture(disk, start: int, sectors: int, cyclic: bool) -> None:
 def interrupt_after_checkpoint(command: list[str], work: Path, log: Path, expected: bytes, marker: bytes = JOURNAL_CHECKPOINT) -> None:
     with subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as vm:
         try:
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + (300 if "accounts" in mode else 60)
             output = b""
             while time.monotonic() < deadline and vm.poll() is None:
                 if log.exists():
@@ -614,7 +614,7 @@ def smoke(
             if mode not in ("exception", "missing"):
                 executable = boot.parent / "SYSVOID" / "BOOTCHK.ELF"
                 executable.parent.mkdir()
-                if mode == "file-syscalls-abort":
+                if mode in ("file-syscalls-abort", "file-syscalls-accounts-abort"):
                     payload=program.read_bytes()
                     marker=b"SYSVOID FILE ABORT AFTER UNLINK"+bytes(1)
                     if payload.count(marker)!=1: raise SystemExit("Missing unique guest-abort test marker")
@@ -695,7 +695,7 @@ def smoke(
             command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as process:
             try:
-                deadline = time.monotonic() + 60
+                deadline = time.monotonic() + (300 if "accounts" in mode else 60)
                 output = b""
                 while time.monotonic() < deadline:
                     if log.exists():

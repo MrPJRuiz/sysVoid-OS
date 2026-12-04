@@ -2,6 +2,10 @@
 #![allow(dead_code)]
 #[path = "../../../src/access.rs"]
 mod access;
+#[path = "accounts.rs"]
+mod account_checks;
+#[path = "../../../src/accounts.rs"]
+mod accounts;
 #[path = "calls.rs"]
 mod calls;
 #[path = "../../../src/ext4.rs"]
@@ -128,6 +132,7 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     let now = 1_796_342_400;
     let path = || args.get(1).map(|s| s.as_bytes()).unwrap_or(b"");
     match args.first().map(String::as_str).unwrap_or("check") {
+        "accounts-test" | "accounts-test-ro" => account_checks::run(&mut fs, &args[1..])?,
         "calls-test" => calls::run(&mut fs)?,
         "prepare-accounts" | "prepare-accounts-ro" => {
             let mut mount = access::Mount::new(&mut fs, false);

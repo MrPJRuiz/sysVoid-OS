@@ -63,4 +63,4 @@ The current driver still deliberately restricts writes to the named disposable Q
 
 Use the documented development ext4 profile: 4 KiB blocks, 256-byte inodes, 64-byte descriptors, group-local metadata, metadata checksums, linear directories and inline/one-level initialized extent trees. Deeper/indexed trees, indexed directories, unwritten extents, symlinks, ACL/security-label interpretation and arbitrary foreign-journal revocation are not supported. These are compatibility limits of the selected profile, not missing prerequisites for the small private account store. Do not enable this development writer on arbitrary existing user disks.
 
-The next account work can now use the storage APIs directly: define the versioned account records, select maintained password verification, create the first administrator using the private-home helper, and implement authenticated sessions and login/logout.
+The [local account authority](local-accounts.md) now uses these APIs for versioned identities, password verification, first-administrator setup, private homes and authentication sessions. Graphical setup/login and desktop session launch are the next integration milestone.

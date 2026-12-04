@@ -12,10 +12,13 @@ The [account-storage readiness gate](storage-readiness.md) defines the completed
 
 ## Installer and local sign-in
 
-1. Implement native block I/O and a filesystem with tested reads, writes, and recovery. Use VM disk images to test interrupted writes and reboot before hardware installation.
-2. Add a graphical first-run installer that lists disks by model, capacity, and identifier, shows the proposed partition changes, and requires explicit confirmation before writing to the selected disk.
-3. Add a persistent local account store, an administrator created during setup, and separate home directories. Back file ownership and access checks with kernel user IDs. Use a maintained implementation of [Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html) with independently generated per-account salts for password verification.
-4. Add a login screen that starts a session under the selected account's user ID. Test separate accounts, failed sign-ins, logout, and reboot persistence with networking disabled.
+The [local account authority](local-accounts.md) now implements the persistent account store, first-administrator setup API, private homes, Argon2id verification, account administration and bounded authentication sessions. Opt-in native tests derive scheduler identities from successful login and exercise file isolation.
+
+Remaining installation/session integration:
+
+1. Add a graphical installer that identifies disks, proposes partition changes and requires explicit confirmation before writing to the selected disk. Physical block-device qualification remains necessary.
+2. Connect graphical first-user setup to the completed account authority, with password confirmation and an available secure platform entropy source.
+3. Connect the login screen to authentication, trusted monotonic time and task launch/teardown. Apply an explicit policy for already running programs and open files at logout or account disable.
 
 ## Credential-bound filesystem access
 

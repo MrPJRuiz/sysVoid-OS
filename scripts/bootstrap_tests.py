@@ -115,6 +115,10 @@ def main() -> None:
         'export SYSVOID_OVMF_CODE="$SYSVOID_TEST_TOOLS/firmware/usr/share/OVMF/OVMF_CODE_4M.fd"',
         'export SYSVOID_OVMF_VARS="$SYSVOID_TEST_TOOLS/firmware/usr/share/OVMF/OVMF_VARS_4M.fd"',
     ]) + "\n")
+    # Populate Cargo caches while online; all verification commands stay offline.
+    cargo_environment = os.environ | {"RUSTUP_HOME": str(DEST / "rustup"), "CARGO_HOME": str(DEST / "cargo")}
+    for manifest in (ROOT / "Cargo.toml", ROOT / "tools/storage-check/Cargo.toml"):
+        run(str(DEST / "cargo/bin/cargo"), "fetch", "--locked", "--manifest-path", str(manifest), env=cargo_environment)
     print(f"Ready. Load {environment} before running storage checks.")
 
 

@@ -27,6 +27,8 @@ def main() -> None:
         subprocess.run(command, cwd=ROOT, check=True)
 
     cases = {
+        "accounts-preemption-self-test": [("file-syscalls-accounts-preemption", [])],
+        "accounts-self-test": [("file-syscalls-accounts", []), ("file-syscalls-accounts-abort", [])],
         "nvme-self-test": [
             ("nvme", []), ("nvme-gpt-bounds", []), ("nvme-gpt-overlap", []), ("nvme-gpt-error", []), ("nvme-fat-error", []),
             *(("nvme-ext4-error", ["--ext4-damage", kind])

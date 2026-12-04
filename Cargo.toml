@@ -6,10 +6,12 @@ license = "Apache-2.0"
 publish = false
 
 [features]
+accounts-preemption-self-test = ["accounts-self-test", "preemption-self-test"]
+accounts-self-test = ["file-syscall-self-test"]
 file-syscall-preemption-self-test = ["file-syscall-self-test", "preemption-self-test"]
 file-syscall-self-test = ["ext4-mutation-self-test"]
 ext4-mutation-self-test = ["ext4-mutation", "nvme-trim-self-test"]
-ext4-mutation = ["nvme-self-test"]
+ext4-mutation = ["nvme-self-test", "dep:argon2", "dep:blake2", "dep:zeroize", "dep:subtle"]
 exception-self-test = []
 ext4-journal-retire-self-test = ["ext4-journal-write-self-test"]
 ext4-journal-retire-interrupt-self-test = ["ext4-journal-retire-self-test"]
@@ -34,3 +36,12 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+[dependencies]
+blake2 = { version = "=0.11.0", optional = true, default-features = false }
+argon2 = { version = "=0.6.0", optional = true, default-features = false, features = ["zeroize"] }
+zeroize = { version = "=1.9.2", optional = true, default-features = false }
+subtle = { version = "=2.6.1", optional = true, default-features = false }
+
+[patch.crates-io]
+argon2 = { path = "vendor/argon2" }

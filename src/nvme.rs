@@ -1321,21 +1321,26 @@ fn verify_file_calls(
     }
     {
         let mut mount = crate::access::Mount::new(&mut fs, false);
-        let identities = [
-            (1, crate::access::Credentials::new(1000, 1000, &[], 0o077)?),
-            (2, crate::access::Credentials::new(1001, 1001, &[], 0o077)?),
-        ];
-        let mut service = crate::file_calls::Files::new(&mut mount, &identities, NOW)?;
-        service.update_time(NOW);
-        crate::userspace::run_with_service(frames, image, timer, &mut service)?;
-        if service.successes[..16].iter().any(|&n| n == 0)
-            || service.faults < 8
-            || service.rejected < 4
-            || service.closed_tasks != 2
-            || service.maintenance_checks != 1
-            || service.handles_remaining() != 0
+        #[cfg(feature = "accounts-self-test")]
+        crate::account_boot::run(&mut mount, frames, image, timer, NOW)?;
+        #[cfg(not(feature = "accounts-self-test"))]
         {
-            return Err(b"incomplete guest file-call coverage or task cleanup");
+            let identities = [
+                (1, crate::access::Credentials::new(1000, 1000, &[], 0o077)?),
+                (2, crate::access::Credentials::new(1001, 1001, &[], 0o077)?),
+            ];
+            let mut service = crate::file_calls::Files::new(&mut mount, &identities, NOW)?;
+            service.update_time(NOW);
+            crate::userspace::run_with_service(frames, image, timer, &mut service)?;
+            if service.successes[..16].iter().any(|&n| n == 0)
+                || service.faults < 8
+                || service.rejected < 4
+                || service.closed_tasks != 2
+                || service.maintenance_checks != 1
+                || service.handles_remaining() != 0
+            {
+                return Err(b"incomplete guest file-call coverage or task cleanup");
+            }
         }
     }
     for path in [

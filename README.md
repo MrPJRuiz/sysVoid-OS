@@ -47,6 +47,8 @@ uv run --no-project python scripts/check_storage_host.py --quick
 
 Omit `--quick` to inject interruptions throughout the hosted suites. Run the separate native storage suite to verify kernel/NVMe integration. The [tool bootstrap instructions](docs/install-and-drivers.md#reproducible-development-tools) prepare the pinned development tools.
 
+The [local account authority](docs/local-accounts.md) implements first-administrator setup, Argon2id password verification, private homes, account administration and revocable authentication sessions. Its opt-in native test derives ring-3 task credentials from successful login. Graphical setup/login remains the next integration step.
+
 ## License
 
 Apache License 2.0. Upstream components retain their own licenses.
