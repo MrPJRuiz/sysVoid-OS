@@ -4,6 +4,8 @@
 #[cfg(not(all(target_arch = "x86_64", target_os = "uefi")))]
 compile_error!("sysVoid currently requires the x86_64-unknown-uefi target");
 
+#[cfg(feature = "ext4-mutation")]
+mod access;
 #[cfg(not(feature = "exception-self-test"))]
 mod boot_file;
 #[cfg(not(feature = "exception-self-test"))]

@@ -18,6 +18,7 @@ impl<D: Device> Filesystem<'_, D> {
         match self.metadata(path) {
             Ok(metadata) => {
                 if metadata.uid != 0
+                    || metadata.has_attributes
                     || metadata.gid != 0
                     || metadata.directory != directory
                     || metadata.mode != if directory { 0o700 } else { 0o600 }
@@ -37,6 +38,9 @@ impl<D: Device> Filesystem<'_, D> {
     /// This policy does not create a timer or authorize an unprivileged caller.
     pub fn trim_if_due(&mut self, now: u64) -> Result<TrimOutcome> {
         self.begin()?;
+        if self.read_only {
+            return Err(b"filesystem mount is read-only");
+        }
         if !self.dev.supports_discard() {
             return Ok(TrimOutcome::Unsupported);
         }

@@ -338,6 +338,7 @@ impl Volume {
         Ok(physical)
     }
 
+    #[cfg(feature = "ext4-journal-self-test")]
     fn allocated_file_block(
         &self,
         inode: &Inode,

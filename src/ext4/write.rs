@@ -48,6 +48,7 @@ pub struct Filesystem<'a, D: Device> {
     poisoned: bool,
     sparse_super: bool,
     first_inode: u32,
+    read_only: bool,
 }
 
 fn put16(b: &mut [u8], at: usize, value: u16) {
@@ -71,6 +72,16 @@ fn super_checksum(page: &mut [u8; PAGE]) {
 
 impl<'a, D: Device> Filesystem<'a, D> {
     pub fn open(dev: &'a mut D) -> Result<Self> {
+        Self::open_mode(dev, false)
+    }
+    /// Refuse recovery work and preserve the device byte-for-byte at mount time.
+    pub fn open_read_only(dev: &'a mut D) -> Result<Self> {
+        Self::open_mode(dev, true)
+    }
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+    fn open_mode(dev: &'a mut D, read_only: bool) -> Result<Self> {
         let sectors = dev.sectors();
         if sectors < 16 {
             return Err(b"device is too small");
@@ -78,6 +89,9 @@ impl<'a, D: Device> Filesystem<'a, D> {
         let mut sb = [0; PAGE];
         dev.read_page(0, &mut sb)?;
         let dirty = dword(&sb, 1024 + 0x60) & 4 != 0;
+        if read_only && (dirty || dword(&sb, 1024 + 0xe8) != 0) {
+            return Err(b"read-only mount requires completed recovery");
+        }
         let volume = Volume::read(
             Partition {
                 first: 0,
@@ -120,6 +134,7 @@ impl<'a, D: Device> Filesystem<'a, D> {
             poisoned: false,
             sparse_super,
             first_inode,
+            read_only,
         };
         let block = fs.journal_block(0)?;
         fs.dev.read_page(block, &mut fs.header)?;
@@ -164,7 +179,7 @@ impl<'a, D: Device> Filesystem<'a, D> {
             fs.header[40..44].copy_from_slice(&0x12_u32.to_be_bytes());
             fs.header[80] = 4;
             journal_checksum(&mut fs.header);
-            if fs.header != original {
+            if !read_only && fs.header != original {
                 fs.dev.write_page(block, &fs.header)?;
                 fs.dev.flush()?;
             }
@@ -308,6 +323,9 @@ impl<'a, D: Device> Filesystem<'a, D> {
         Ok(slot)
     }
     fn commit(&mut self) -> Result<()> {
+        if self.read_only {
+            return Err(b"filesystem mount is read-only");
+        }
         if self.used == 0 {
             return Ok(());
         }
@@ -657,6 +675,9 @@ impl<D: Device> Filesystem<'_, D> {
         now: u32,
     ) -> Result<()> {
         self.begin()?;
+        if mode & !0o1777 != 0 || (!directory && mode & 0o1000 != 0) {
+            return Err(b"unsupported creation mode");
+        }
         let (parent, dir, name) = self.parent(path)?;
         if self.find_entry(&dir, name)?.is_some() {
             return Err(b"file already exists");
@@ -665,11 +686,7 @@ impl<D: Device> Filesystem<'_, D> {
         let (slot, ino) = self.inode_location(number)?;
         let raw = &mut self.pages[slot][ino..ino + 256];
         raw.fill(0);
-        put16(
-            raw,
-            0,
-            (if directory { DIRECTORY } else { REGULAR }) | (mode & 0o777),
-        );
+        put16(raw, 0, (if directory { DIRECTORY } else { REGULAR }) | mode);
         put16(raw, 2, uid as u16);
         put16(raw, 0x18, gid as u16);
         put16(raw, 0x78, (uid >> 16) as u16);
@@ -811,6 +828,9 @@ impl<D: Device> Filesystem<'_, D> {
     /// Synchronous discard holds the same exclusive borrow used by allocation.
     pub fn trim(&mut self) -> Result<u64> {
         self.begin()?;
+        if self.read_only {
+            return Err(b"filesystem mount is read-only");
+        }
         if !self.dev.supports_discard() {
             return Err(b"discard is unsupported");
         }
@@ -914,6 +934,8 @@ pub struct Metadata {
     pub mode: u16,
     pub links: u16,
     pub size: u64,
+    /// Alternate access controls are not interpreted by the credential layer.
+    pub has_attributes: bool,
 }
 
 impl<D: Device> Filesystem<'_, D> {
@@ -926,9 +948,14 @@ impl<D: Device> Filesystem<'_, D> {
             directory: inode.mode == DIRECTORY,
             uid: u32::from(word(raw, 2)) | u32::from(word(raw, 0x78)) << 16,
             gid: u32::from(word(raw, 0x18)) | u32::from(word(raw, 0x7a)) << 16,
-            mode: word(raw, 0) & 0o777,
+            mode: word(raw, 0) & 0o7777,
             links: word(raw, 0x1a),
             size: inode.size,
+            has_attributes: dword(raw, 0x68) != 0
+                || word(raw, 0x76) != 0
+                || raw[128 + usize::from(word(raw, 0x80))..]
+                    .iter()
+                    .any(|&b| b != 0),
         })
     }
     /// The caller must authorize ownership and mode changes before calling this.
@@ -947,7 +974,10 @@ impl<D: Device> Filesystem<'_, D> {
         }
         let (slot, offset) = self.inode_location(number)?;
         let raw = &mut self.pages[slot][offset..offset + 256];
-        put16(raw, 0, inode.mode | (mode & 0o777));
+        if mode & !0o1777 != 0 || (inode.mode != DIRECTORY && mode & 0o1000 != 0) {
+            return Err(b"unsupported permission mode");
+        }
+        put16(raw, 0, inode.mode | mode);
         put16(raw, 2, uid as u16);
         put16(raw, 0x78, (uid >> 16) as u16);
         put16(raw, 0x18, gid as u16);
@@ -958,6 +988,9 @@ impl<D: Device> Filesystem<'_, D> {
     }
     pub fn sync(&mut self) -> Result<()> {
         self.begin()?;
+        if self.read_only {
+            return Ok(());
+        }
         self.poisoned = true;
         self.dev.flush()?;
         self.poisoned = false;

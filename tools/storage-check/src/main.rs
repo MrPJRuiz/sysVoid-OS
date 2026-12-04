@@ -1,5 +1,7 @@
 //! Hosted adapter for the exact no_std filesystem code used by the kernel.
 #![allow(dead_code)]
+#[path = "../../../src/access.rs"]
+mod access;
 #[path = "../../../src/ext4.rs"]
 mod ext4;
 #[path = "../../../src/gpt.rs"]
@@ -93,11 +95,40 @@ impl Device for Disk {
     }
 }
 fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
-    let mut fs = Filesystem::open(disk)?;
+    let read_only = args.first().is_some_and(|s| s == "check-ro")
+        || (args.first().is_some_and(|s| s == "as") && args.get(5).is_some_and(|s| s == "ro"));
+    let mut fs = if read_only {
+        Filesystem::open_read_only(disk)?
+    } else {
+        Filesystem::open(disk)?
+    };
+    if args.first().is_some_and(|s| s == "as") {
+        return access_operation(&mut fs, &args[1..]);
+    }
     let now = 1_796_342_400;
     let path = || args.get(1).map(|s| s.as_bytes()).unwrap_or(b"");
     match args.first().map(String::as_str).unwrap_or("check") {
         "check" => {}
+        "check-ro" => {
+            if !fs.is_read_only()
+                || fs
+                    .create(b"readonly-probe", false, 0, 0, 0o600, now)
+                    .is_ok()
+                || fs.trim().is_ok()
+            {
+                return Err(b"raw read-only filesystem accepted a mutation");
+            }
+            fs.sync()?;
+            let credentials = access::Credentials::new(0, 0, &[], 0o077)?;
+            let mut mount = access::Mount::new(&mut fs, false);
+            if mount
+                .access(&credentials)
+                .create(b"readonly-probe", false, 0o600, now)
+                .is_ok()
+            {
+                return Err(b"mount weakened a read-only filesystem");
+            }
+        }
         "fragment" => {
             let count: usize = args[3].parse().map_err(|_| &b"invalid count"[..])?;
             for _ in 0..count {
@@ -186,6 +217,74 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
             println!("{:?}", fs.trim_if_due(now)?);
         }
         _ => return Err(b"unknown operation"),
+    }
+    Ok(())
+}
+fn access_operation(fs: &mut Filesystem<'_, Disk>, args: &[String]) -> Result<()> {
+    let parse = |s: &str| s.parse::<u32>().map_err(|_| &b"invalid test identity"[..]);
+    let uid = parse(&args[0])?;
+    let gid = parse(&args[1])?;
+    let groups = if args[2] == "-" {
+        Vec::new()
+    } else {
+        args[2].split(',').map(parse).collect::<Result<Vec<_>>>()?
+    };
+    let mask = u16::from_str_radix(&args[3], 8).map_err(|_| &b"invalid test umask"[..])?;
+    let credentials = access::Credentials::new(uid, gid, &groups, mask)?;
+    let read_only = match args[4].as_str() {
+        "ro" => true,
+        "rw" => false,
+        _ => return Err(b"invalid test mount mode"),
+    };
+    let mut mount = access::Mount::new(fs, read_only);
+    let mut fs = mount.access(&credentials);
+    let args = &args[5..];
+    let path = args.get(1).map_or(&b""[..], |s| s.as_bytes());
+    let mode = |s: &str| u16::from_str_radix(s, 8).map_err(|_| &b"invalid test mode"[..]);
+    let now = 1_796_342_400;
+    match args[0].as_str() {
+        "stat" => {
+            let m = fs.metadata(path)?;
+            println!(
+                "uid={} gid={} mode={:o} links={} size={} directory={}",
+                m.uid, m.gid, m.mode, m.links, m.size, m.directory
+            );
+        }
+        "read" => {
+            let mut out = vec![0; fs.metadata(path)?.size as usize];
+            let n = fs.read(path, 0, &mut out)?;
+            std::fs::write(&args[2], &out[..n]).map_err(|_| &b"test output failed"[..])?;
+        }
+        "write" => {
+            let data = std::fs::read(&args[3]).map_err(|_| &b"test payload failed"[..])?;
+            fs.write_at(
+                path,
+                args[2].parse().map_err(|_| &b"invalid offset"[..])?,
+                &data,
+                now,
+            )?;
+        }
+        "truncate" => fs.truncate(
+            path,
+            args[2].parse().map_err(|_| &b"invalid length"[..])?,
+            now,
+        )?,
+        "create" | "mkdir" => fs.create(path, args[0] == "mkdir", mode(&args[2])?, now)?,
+        "remove" => fs.remove(path, now)?,
+        "rename" => fs.rename(path, args[2].as_bytes(), now)?,
+        "link" => fs.link(path, args[2].as_bytes(), now)?,
+        "chmod" => fs.chmod(path, mode(&args[2])?, now)?,
+        "chown" => fs.chown(path, parse(&args[2])?, parse(&args[3])?, now)?,
+        "list" => {
+            fs.read_dir(path, 0, |e| {
+                println!("{}", String::from_utf8_lossy(e.name));
+                true
+            })?;
+        }
+        "trim" => {
+            println!("{:?}", fs.trim_if_due(u64::from(now))?);
+        }
+        _ => return Err(b"unknown test access operation"),
     }
     Ok(())
 }

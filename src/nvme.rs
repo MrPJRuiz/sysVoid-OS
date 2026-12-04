@@ -1054,12 +1054,72 @@ fn verify_mutations(
     fs.truncate(b"sparse.dat", 17_001, NOW)?;
     fs.remove(b"sparse.dat", NOW)?;
     serial::write(b"sysVoid: sparse holes zero exposure and 64-bit writes verified\r\n");
+    fs.create(b"private", true, 1000, 1000, 0o700, NOW)?;
+    let alice = crate::access::Credentials::new(1000, 1000, &[2000], 0o077)?;
+    let bob = crate::access::Credentials::new(1001, 1001, &[], 0o022)?;
+    let administrator = crate::access::Credentials::new(0, 0, &[], 0o077)?;
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        let mut user = mount.access(&alice);
+        user.create(b"private/notes", false, 0o666, NOW)?;
+        user.write_at(b"private/notes", 0, b"local account data", NOW)?;
+        if user.metadata(b"private/notes")?.mode != 0o600 {
+            return Err(b"native creation mask failed");
+        }
+        user.chown(b"private/notes", 1000, 2000, NOW)?;
+        user.chmod(b"private/notes", 0o640, NOW)?;
+        let mut listed = false;
+        user.read_dir(b"private", 0, |entry| {
+            listed |= entry.name == b"notes";
+            true
+        })?;
+        if !listed {
+            return Err(b"native authorized directory listing failed");
+        }
+    }
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        let mut other = mount.access(&bob);
+        let mut untouched = [0xcc; 18];
+        if other.read(b"private/notes", 0, &mut untouched).is_ok()
+            || untouched != [0xcc; 18]
+            || other.write_at(b"private/notes", 0, b"stolen", NOW).is_ok()
+            || other.remove(b"private/notes", NOW).is_ok()
+            || other.trim_if_due(u64::from(NOW)).is_ok()
+        {
+            return Err(b"native per-user access denial failed");
+        }
+    }
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, true);
+        let mut readonly = mount.access(&administrator);
+        let mut contents = [0; 18];
+        if readonly.read(b"private/notes", 0, &mut contents)? != 18
+            || &contents != b"local account data"
+            || readonly.truncate(b"private/notes", 0, NOW).is_ok()
+        {
+            return Err(b"native read-only mount enforcement failed");
+        }
+    }
+    {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        let mut user = mount.access(&alice);
+        user.link(b"private/notes", b"private/alias", NOW)?;
+        user.rename(b"private/alias", b"private/renamed", NOW)?;
+        user.remove(b"private/notes", NOW)?;
+        user.truncate(b"private/renamed", 7, NOW)?;
+        user.remove(b"private/renamed", NOW)?;
+    }
+    fs.remove(b"private", NOW)?;
+    serial::write(b"sysVoid: credential-bound file access and read-only mounts verified\r\n");
     if trim_limit.is_some() {
-        match fs.trim_if_due(u64::from(NOW))? {
+        let mut mount = crate::access::Mount::new(&mut fs, false);
+        let mut system = mount.access(&administrator);
+        match system.trim_if_due(u64::from(NOW))? {
             ext4::write::TrimOutcome::Completed { blocks } if blocks > 0 => {}
             _ => return Err(b"no free filesystem ranges were discarded"),
         }
-        if fs.trim_if_due(u64::from(NOW) + 1)? != ext4::write::TrimOutcome::NotDue {
+        if system.trim_if_due(u64::from(NOW) + 1)? != ext4::write::TrimOutcome::NotDue {
             return Err(b"filesystem maintenance repeated before its deadline");
         }
         serial::write(
@@ -1069,6 +1129,18 @@ fn verify_mutations(
         return Err(b"unexpected discard support in the mutation adapter");
     }
     fs.sync()?;
+    drop(fs);
+    {
+        let mut readonly = ext4::write::Filesystem::open_read_only(&mut mounted)?;
+        if !readonly.is_read_only() || readonly.len(b"SYSVOID.TXT")? != 8193 {
+            return Err(b"native read-only remount failed");
+        }
+        let mut mount = crate::access::Mount::new(&mut readonly, false);
+        let mut system = mount.access(&administrator);
+        if system.create(b"readonly-probe", false, 0o600, NOW).is_ok() {
+            return Err(b"native session weakened a read-only filesystem");
+        }
+    }
     check_scratch(io, scratch, &[0x69; 512])?;
     serial::write(
         b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed\r\n",

@@ -6,7 +6,7 @@ The bootable ISO is a live developer preview. It boots the kernel and the two-ta
 
 The first installed-system target is GPT with a FAT32 EFI System Partition and an ext4 root partition. The FAT32 partition holds the UEFI boot files. The ext4 partition will hold the installed system and local user data.
 
-The ext4 reader currently supports clean filesystems with 4 KiB blocks, 256-byte inodes, 64-byte group descriptors, and CRC32C metadata checksums. It validates the superblock, group descriptors, inodes, and linear directory blocks. The reader resolves relative paths through up to 16 directory levels and reads regular files using extents stored in the inode. Each traversed directory block and inode is checksum-validated. Indexed directories, external extent trees, sparse files, and general-purpose journal replay and writes remain pending.
+The development ext4 backend supports 4 KiB blocks, 256-byte inodes, 64-byte group descriptors, CRC32C metadata checksums, multiple allocation groups, and relative paths through up to 16 components. It validates metadata and linear directory checksums, reads inline or one-level external extents, and supports sparse regular files. The opt-in writer journals mutations and resumes orphan cleanup before exposing the filesystem. Deeper trees, indexed directories, unwritten extents, alternate access controls, and foreign journal revocation remain unsupported. The detailed implementation and test limits below apply; the normal ISO keeps these write-test paths disabled.
 
 ## Installer and local sign-in
 
@@ -14,6 +14,22 @@ The ext4 reader currently supports clean filesystems with 4 KiB blocks, 256-byte
 2. Add a graphical first-run installer that lists disks by model, capacity, and identifier, shows the proposed partition changes, and requires explicit confirmation before writing to the selected disk.
 3. Add a persistent local account store, an administrator created during setup, and separate home directories. Back file ownership and access checks with kernel user IDs. Use a maintained implementation of [Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html) with independently generated per-account salts for password verification.
 4. Add a login screen that starts a session under the selected account's user ID. Test separate accounts, failed sign-ins, logout, and reboot persistence with networking disabled.
+
+## Credential-bound filesystem access
+
+`src/access.rs` supplies an allocation-free mount and credential session over the shared backend. Trusted kernel code fixes a mount's read-only flag and constructs credentials from a user ID, primary group, at most sixteen supplementary groups, and a creation mask. A session holds the exclusive mount borrow across traversal checks and mutation. Untrusted programs must not construct credentials or access the underlying filesystem directly.
+
+The layer checks search permission on every ancestor, selects owner/group/other permission bits without falling back to a more permissive class, and checks file read/write permissions separately from directory namespace permissions. New entries inherit the caller's IDs and creation mask. Sticky directories protect both removal and rename replacement. Hard links require source ownership or UID zero; group read/write alone cannot create a link to another owner's file. Only the owner or UID zero may change modes; a non-root owner can change group only to one of its own groups and cannot transfer ownership. Read-only mounts reject mutation and maintenance even for UID zero. `Filesystem::open_read_only` also preserves clean foreign journals without normalizing them, refuses volumes with pending journal/orphan recovery before writing, and blocks backend commits, discard, and flush. Mount sessions cannot weaken an underlying read-only filesystem. Opening a writable backend first can perform recovery before a later read-only session is created; callers needing an untouched device must use the read-only open path. UID zero is the prototype's privileged identity, not an implementation of administrator elevation or capabilities.
+
+The gate refuses set-ID semantics and files or traversed directories carrying inline/external extended attributes, including ACLs and security labels. It does not silently interpret those objects using permission bits alone. Sticky directories are supported; set-ID execution, set-group inheritance, ACL evaluation, symlinks, mount namespaces, and execute authorization are not implemented. The backend exposes all permission bits and rejects unsupported mode requests rather than silently stripping them.
+
+```sh
+uv run --no-project python scripts/check_access.py
+```
+
+The hosted suite uses separate identities, primary/supplementary groups, high 32-bit IDs, read-only mounts, private and shared directories, imported attributes, and malformed paths. Hosted access denials must leave the complete disk image unchanged and issue no write/flush events. A denied native read must also leave its output buffer unchanged. Allowed mutations are checked with e2fsprogs and interrupted at each logical write/persistence/flush event. The native mutation self-test exercises the same Rust code through QEMU NVMe, including owner creation masks, denial of another user's access, read-only enforcement, namespace changes, and privileged maintenance.
+
+This is a tested kernel-facing authorization layer. Userspace still has no file-descriptor ABI or file syscalls, and the task scheduler does not yet attach authenticated account credentials to file requests. Open-unlinked inode retention, per-task handle tables, safe userspace buffer copying, persistent account authentication, and a global mount service remain required before applications can use it.
 
 ## Driver design references
 
@@ -159,7 +175,7 @@ After firmware exit the kernel now switches to a reserved 1 MiB bootstrap stack 
 uv run --no-project python scripts/check_extents.py
 ```
 
-This suite forces conversion from four inline extents into an external leaf, fills all 340 leaf entries, splits into a second leaf, and converts back to inline extents after shrinking. It checks atomic overwrite, replacement, deletion, and allocation under injected power loss, refuses corrupted or self-aliasing leaves without disk writes, and validates results with e2fsck. A sparse host image contains a dense ext4 file larger than 4 GiB; the test verifies 64-bit sizes, offset reads/writes, appending, and the actual physical block selected by debugfs. The normal file data remain initialized extents; sparse-file support inside sysVoid is still pending.
+This suite forces conversion from four inline extents into an external leaf, fills all 340 leaf entries, splits into a second leaf, and converts back to inline extents after shrinking. It checks atomic overwrite, replacement, deletion, and allocation under injected power loss, refuses corrupted or self-aliasing leaves without disk writes, and validates results with e2fsck. A sparse host image contains a dense ext4 file larger than 4 GiB; the test verifies 64-bit sizes, offset reads/writes, appending, and the actual physical block selected by debugfs. This suite tests initialized, densely allocated data independently of the separate sparse-file suite.
 
 The native mutation test also creates fragmented files, reads them through their external leaves, atomically replaces another fragmented file, truncates back to inline extents, and releases both data and extent-node blocks.
 
@@ -239,7 +255,7 @@ The test runs against an offline, disposable filesystem with a single candidate.
 
 ## Storage regression command
 
-Run every hosted suite sequentially with `uv run --no-project python scripts/check_storage_host.py`. Add `--quick` for normal operation and corruption guards without exhaustive interruption loops. Repeat `--suite` to select `mutations`, `groups`, `extents`, `orphans`, `sparse`, or `maintenance`. The full runs can take substantial time because each injected interruption is independently checked by e2fsprogs. All inputs are disposable regular image files.
+Run every hosted suite sequentially with `uv run --no-project python scripts/check_storage_host.py`. Add `--quick` for normal operation and corruption guards without exhaustive interruption loops. Repeat `--suite` to select `mutations`, `groups`, `extents`, `orphans`, `sparse`, `maintenance`, or `access`. The full runs can take substantial time because each injected interruption is independently checked by e2fsprogs. All inputs are disposable regular image files.
 
 Run the read, overwrite, journal checkpoint, and discard cases together using the pinned Python interpreter. The command creates disposable disk images and exits immediately if a case fails.
 
@@ -251,4 +267,4 @@ The suite also builds the interrupt image and runs the journal retirement test a
 
 ## Remaining installed-storage work
 
-The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires deeper extent trees and indexed directories, mount/VFS integration with per-user authorization, an idle maintenance service for the implemented weekly TRIM policy, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.
+The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires deeper extent trees and indexed directories, userspace file descriptors and scheduler integration for the implemented credential-bound authorization layer, an idle maintenance service for the implemented weekly TRIM policy, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.
