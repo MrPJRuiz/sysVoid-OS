@@ -19,6 +19,7 @@ mod gpt;
 mod hardware;
 #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
 mod jbd2;
+mod kernel_stack;
 mod memory;
 #[cfg(feature = "nvme-self-test")]
 mod nvme;
@@ -51,19 +52,43 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     let executable = unsafe { boot_file::read_executable(image, services) };
 
     match unsafe { uefi::exit_boot_services(image, services) } {
-        Ok(memory_map) => kernel_main(
-            memory_map,
-            framebuffer,
-            #[cfg(feature = "nvme-self-test")]
-            _inventory.qemu_nvme_bar,
-            #[cfg(not(feature = "exception-self-test"))]
-            executable,
-        ),
+        Ok(memory_map) => {
+            let mut context = KernelContext {
+                memory_map,
+                framebuffer,
+                #[cfg(feature = "nvme-self-test")]
+                nvme_bar: _inventory.qemu_nvme_bar,
+                #[cfg(not(feature = "exception-self-test"))]
+                executable,
+            };
+            unsafe { kernel_stack::enter(core::ptr::addr_of_mut!(context).cast(), kernel_entry) }
+        }
         Err(error) => {
             serial::write(b"sysVoid: firmware handoff failed\r\n");
             error
         }
     }
+}
+
+struct KernelContext {
+    memory_map: uefi::MemoryMap,
+    framebuffer: Option<framebuffer::Framebuffer>,
+    #[cfg(feature = "nvme-self-test")]
+    nvme_bar: Option<usize>,
+    #[cfg(not(feature = "exception-self-test"))]
+    executable: Result<&'static [u8], boot_file::ReadError>,
+}
+
+unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
+    let context = unsafe { context.cast::<KernelContext>().read() };
+    kernel_main(
+        context.memory_map,
+        context.framebuffer,
+        #[cfg(feature = "nvme-self-test")]
+        context.nvme_bar,
+        #[cfg(not(feature = "exception-self-test"))]
+        context.executable,
+    )
 }
 
 fn kernel_main(
@@ -98,6 +123,11 @@ fn kernel_main(
     }
     #[cfg(feature = "nvme-self-test")]
     nvme::verify_read(&mut frames, nvme_bar);
+    if !kernel_stack::verify() {
+        serial::write(b"sysVoid: bootstrap stack guard failed\r\n");
+        halt();
+    }
+    serial::write(b"sysVoid: owned kernel stack and boundary canary verified\r\n");
     let timer_verified = timer::verify_interrupts();
     if timer_verified {
         serial::write(b"sysVoid: verified three local APIC timer interrupts\r\n");

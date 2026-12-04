@@ -44,7 +44,8 @@ JOURNAL_PUBLISH_FAILURES = {
     "ext4-journal-publish-guard": b"NVMe write fixture signature or guard-sector mismatch",
     "ext4-journal-publish-nonempty": b"JBD2 publish requires an empty disposable log",
 }
-WRITE_MODES = ("ext4-mutation", "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
+MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups")
+WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
     "ext4-journal-target": b"unauthorized JBD2 recovery target",
@@ -215,7 +216,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             elif mode in ("ext4-journal-uncommitted", "ext4-journal-multi-uncommitted", "ext4-journal-prepare", "ext4-journal-prepare-multi"):
                 if JOURNAL_UNCOMMITTED in output:
                     return "uncommitted JBD2 transaction ignored, matching e2fsck"
-            elif mode == "ext4-mutation":
+            elif mode in MUTATION_MODES:
                 if b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed" in output and b"sysVoid: filesystem free ranges trimmed while allocation held exclusively" in output:
                     return "journaled filesystem operations passed through native NVMe and e2fsck"
             elif mode == "ext4-write":
@@ -291,7 +292,7 @@ def make_nvme_fixture(path: Path, mode: str, ext4_damage: str) -> None:
         disk.write(primary)
         make_fat32_fixture(disk, esp_start, esp_sectors, mode == "nvme-fat-error")
         if mode in ("nvme", "nvme-ext4-error", *JOURNAL_MODES) or write_mode:
-            ext4 = make_ext4_fixture(path.parent, root_sectors, ext4_damage if mode == "nvme-ext4-error" else None)
+            ext4 = make_ext4_fixture(path.parent, root_sectors, ext4_damage if mode == "nvme-ext4-error" else None, groups=mode == "ext4-mutation-groups")
             if ext4_trim:
                 candidate = make_ext4_trim_fixture(ext4, mode)
                 if mode == "ext4-trim-dirty":
@@ -449,7 +450,7 @@ def verify_ext4_write(work: Path, replacement: bytes = EXT4_REPLACEMENT) -> None
         raise SystemExit("debugfs extracted unexpected file contents after the guest write")
 
 
-def make_ext4_fixture(work: Path, sectors: int, damage: str | None) -> Path:
+def make_ext4_fixture(work: Path, sectors: int, damage: str | None, *, groups: bool = False) -> Path:
     mke2fs = ext4_tool("mke2fs")
     e2fsck = ext4_tool("e2fsck")
     root = work / "ext4-source"
@@ -465,7 +466,7 @@ def make_ext4_fixture(work: Path, sectors: int, damage: str | None) -> Path:
         disk.truncate(sectors * 512)
     subprocess.run(
         [
-            mke2fs, "-q", "-t", "ext4", "-b", "4096", "-I", "256", "-m", "0",
+            mke2fs, "-q", "-t", "ext4", "-b", "4096", "-I", "256", "-m", "0", *(["-g", "1024"] if groups else []),
             "-O", "none,has_journal,filetype,extent,64bit,metadata_csum",
             "-E", "lazy_itable_init=0,lazy_journal_init=0", "-d", str(root), str(image),
         ],
@@ -610,7 +611,7 @@ def smoke(
             writable = mode in (*WRITE_MODES, *WRITE_GUARD_MODES)
             if mode == "ext4-journal-retire":
                 interrupted_digest, expected_disk_digest = retirement_digests(path)
-            elif mode == "ext4-mutation":
+            elif mode in MUTATION_MODES:
                 outside_digest = outside_root_digest(path)
             elif writable:
                 expected_disk_digest = expected_write_digest(path, mode)
@@ -618,7 +619,7 @@ def smoke(
                 with path.open("rb") as disk:
                     expected_disk_digest = hashlib.file_digest(disk, "sha256").digest()
             access = "cache=writeback" if writable else "readonly=on"
-            if mode in (*TRIM_MODES, "nvme-trim-guard", "ext4-trim", "ext4-mutation", *EXT4_TRIM_FAILURES):
+            if mode in (*TRIM_MODES, "nvme-trim-guard", "ext4-trim", *MUTATION_MODES, *EXT4_TRIM_FAILURES):
                 access += ",discard=unmap"
             serial = "sysvoid-write-test" if writable else "sysvoid-test"
             nvme_media = [
@@ -681,14 +682,14 @@ def smoke(
                     outcome = boot_outcome(output, mode, ext4_damage)
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
                     if mode not in NVME_FAILURE_MODES:
-                        markers += (TIMER,)
+                        markers += (TIMER, b"sysVoid: owned kernel stack and boundary canary verified")
                     if outcome and all(marker in output for marker in markers):
                         verify_display(process, work / "screen.ppm")
                         if expected_disk_digest is not None:
                             with (work / "nvme.img").open("rb") as disk:
                                 if hashlib.file_digest(disk, "sha256").digest() != expected_disk_digest:
                                     raise SystemExit("Host-side NVMe disk contents differ from the expected image")
-                        if mode == "ext4-mutation":
+                        if mode in MUTATION_MODES:
                             if outside_root_digest(work / "nvme.img") != outside_digest:
                                 raise SystemExit("Filesystem operations changed sectors outside the root partition")
                             verify_ext4_write(work, b"")
@@ -777,6 +778,7 @@ def main() -> None:
                              const="ext4-journal-retire", help="Verify restart during journal retirement")
     for mode in JOURNAL_EXTRA:
         expectation.add_argument(f"--expect-{mode}", dest="mode", action="store_const", const=mode)
+    expectation.add_argument("--expect-ext4-mutation-groups", dest="mode", action="store_const", const="ext4-mutation-groups")
     expectation.add_argument("--expect-ext4-mutation", dest="mode", action="store_const", const="ext4-mutation")
     parser.add_argument("--recovery-image", type=Path, help="Read-only recovery EFI for journal publication tests")
     parser.add_argument("--interrupt-image", type=Path, help="EFI image that pauses after journal retirement")

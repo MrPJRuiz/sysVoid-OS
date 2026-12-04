@@ -2,9 +2,11 @@
 //! The mutable device borrow serializes allocation, checkpoint, and discard.
 use super::*;
 use crate::jbd2;
+#[path = "write/groups.rs"]
+mod groups;
 
 pub const PAGE: usize = 4096;
-const SLOTS: usize = 8;
+const SLOTS: usize = 12;
 const NOT_FOUND: &[u8] = b"ext4 path entry is missing";
 
 /// An exclusively owned partition. Implementations must honor flush ordering;
@@ -37,6 +39,8 @@ pub struct Filesystem<'a, D: Device> {
     pages: [[u8; PAGE]; SLOTS],
     used: usize,
     poisoned: bool,
+    sparse_super: bool,
+    first_inode: u32,
 }
 
 fn put16(b: &mut [u8], at: usize, value: u16) {
@@ -75,21 +79,25 @@ impl<'a, D: Device> Filesystem<'a, D> {
             dirty,
             &mut |lba, sector| dev.read_sector(lba, sector),
         )?;
-        // Limit mutations until multi-group accounting and lazy bitmap initialization are supported.
-        if volume.blocks > u64::from(volume.blocks_per_group)
-            || volume.inodes != volume.inodes_per_group
+        let groups = volume.blocks.div_ceil(u64::from(volume.blocks_per_group));
+        if groups > u64::from(u32::MAX)
+            || u64::from(volume.inodes) != groups * u64::from(volume.inodes_per_group)
             || volume.blocks_per_group % 8 != 0
+            || word(&sb, 1024 + 0xce) != 0
             || dword(&sb, 1024 + 0x48) != 0
             || dword(&sb, 1024 + 0x5c) & 4 == 0
             || dword(&sb, 1024 + 0xe0) != 8
         {
-            return Err(
-                b"mutation requires one fully initialized block group and an internal journal",
-            );
+            return Err(b"unsupported mutation geometry or reserved descriptor blocks");
+        }
+        let sparse_super = dword(&sb, 1024 + 0x64) & 1 != 0;
+        let first_inode = dword(&sb, 1024 + 0x54);
+        if !(11..=volume.inodes_per_group).contains(&first_inode) {
+            return Err(b"invalid first allocatable inode");
         }
         let journal = volume.inode(8, &mut sb, &mut |lba, out| dev.read_sector(lba, out))?;
         if journal.mode != REGULAR
-            || journal.size < 12 * PAGE as u64
+            || journal.size < 16 * PAGE as u64
             || !journal.size.is_multiple_of(PAGE as u64)
         {
             return Err(b"unsupported mutation journal");
@@ -103,6 +111,8 @@ impl<'a, D: Device> Filesystem<'a, D> {
             pages: [[0; PAGE]; SLOTS],
             used: 0,
             poisoned: false,
+            sparse_super,
+            first_inode,
         };
         let block = fs.journal_block(0)?;
         fs.dev.read_page(block, &mut fs.header)?;
@@ -117,13 +127,15 @@ impl<'a, D: Device> Filesystem<'a, D> {
         {
             return Err(b"invalid mutation journal geometry");
         }
+        fs.validate_journal_layout()?;
         if be(&fs.header, 28) != 0 && !dirty {
             return Err(b"active journal on a clean filesystem");
         }
         if dirty {
             fs.recover()?;
+            fs.validate_groups()?;
         } else {
-            fs.maps()?;
+            fs.validate_groups()?;
             fs.used = 0;
             let flags = be(&fs.header, 40);
             if !matches!(flags, 0 | 1 | 2 | 3 | 0x12 | 0x13)
@@ -350,13 +362,13 @@ impl<D: Device> Filesystem<'_, D> {
             return Err(b"inode out of range");
         }
         let mut descriptor_page = [0; PAGE];
-        let desc = self
-            .volume
-            .group_descriptor(0, &mut descriptor_page, &mut |lba, out| {
-                self.dev.read_sector(lba, out)
-            })?;
+        let desc = self.volume.group_descriptor(
+            (number - 1) / self.volume.inodes_per_group,
+            &mut descriptor_page,
+            &mut |lba, out| self.dev.read_sector(lba, out),
+        )?;
         let table = u64::from(dword(desc, 8)) | u64::from(dword(desc, 0x28)) << 32;
-        let offset = u64::from(number - 1) * 256;
+        let offset = u64::from((number - 1) % self.volume.inodes_per_group) * 256;
         Ok((
             self.edit(table + offset / PAGE as u64)?,
             offset as usize % PAGE,
@@ -421,30 +433,7 @@ impl<D: Device> Filesystem<'_, D> {
         }
         Ok((number, inode, name))
     }
-    fn metadata_block(&mut self, block: u64) -> Result<bool> {
-        let group = self.edit(1)?;
-        let desc = &self.pages[group];
-        let bitmap = u64::from(dword(desc, 0)) | u64::from(dword(desc, 0x20)) << 32;
-        let inodemap = u64::from(dword(desc, 4)) | u64::from(dword(desc, 0x24)) << 32;
-        let table = u64::from(dword(desc, 8)) | u64::from(dword(desc, 0x28)) << 32;
-        let length = u64::from(self.volume.inodes_per_group) * 256 / PAGE as u64;
-        if table < 2
-            || table
-                .checked_add(length)
-                .is_none_or(|end| end > self.volume.blocks)
-            || (table..table + length).contains(&bitmap)
-            || (table..table + length).contains(&inodemap)
-        {
-            return Err(b"invalid inode table allocation geometry");
-        }
-        Ok(block < 2
-            || block == bitmap
-            || block == inodemap
-            || (table..table + length).contains(&block)
-            || self.is_journal(block))
-    }
     fn validate_data(&mut self, slot: usize, ino: usize, size: u64) -> Result<()> {
-        let (bitmap, _) = self.maps()?;
         let raw = &self.pages[slot][ino..ino + 256];
         if dword(raw, 0x68) != 0
             || word(raw, 0x76) != 0
@@ -482,160 +471,11 @@ impl<D: Device> Filesystem<'_, D> {
         if u64::from(next_logical) != size.div_ceil(PAGE as u64) {
             return Err(b"extent coverage disagrees with file size");
         }
-        for logical in 0..size.div_ceil(PAGE as u64) {
-            let block = self.raw_block(&self.pages[slot][ino..ino + 256], logical as u32)?;
-            if self.metadata_block(block)?
-                || self.pages[bitmap][block as usize / 8] & (1 << (block % 8)) == 0
-            {
-                return Err(b"file data overlaps metadata or unallocated space");
-            }
+        for extent in extents[12..12 + count * 12].chunks_exact(12) {
+            let physical = u64::from(dword(extent, 8)) | u64::from(word(extent, 6)) << 32;
+            self.check_data_range(physical, u64::from(word(extent, 4)))?;
         }
         Ok(())
-    }
-    fn maps(&mut self) -> Result<(usize, usize)> {
-        let mut scratch = [0; PAGE];
-        self.volume
-            .group_descriptor(0, &mut scratch, &mut |lba, out| {
-                self.dev.read_sector(lba, out)
-            })?;
-        let d = self.edit(1)?;
-        let s = self.edit(0)?;
-        if word(&self.pages[d], 0x12) & 3 != 0 {
-            return Err(b"uninitialized allocation bitmap");
-        }
-        let blockmap =
-            u64::from(dword(&self.pages[d], 0)) | u64::from(dword(&self.pages[d], 0x20)) << 32;
-        let inodemap =
-            u64::from(dword(&self.pages[d], 4)) | u64::from(dword(&self.pages[d], 0x24)) << 32;
-        if blockmap < 2 || inodemap < 2 || blockmap == inodemap {
-            return Err(b"invalid allocation bitmap location");
-        }
-        let b = self.edit(blockmap)?;
-        let i = self.edit(inodemap)?;
-        let expected =
-            |page: &[u8], lo, hi| u32::from(word(page, lo)) | u32::from(word(page, hi)) << 16;
-        if crc32c(
-            self.volume.checksum_seed,
-            &self.pages[b][..self.volume.blocks_per_group as usize / 8],
-        ) != expected(&self.pages[d], 0x18, 0x38)
-            || crc32c(
-                self.volume.checksum_seed,
-                &self.pages[i][..self.volume.inodes_per_group as usize / 8],
-            ) != expected(&self.pages[d], 0x1a, 0x3a)
-        {
-            return Err(b"allocation bitmap checksum mismatch");
-        }
-        let freeblocks = (0..self.volume.blocks as usize)
-            .filter(|&bit| self.pages[b][bit / 8] & (1 << (bit % 8)) == 0)
-            .count() as u32;
-        let freeinodes = (0..self.volume.inodes as usize)
-            .filter(|&bit| self.pages[i][bit / 8] & (1 << (bit % 8)) == 0)
-            .count() as u32;
-        if freeblocks != expected(&self.pages[d], 0xc, 0x2c)
-            || freeinodes != expected(&self.pages[d], 0xe, 0x2e)
-            || u64::from(freeblocks)
-                != u64::from(dword(&self.pages[s], 1024 + 0xc))
-                    | u64::from(dword(&self.pages[s], 1024 + 0x158)) << 32
-            || freeinodes != dword(&self.pages[s], 1024 + 0x10)
-        {
-            return Err(b"allocation counters disagree with bitmaps");
-        }
-        for block in 0..self.volume.blocks {
-            if self.pages[b][block as usize / 8] & (1 << (block % 8)) == 0
-                && self.metadata_block(block)?
-            {
-                return Err(b"reserved metadata block is marked free");
-            }
-        }
-        let first = dword(&self.pages[s], 1024 + 0x54).max(11);
-        if first > self.volume.inodes {
-            return Err(b"invalid first allocatable inode");
-        }
-        for number in 1..first {
-            let bit = number as usize - 1;
-            if self.pages[i][bit / 8] & (1 << (bit % 8)) == 0 {
-                return Err(b"reserved inode is marked free");
-            }
-        }
-        Ok((b, i))
-    }
-    fn map_change(&mut self, inode: bool, bit: usize, allocate: bool) -> Result<()> {
-        let (blocks, inodes) = self.maps()?;
-        let map = if inode { inodes } else { blocks };
-        let limit = if inode {
-            self.volume.inodes as usize
-        } else {
-            self.volume.blocks as usize
-        };
-        if bit >= limit || (self.pages[map][bit / 8] & (1 << (bit % 8)) != 0) == allocate {
-            return Err(b"invalid allocation transition");
-        }
-        self.pages[map][bit / 8] ^= 1 << (bit % 8);
-        let d = self.edit(1)?;
-        let s = self.edit(0)?;
-        let (lo, hi, sb, checksum_lo, checksum_hi) = if inode {
-            (0xe, 0x2e, 0x10, 0x1a, 0x3a)
-        } else {
-            (0xc, 0x2c, 0xc, 0x18, 0x38)
-        };
-        let count = u32::from(word(&self.pages[d], lo)) | u32::from(word(&self.pages[d], hi)) << 16;
-        let count = if allocate {
-            count.checked_sub(1)
-        } else {
-            count.checked_add(1)
-        }
-        .ok_or(b"allocation counter overflow" as &[u8])?;
-        put16(&mut self.pages[d], lo, count as u16);
-        put16(&mut self.pages[d], hi, (count >> 16) as u16);
-        put32(&mut self.pages[s], 1024 + sb, count);
-        if !inode {
-            put32(&mut self.pages[s], 1024 + 0x158, 0);
-        }
-        if inode && allocate {
-            let unused =
-                u32::from(word(&self.pages[d], 0x1c)) | u32::from(word(&self.pages[d], 0x32)) << 16;
-            let unused = unused.min(self.volume.inodes - bit as u32 - 1);
-            put16(&mut self.pages[d], 0x1c, unused as u16);
-            put16(&mut self.pages[d], 0x32, (unused >> 16) as u16);
-        }
-        let checksum = crc32c(
-            self.volume.checksum_seed,
-            &self.pages[map][..if inode {
-                self.volume.inodes_per_group as usize / 8
-            } else {
-                self.volume.blocks_per_group as usize / 8
-            }],
-        );
-        put16(&mut self.pages[d], checksum_lo, checksum as u16);
-        put16(&mut self.pages[d], checksum_hi, (checksum >> 16) as u16);
-        self.group_checksum(d);
-        super_checksum(&mut self.pages[s]);
-        Ok(())
-    }
-    fn group_checksum(&mut self, slot: usize) {
-        put16(&mut self.pages[slot], 0x1e, 0);
-        let checksum = crc32c(
-            crc32c(self.volume.checksum_seed, &0_u32.to_le_bytes()),
-            &self.pages[slot][..64],
-        );
-        put16(&mut self.pages[slot], 0x1e, checksum as u16);
-    }
-    fn allocate_block(&mut self, preferred: u64) -> Result<u64> {
-        let (map, _) = self.maps()?;
-        let free = |block: usize| self.pages[map][block / 8] & (1 << (block % 8)) == 0;
-        let block = if preferred >= 2 && preferred < self.volume.blocks && free(preferred as usize)
-        {
-            preferred as usize
-        } else {
-            (2..self.volume.blocks as usize)
-                .find(|&b| free(b))
-                .ok_or(b"no space left on device" as &[u8])?
-        };
-        if self.is_journal(block as u64) {
-            return Err(b"journal block is incorrectly marked free");
-        }
-        self.map_change(false, block, true)?;
-        Ok(block as u64)
     }
     fn raw_block(&self, raw: &[u8], logical: u32) -> Result<u64> {
         self.volume.file_block_address(
@@ -907,14 +747,7 @@ impl<D: Device> Filesystem<'_, D> {
         if self.find_entry(&dir, name)?.is_some() {
             return Err(b"file already exists");
         }
-        let (_, map) = self.maps()?;
-        let superblock = self.edit(0)?;
-        let first = dword(&self.pages[superblock], 1024 + 0x54).max(11);
-        let bit = (first as usize - 1..self.volume.inodes as usize)
-            .find(|&b| self.pages[map][b / 8] & (1 << (b % 8)) == 0)
-            .ok_or(b"no free inodes" as &[u8])?;
-        let number = bit as u32 + 1;
-        self.map_change(true, bit, true)?;
+        let number = self.allocate_inode(parent)?;
         let (slot, ino) = self.inode_location(number)?;
         let raw = &mut self.pages[slot][ino..ino + 256];
         raw.fill(0);
@@ -960,12 +793,7 @@ impl<D: Device> Filesystem<'_, D> {
                 &generation.to_le_bytes(),
             );
             self.dir_checksum(page, seed);
-            let group = self.edit(1)?;
-            let dirs = u32::from(word(&self.pages[group], 0x10))
-                | u32::from(word(&self.pages[group], 0x30)) << 16;
-            put16(&mut self.pages[group], 0x10, (dirs + 1) as u16);
-            put16(&mut self.pages[group], 0x30, ((dirs + 1) >> 16) as u16);
-            self.group_checksum(group);
+            self.change_directories(number, 1)?;
         }
         self.inode_checksum(slot, ino, number);
         self.insert_entry(parent, &dir, name, number, directory)?;
@@ -973,7 +801,6 @@ impl<D: Device> Filesystem<'_, D> {
         self.commit()
     }
     fn free_tail(&mut self, slot: usize, ino: usize, keep: u32) -> Result<()> {
-        let (map, _) = self.maps()?;
         let count = word(&self.pages[slot], ino + 0x2a) as usize;
         if count > 4 {
             return Err(b"unsupported extent tree");
@@ -996,16 +823,8 @@ impl<D: Device> Filesystem<'_, D> {
                 return Err(b"invalid writable extent");
             }
             let take = keep.saturating_sub(logical).min(len);
-            for offset in take..len {
-                let block = (physical + u64::from(offset)) as usize;
-                if self.is_journal(block as u64)
-                    || self.pages[map][block / 8] & (1 << (block % 8)) == 0
-                {
-                    return Err(b"invalid block release");
-                }
-                self.pages[map][block / 8] &= !(1 << (block % 8));
-                freed += 1;
-            }
+            self.release_range(physical + u64::from(take), u64::from(len - take))?;
+            freed += len - take;
             if take > 0 {
                 extents[12 + retained * 12..24 + retained * 12]
                     .copy_from_slice(&self.pages[slot][at..at + 12]);
@@ -1019,25 +838,6 @@ impl<D: Device> Filesystem<'_, D> {
             .checked_sub(freed * 8)
             .ok_or(b"file block count underflow" as &[u8])?;
         put32(&mut self.pages[slot], ino + 0x1c, blocks);
-        let group = self.edit(1)?;
-        let sb = self.edit(0)?;
-        let free = u32::from(word(&self.pages[group], 0xc))
-            | u32::from(word(&self.pages[group], 0x2c)) << 16;
-        let free = free
-            .checked_add(freed)
-            .ok_or(b"free count overflow" as &[u8])?;
-        put16(&mut self.pages[group], 0xc, free as u16);
-        put16(&mut self.pages[group], 0x2c, (free >> 16) as u16);
-        put32(&mut self.pages[sb], 1024 + 0xc, free);
-        put32(&mut self.pages[sb], 1024 + 0x158, 0);
-        let checksum = crc32c(
-            self.volume.checksum_seed,
-            &self.pages[map][..self.volume.blocks_per_group as usize / 8],
-        );
-        put16(&mut self.pages[group], 0x18, checksum as u16);
-        put16(&mut self.pages[group], 0x38, (checksum >> 16) as u16);
-        self.group_checksum(group);
-        super_checksum(&mut self.pages[sb]);
         Ok(())
     }
     pub fn truncate(&mut self, path: &[u8], length: u64, now: u32) -> Result<()> {
@@ -1107,15 +907,7 @@ impl<D: Device> Filesystem<'_, D> {
         self.pages[page][offset + 6] = 0;
         self.dir_checksum(page, dir.checksum_seed);
         if directory {
-            let group = self.edit(1)?;
-            let count = u32::from(word(&self.pages[group], 0x10))
-                | u32::from(word(&self.pages[group], 0x30)) << 16;
-            let count = count
-                .checked_sub(1)
-                .ok_or(b"directory count underflow" as &[u8])?;
-            put16(&mut self.pages[group], 0x10, count as u16);
-            put16(&mut self.pages[group], 0x30, (count >> 16) as u16);
-            self.group_checksum(group);
+            self.change_directories(number, -1)?;
         }
         self.touch(parent, now, -i32::from(directory))?;
         self.commit()
@@ -1126,34 +918,7 @@ impl<D: Device> Filesystem<'_, D> {
         if !self.dev.supports_discard() {
             return Err(b"discard is unsupported");
         }
-        let (map, _) = self.maps()?;
-        let mut total = 0;
-        let mut first = 2_usize;
-        while first < self.volume.blocks as usize {
-            if self.pages[map][first / 8] & (1 << (first % 8)) != 0 {
-                first += 1;
-                continue;
-            }
-            let mut end = first + 1;
-            while end < self.volume.blocks as usize
-                && self.pages[map][end / 8] & (1 << (end % 8)) == 0
-            {
-                end += 1;
-            }
-            for block in first..end {
-                if self.is_journal(block as u64) {
-                    return Err(b"trim would discard the journal");
-                }
-            }
-            self.poisoned = true;
-            self.dev.discard(first as u64, (end - first) as u64)?;
-            total += (end - first) as u64;
-            first = end;
-        }
-        self.dev.flush()?;
-        self.poisoned = false;
-        self.used = 0;
-        Ok(total)
+        self.trim_groups()
     }
 }
 

@@ -8,7 +8,7 @@ const COMMIT: u32 = 2;
 const SUPERBLOCK_V2: u32 = 4;
 const BLOCK_SIZE: usize = 4096;
 const MAX_TRANSACTIONS: usize = 16;
-const MAX_BLOCKS: usize = 8;
+const MAX_BLOCKS: usize = 12;
 
 pub enum Replay {
     Uncommitted,

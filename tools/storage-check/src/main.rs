@@ -97,6 +97,20 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     let path = || args.get(1).map(|s| s.as_bytes()).unwrap_or(b"");
     match args.first().map(String::as_str).unwrap_or("check") {
         "check" => {}
+        "create-many" => {
+            let count: usize = args[2].parse().map_err(|_| &b"invalid count"[..])?;
+            for index in 0..count {
+                let name = format!("{}/entry-{index}", args[1]);
+                fs.create(name.as_bytes(), false, 1000, 1000, 0o600, now)?;
+            }
+        }
+        "write-many" => {
+            let count: usize = args[2].parse().map_err(|_| &b"invalid count"[..])?;
+            for _ in 0..count {
+                let end = fs.len(path())?;
+                fs.write_at(path(), end, &[0x6d; 4096], now)?;
+            }
+        }
         "list" => {
             fs.read_dir(path(), 0, |entry| {
                 println!(

@@ -117,7 +117,7 @@ uv run --no-project python scripts/smoke_boot.py /path/to/OVMF_CODE_4M.fd /path/
 
 ### Bounded journal writer and power-loss tests
 
-The opt-in `ext4-journal-publish-self-test` writes a new checksummed transaction into an empty log on the marked QEMU disk. The encoder accepts up to eight unique authorized block targets and handles checksum-v3 tags, shared UUID tags, and escaped data. The transport writes the descriptor and payload blocks, flushes them, then writes and flushes the commit record. It preserves the home blocks and recovery marker so replay can decide what became durable.
+The opt-in `ext4-journal-publish-self-test` writes a new checksummed transaction into an empty log on the marked QEMU disk. The encoder accepts up to twelve unique authorized block targets and handles checksum-v3 tags, shared UUID tags, and escaped data. The transport writes the descriptor and payload blocks, flushes them, then writes and flushes the commit record. It preserves the home blocks and recovery marker so replay can decide what became durable.
 
 The regression command tests single-block and two-block publication. Each test forcibly kills QEMU at a flush boundary, boots a separate read-only recovery image, compares the entire disk against the expected durable records, and independently replays a copy with `e2fsck`. Interrupting before commit must preserve the old file; interrupting after commit must recover all new data. Additional guards reject a missing fixture signature and a nonempty log without changing the disk. Recovery also rejects checksum-valid descriptors containing unauthorized or duplicate targets.
 
@@ -143,9 +143,19 @@ This builds `tools/storage-check` without external Rust dependencies. It checks 
 
 The `ext4-mutation-self-test` build runs the same no_std code through the native NVMe transport in QEMU. Its disposable, named disk and guard partition are required before writes. The test creates a private file and directory, changes ownership, grows and reads the file, renames and truncates it, removes the file and directory, then trims free ranges. The harness verifies all sectors outside the root partition and checks the resulting ext4 filesystem with `e2fsck`.
 
+### Multi-group and stack validation
+
+```sh
+uv run --no-project python scripts/check_groups.py
+```
+
+This creates a 262 MiB image with 66 small groups, including a partial final group, sparse superblocks, lazy bitmaps, and a second descriptor-table block. It fills 4,083 empty files to force an inode into group 64, then grows that file across data groups, truncates and deletes it, and reuses the inode. Both write-back and write-through failure models verify every mutation boundary; e2fsck checks accounting and checksums after recovery. The native regression suite also exercises an eight-group root partition and allocation-aware NVMe TRIM.
+
+After firmware exit the kernel now switches to a reserved 1 MiB bootstrap stack in its own image. It checks a 4 KiB boundary canary before entering the userspace tests. This keeps bounded journal buffers off the firmware's stack. The canary is a diagnostic boundary check; it is not a hardware guard page.
+
 ### Current format limits
 
-Mutations deliberately require one fully initialized block group (at most 128 MiB with 4 KiB blocks), 256-byte inodes, 64-byte descriptors, linear directories, and dense inline extent trees with at most four extents. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have eight home-block slots and fail before disk writes if they cannot fit. External attributes, sparse files, indexed directories, external extent trees, hard-link removal and replacement of an existing directory are unsupported. The normal preview ISO does not enable this write-test feature.
+Mutations support multiple block groups, sparse-superblock backup layouts, multiple descriptor-table blocks, and lazy block/inode bitmap initialization. They require 4 KiB blocks, 256-byte Linux inodes, 64-byte descriptors, group-local metadata without flex_bg/meta_bg, linear directories, and dense inline extent trees with at most four extents. Writes accept at most 4 KiB per transaction; a caller can stream a larger file using successive committed chunks. Transactions have twelve home-block slots and fail before disk writes if they cannot fit. External attributes, sparse files, indexed directories, external extent trees, hard-link removal and replacement of an existing directory are unsupported. The normal preview ISO does not enable this write-test feature.
 
 ## NVMe TRIM plan
 
@@ -192,4 +202,4 @@ The suite also builds the interrupt image and runs the journal retirement test a
 
 ## Remaining installed-storage work
 
-The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires multiple block groups and lazy bitmap initialization, larger extent trees and indexed directories, mount/VFS integration with per-user authorization, periodic TRIM scheduling, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.
+The shared API now implements file creation, allocation, growth, deletion, truncation, directory updates, and journaled mutation/recovery for its documented development format. Installed storage still requires larger extent trees and indexed directories, mount/VFS integration with per-user authorization, periodic TRIM scheduling, and installer formatting. The block driver still needs physical-device discovery and qualification, timeout recovery, and torn-sector power-loss tests. General foreign-journal replay with revocation records remains unsupported; this writer checkpoints every transaction before reusing its log and does not generate revokes. These limits prevent treating the development storage layer as a finished installed-OS filesystem.

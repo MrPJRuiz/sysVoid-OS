@@ -132,7 +132,7 @@ def main() -> None:
                         descriptor = raw[journal+4096:journal+8192]
                         count = 0; at = 12
                         if descriptor[:4] == bytes.fromhex("c03b3998"):
-                            while count < 8:
+                            while count < 12:
                                 tag, = struct.unpack_from(">I", descriptor, at+4); count += 1
                                 at += 16 + (0 if tag & 2 else 16)
                                 if tag & 8: break
@@ -220,7 +220,7 @@ def main() -> None:
         journal_inode = table*4096 + 7*256
         high, low = struct.unpack_from("<HI", baseline, journal_inode+0x28+12+6)
         journal = ((high << 32) | low)*4096
-        damage_cases = ("block-bitmap", "inode-bitmap", "group", "journal", "reserved-block", "reserved-inode", "metadata-extent", "overlapping-extents")
+        damage_cases = ("block-bitmap", "inode-bitmap", "group", "journal", "reserved-block", "reserved-inode", "metadata-extent", "overlapping-extents", "journal-layout")
         for damage in damage_cases:
             corrupt = work / "corrupt.img"
             raw = bytearray(baseline)
@@ -244,6 +244,17 @@ def main() -> None:
                 checksum = crc32c(raw[4096:4160], crc32c(bytes(4), uuid_seed))
                 struct.pack_into("<H", raw, 4096+0x1E, checksum & 0xFFFF)
                 struct.pack_into("<I", raw, 1024+0x3FC, crc32c(raw[1024:2044]))
+            elif damage == "journal-layout":
+                length, = struct.unpack_from("<H", raw, journal_inode+0x34+4)
+                struct.pack_into("<H", raw, journal_inode+0x2A, 2)
+                struct.pack_into("<H", raw, journal_inode+0x34+4, length-1)
+                struct.pack_into("<IHHI", raw, journal_inode+0x40, length-1, 1, 0, 1)
+                struct.pack_into("<H", raw, journal_inode+0x7C, 0)
+                struct.pack_into("<H", raw, journal_inode+0x82, 0)
+                seed = crc32c(raw[journal_inode+0x64:journal_inode+0x68], crc32c(struct.pack("<I", 8), uuid_seed))
+                checksum = crc32c(raw[journal_inode:journal_inode+256], seed)
+                struct.pack_into("<H", raw, journal_inode+0x7C, checksum & 0xFFFF)
+                struct.pack_into("<H", raw, journal_inode+0x82, checksum >> 16)
             else:
                 if damage == "metadata-extent":
                     struct.pack_into("<HI", raw, file_inode+0x28+12+6, 0, 1)
