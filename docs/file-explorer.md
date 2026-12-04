@@ -22,8 +22,9 @@ implemented.
 
 ## File operations
 
-The toolbar or F/N/M/C/D opens a dialog for a new empty file, new folder, rename,
-copy or delete. Names are one printable ASCII component, up to 255 bytes, with
+The toolbar or F/N/M/C opens a dialog for a new empty file, new folder, rename
+or copy. Recycle (D) moves the selection to the Recycle Bin immediately.
+Names are one printable ASCII component, up to 255 bytes, with
 no slash, backslash, dot/dot-dot component or edge spaces. Full selected names
 appear in the dialog even when a listing row clips them. Enter or Confirm
 submits; Escape or Cancel discards the dialog. Creation uses mode 0600 for files
@@ -40,12 +41,41 @@ a subsequent copy refuses to overwrite it. The user can inspect, rename or
 explicitly delete it before retrying. The staging name is reserved for copy and
 cannot itself be a copy source or destination.
 
-Deletion is permanent, has no trash or undo, and requires typing exactly DELETE
-in addition to confirming. Only files and empty directories can be removed.
-The filesystem's normal parent permissions determine rename/delete authority;
-unreadability of a file does not itself prohibit removal from a writable parent.
+## Recycle Bin
+
+Recycle (D) immediately moves the selected file or whole folder into the signed-in
+account's private Recycle Bin. It does not ask the user to type a word or unlink
+the payload. Bin (B) opens it; select an item and choose Restore (R) to return it
+to its original location. Existing destination names are never overwritten. If
+the original parent no longer exists, the item stays in the bin with a missing
+location status. Each account has its own bin, persistent across process restart,
+reboot and journal recovery. There is no automatic expiration or purge.
+
+Within the bin, Delete Forever (D) opens a Delete Forever / Cancel dialog.
+Confirmation is a click or Enter, with no text entry. Escape cancels. Full original
+relative paths appear in that dialog; listings show a clipped original-location
+column to distinguish equal filenames from different folders. Permanent removal
+handles whole subtrees. Each confirmation removes at most 1024 nodes within the
+filesystem's path/depth limits. If a limit or permission blocks completion, the
+remaining subtree stays in the bin; the operation does not claim success. A
+confirmed permanent purge can make partial progress and cannot be undone.
+
+Implementation: hidden .recycle under the private home is mode 0700. Up to 256
+unique containers hold a mode-0600 versioned original-path record and an item.
+The record is durable before the atomic source-to-item rename. Restore renames
+the item back before removing bookkeeping. A loss before or after the decisive
+rename may leave an unfinished container; the bin displays it for explicit
+cleanup. Zero-length unpublished metadata is never treated as a payload record.
+Records are untrusted: ownership/mode, schema, length, home boundary, path
+components and allowed container children are checked. Recycle refuses an
+unsupported original path before writing bookkeeping. The reserved .recycle name
+is unavailable to general explorer creation/rename. Ordinary browsing hides the
+internal directory; the Bin view exposes only user-facing items.
+
+The filesystem's normal parent permissions determine move/remove authority;
+unreadability of a file does not itself prohibit a move from a writable parent.
 All operations remain confined to the signed-in home. A namespace change while
-a dialog is open cancels it and refreshes the listing before any mutation.
+a confirmation is open cancels it and refreshes the listing before any mutation.
 
 ## Authority and bounds
 
@@ -90,8 +120,24 @@ never report success or attempt an uncertain rollback.
 
 The native harness is scripts/check_account_ui.py with --explorer-operations and
 the same image/firmware arguments documented for the desktop session tests. It
-adds USB file/folder creation, copy, rename, incorrect delete confirmation,
-cancellation and confirmed deletion under two account identities across reboot.
-Qualification on 2026-12-04 passed both native boots, all 14 hosted suites,
-33 shared Rust tests, the 20 sampled copy interruptions, and the preview/build
-checks. The complete hosted storage suite includes both explorer checks.
+adds USB file/folder creation, copy, rename, recycling, restoration, canceled
+permanent removal and confirmed permanent removal under two account identities
+across reboot. Use --recycle as an alias for that complete workflow.
+
+The recycle-specific hosted check is:
+
+    python scripts/check_recycle.py --quick
+
+It checks same-name/different-parent restores, overwrite refusal, nonempty-folder
+restoration and permanent purge, canceled/stale confirmations, incomplete
+bookkeeping, forged paths and independent account isolation. Its quick mode
+samples 32 write/flush interruptions across recycle/restore and cached/write-through
+media, comparing native recovery with an independent e2fsck oracle. Each payload
+must survive exactly once, intact, in its original location or its bin. Omit
+--quick to inject every event. The complete hosted suite includes all explorer
+and recycle checks.
+
+Qualification on 2026-12-04 passed 34 shared Rust tests, all 15 hosted suites,
+the 32 sampled recycle/restore interruptions, read-only image preservation,
+original-location and forged-record checks, bounded-purge exhaustion, both
+USB-driven native account boots, independent filesystem checks and build checks.

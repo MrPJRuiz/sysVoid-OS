@@ -31,6 +31,7 @@ mod jbd2;
 mod keyboard;
 #[path = "../../../src/pointer.rs"]
 mod pointer;
+mod recycle_checks;
 #[path = "../../../src/splash.rs"]
 mod splash;
 #[path = "../../../src/storage_setup.rs"]

@@ -69,6 +69,37 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
                 now,
             )?;
         }
+        "recycle" | "recycle-check" | "recycle-fault" | "restore-fault" => {
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            if args[0] == "recycle-check" {
+                service.with_access(&admin, |a| {
+                    let mut e = crate::explorer::Explorer::new(1000)?;
+                    e.load(a)?;
+                    e.perform(a, crate::explorer::Action::Bin)?;
+                    assert!(e.row_count() <= 1);
+                    Ok(())
+                })?;
+                service.profile(&admin)?;
+                return Ok(());
+            }
+            if args[0] != "recycle" {
+                let result = service.with_access(&admin, |a| {
+                    crate::recycle_checks::fault(a, args[0] == "restore-fault", now)
+                });
+                if result.is_err() {
+                    assert!(service.profile(&admin).is_err());
+                }
+                return result;
+            }
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            for (token, uid) in [(&admin, 1000), (&guest, 1001)] {
+                service.with_access(token, |a| crate::recycle_checks::run(a, uid, now))?;
+                service.profile(token)?;
+            }
+            println!(
+                "PASS: recycle, durable restore, collisions, cancellation, subtree purge and account boundaries"
+            );
+        }
         "explorer-operations" | "explorer-operations-ro" | "explorer-copy-fault" => {
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
             if args[0] == "explorer-copy-fault" {

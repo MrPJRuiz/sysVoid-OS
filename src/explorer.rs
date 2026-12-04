@@ -9,6 +9,8 @@ use zeroize::Zeroize;
 type Result<T> = core::result::Result<T, &'static [u8]>;
 #[path = "explorer/operations.rs"]
 mod operations;
+#[path = "explorer/recycle.rs"]
+mod recycle;
 use operations::Dialog;
 pub use operations::Operation;
 const ROWS: usize = 16;
@@ -18,12 +20,27 @@ struct Entry {
     name: [u8; 255],
     len: usize,
     kind: u8,
+    label: [u8; 255],
+    label_len: usize,
+    origin: [u8; 1024],
+    origin_len: usize,
 }
 impl Entry {
+    fn display(&self) -> &[u8] {
+        if self.label_len == 0 {
+            &self.name[..self.len]
+        } else {
+            &self.label[..self.label_len]
+        }
+    }
     const EMPTY: Self = Self {
         name: [0; 255],
         len: 0,
         kind: 0,
+        label: [0; 255],
+        label_len: 0,
+        origin: [0; 1024],
+        origin_len: 0,
     };
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,6 +63,7 @@ pub enum Action {
     Begin(Operation),
     Submit,
     Cancel,
+    Bin,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Message {
@@ -59,9 +77,10 @@ enum Message {
     ReadOnly,
     NotEmpty,
     UnsupportedOperation,
-    Confirm,
     Done,
     CopyPending,
+    BinFull,
+    PurgeLimit,
 }
 pub struct Explorer {
     owner: u32,
@@ -82,6 +101,7 @@ pub struct Explorer {
     pub mode: Mode,
     message: Message,
     dialog: Option<Dialog>,
+    bin: bool,
 }
 impl Explorer {
     pub fn new(uid: u32) -> Result<Self> {
@@ -111,6 +131,7 @@ impl Explorer {
             mode: Mode::Directory,
             message: Message::None,
             dialog: None,
+            bin: false,
         })
     }
     fn check_owner<D: Device>(&mut self, access: &Access<'_, '_, '_, D>) -> Result<()> {
@@ -151,12 +172,18 @@ impl Explorer {
         self.check_owner(access)?;
         self.clear_preview();
         self.mode = Mode::Directory;
+        if self.bin {
+            return self.load_bin(access);
+        }
         let mut rows = [Entry::EMPTY; ROWS];
         let mut count = 0;
         let mut eof = true;
         let mut invalid = false;
         let next = access.read_dir(&self.path[..self.len], self.pages[self.page], |entry| {
-            if entry.name == b"." || entry.name == b".." {
+            if entry.name == b"."
+                || entry.name == b".."
+                || self.len == self.root && entry.name == b".recycle"
+            {
                 return true;
             }
             if count == ROWS {
@@ -239,7 +266,10 @@ impl Explorer {
             self.message = Message::None;
             return Ok(());
         }
-        if self.epoch != 0 && self.epoch != access.namespace_epoch() {
+        if self.epoch != 0
+            && self.epoch != access.namespace_epoch()
+            && !matches!(action, Action::Home | Action::Bin | Action::Refresh)
+        {
             if self.mode != Mode::Directory {
                 self.parent();
             }
@@ -250,12 +280,38 @@ impl Explorer {
             return Ok(());
         }
         match action {
-            Action::Begin(operation) => return self.begin(operation),
+            Action::Begin(operation) => {
+                self.begin(operation)?;
+                if self.dialog.is_some()
+                    && (operation == Operation::Delete && !self.bin
+                        || operation == Operation::Restore)
+                {
+                    let result = self.submit(access, now);
+                    if result.is_ok() {
+                        self.dialog = None;
+                    }
+                    return result;
+                }
+                return Ok(());
+            }
             Action::Submit => return self.submit(access, now),
             _ if self.dialog.is_some() => return Ok(()),
             _ => {}
         }
         match action {
+            Action::Bin => {
+                self.bin = true;
+                self.path[self.root..self.len].zeroize();
+                self.len = self.root;
+                self.reset_pages();
+                self.load(access)?;
+            }
+            Action::Open(_) if self.bin => {}
+            Action::Up if self.bin => {
+                self.bin = false;
+                self.reset_pages();
+                self.load(access)?;
+            }
             Action::Open(index) if index < self.count && self.mode == Mode::Directory => {
                 let entry = self.rows[index];
                 let old = self.len;
@@ -323,6 +379,7 @@ impl Explorer {
                 self.load(access)?;
             }
             Action::Home => {
+                self.bin = false;
                 self.path[self.root..self.len].zeroize();
                 self.len = self.root;
                 self.reset_pages();
@@ -357,6 +414,8 @@ impl Explorer {
             return self.dialog_input(key);
         }
         match key {
+            Key::Text(b'b') => Action::Bin,
+            Key::Text(b'r') if self.bin => Action::Begin(Operation::Restore),
             Key::Text(b'f') => Action::Begin(Operation::CreateFile),
             Key::Text(b'n') => Action::Begin(Operation::CreateFolder),
             Key::Text(b'm') => Action::Begin(Operation::Rename),
@@ -403,6 +462,15 @@ impl Explorer {
                 None
             };
         }
+        if self.bin && (270..302).contains(&y) {
+            return if (100..360).contains(&x) {
+                Some(Key::Text(b'r'))
+            } else if (1260..1520).contains(&x) {
+                Some(Key::Text(b'd'))
+            } else {
+                None
+            };
+        }
         if (270..302).contains(&y) {
             for (left, key) in [
                 (100, b'f'),
@@ -423,6 +491,7 @@ impl Explorer {
                 (420, Key::PageUp),
                 (580, Key::PageDown),
                 (740, Key::Enter),
+                (900, Key::Text(b'b')),
                 (1620, Key::Escape),
             ] {
                 if (left..left + 140).contains(&x) {
@@ -445,7 +514,18 @@ impl Explorer {
         }
         c.rect(60, 90, 1800, 850, [44, 29, 58]);
         c.rect(62, 92, 1796, 846, [16, 14, 23]);
-        text(c, 100, 125, b"FILE EXPLORER", 3, [237, 235, 243]);
+        text(
+            c,
+            100,
+            125,
+            if self.bin {
+                b"RECYCLE BIN"
+            } else {
+                b"FILE EXPLORER"
+            },
+            3,
+            [237, 235, 243],
+        );
         text(c, 100, 176, b"HOME", 2, [197, 241, 82]);
         text(
             c,
@@ -461,18 +541,24 @@ impl Explorer {
             (420, b"PREVIOUS"),
             (580, b"NEXT"),
             (740, b"OPEN"),
+            (900, b"BIN [B]"),
             (1620, b"CLOSE"),
         ] {
             c.rect(left, 215, 140, 44, [80, 42, 105]);
             text(c, left + 12, 230, label, 2, [237, 235, 243]);
         }
-        for (left, label) in [
-            (100, b"NEW FILE [F]" as &[u8]),
-            (390, b"NEW FOLDER [N]"),
-            (680, b"RENAME [M]"),
-            (970, b"COPY [C]"),
-            (1260, b"DELETE [D]"),
-        ] {
+        let controls: &[(usize, &[u8])] = if self.bin {
+            &[(100, b"RESTORE [R]"), (1260, b"DELETE FOREVER [D]")]
+        } else {
+            &[
+                (100, b"NEW FILE [F]" as &[u8]),
+                (390, b"NEW FOLDER [N]"),
+                (680, b"RENAME [M]"),
+                (970, b"COPY [C]"),
+                (1260, b"RECYCLE [D]"),
+            ]
+        };
+        for &(left, label) in controls {
             c.rect(left, 270, 260, 32, [50, 30, 65]);
             text(c, left + 12, 279, label, 2, [237, 235, 243]);
         }
@@ -488,10 +574,32 @@ impl Explorer {
                     c,
                     112,
                     y,
-                    &entry.name[..entry.len.min(100)],
+                    &entry.display()[..entry.display().len().min(if self.bin { 60 } else { 100 })],
                     2,
                     [237, 235, 243],
                 );
+                if self.bin {
+                    let end = entry.origin[..entry.origin_len]
+                        .iter()
+                        .rposition(|&b| b == b'/')
+                        .unwrap_or(0);
+                    let location: &[u8] = if end == 0 {
+                        b"HOME"
+                    } else {
+                        &entry.origin[..end]
+                    };
+                    text(
+                        c,
+                        900,
+                        y,
+                        &location[..location.len().min(40)],
+                        2,
+                        [155, 148, 170],
+                    );
+                    if location.len() > 40 {
+                        text(c, 1380, y, b"...", 2, [155, 148, 170]);
+                    }
+                }
                 text(
                     c,
                     1450,
@@ -500,6 +608,8 @@ impl Explorer {
                         b"FOLDER"
                     } else if entry.kind == 1 {
                         b"FILE"
+                    } else if self.bin {
+                        b"UNFINISHED"
                     } else {
                         b"OTHER"
                     },
@@ -514,6 +624,8 @@ impl Explorer {
                     320,
                     if matches!(self.message, Message::Denied | Message::Missing) {
                         b"FOLDER CONTENTS ARE UNAVAILABLE."
+                    } else if self.bin {
+                        b"THE RECYCLE BIN IS EMPTY."
                     } else {
                         b"THIS FOLDER IS EMPTY."
                     },
@@ -567,6 +679,10 @@ impl Explorer {
                 Message::Missing => b"THIS ITEM IS NO LONGER AVAILABLE.",
                 Message::Changed => b"FOLDER CHANGED. THE LIST WAS REFRESHED.",
                 Message::Limit => b"THIS PATH OR PAGE EXCEEDS THE CURRENT FORMAT LIMIT.",
+                Message::BinFull => b"RECYCLE BIN IS FULL. RESTORE ITEMS OR DELETE SOME FOREVER.",
+                Message::PurgeLimit => {
+                    b"DELETE PAUSED AT A LIMIT. REMAINING ITEMS ARE STILL IN THE BIN."
+                }
                 Message::InvalidName => {
                     b"USE ONE PRINTABLE NAME, NO SLASHES, . OR .., OR EDGE SPACES."
                 }
@@ -576,7 +692,6 @@ impl Explorer {
                 Message::UnsupportedOperation => {
                     b"SELECT A REGULAR FILE OR FOLDER. COPY LIMIT: 64 KIB; NO FOLDERS."
                 }
-                Message::Confirm => b"TYPE DELETE TO CONFIRM PERMANENT REMOVAL.",
                 Message::Done => b"OPERATION COMPLETED.",
                 Message::CopyPending => {
                     b"REMOVE OR RENAME THE EXISTING .sysvoid-copy.part BEFORE COPYING."
@@ -588,6 +703,8 @@ impl Explorer {
                         } else {
                             b"READ-ONLY PREVIEW. UP TO 4096 BYTES / 24 LINES."
                         }
+                    } else if self.bin {
+                        b"SELECT AN ITEM. RESTORE RETURNS IT; DELETE FOREVER ASKS FIRST."
                     } else {
                         b"CLICK OR ARROWS SELECT. OPEN OR ENTER OPENS. ESC CLOSES."
                     }
@@ -599,6 +716,16 @@ impl Explorer {
     }
     pub fn preview_bytes(&self) -> &[u8] {
         &self.data[..self.data_len]
+    }
+    pub fn in_bin(&self) -> bool {
+        self.bin
+    }
+    #[cfg(not(target_os = "uefi"))]
+    pub fn entry_label(&self, index: usize) -> Option<&[u8]> {
+        self.rows
+            .get(index)
+            .filter(|_| index < self.count)
+            .map(Entry::display)
     }
     pub fn denied(&self) -> bool {
         self.message == Message::Denied
@@ -621,6 +748,8 @@ impl Drop for Explorer {
         self.path.zeroize();
         for row in &mut self.rows {
             row.name.zeroize();
+            row.label.zeroize();
+            row.origin.zeroize();
         }
         self.pages.zeroize();
     }

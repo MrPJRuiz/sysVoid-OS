@@ -17,11 +17,13 @@ def main():
     p.add_argument('--qemu',default='qemu-system-x86_64')
     p.add_argument('--explorer',action='store_true')
     p.add_argument('--explorer-operations',action='store_true')
+    p.add_argument('--recycle',action='store_true')
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
+    if args.recycle:args.explorer_operations=True
     if args.explorer_operations:args.explorer=True
     if args.usb_disconnect or args.explorer:args.usb=True
     if args.desktop_abort or args.usb:args.desktop=True
@@ -152,12 +154,20 @@ def main():
                             click(200,285);text('draft');key('ret');done()
                             key('down');click(1100,285);text('copy');key('ret');done();capture('explorer-copied')
                             click(200,380);click(800,285);text('renamed');key('ret');done();capture('explorer-renamed')
-                            # Selected first row is the empty work folder. Escape
-                            # cancels without closing the explorer or deleting it.
-                            click(1400,285);text('delete');key('ret');time.sleep(.25)
-                            assert log.read_bytes().count(b'explorer operation completed')==completed
-                            capture('explorer-delete-confirmation');key('esc')
-                            click(1400,285);text('DELETE');click(200,720);done();capture('explorer-deleted')
+                            # Normal delete is a reversible move, with no modal
+                            # or typed word. Cancel permanent removal, then restore.
+                            click(1400,285);done();capture('explorer-recycled')
+                            click(965,235);wait(b'explorer recycle bin loaded',1);capture('recycle-bin')
+                            click(1400,285);capture('recycle-permanent-confirmation')
+                            click(450,720);wait(b'explorer recycle bin loaded',2)
+                            click(200,285);done();capture('recycle-restored')
+                            key('home');time.sleep(.25)
+                            if reboot:key('down');key('ret');time.sleep(.25)
+                            # Move one empty item again; final removal is a normal
+                            # pointer confirmation dialog, never text entry.
+                            click(200,350);click(1400,285);done()
+                            click(965,235);wait(b'explorer recycle bin loaded',3)
+                            click(1400,285);click(200,720);done();capture('recycle-permanently-deleted')
                             assert b'account UI unavailable'not in log.read_bytes()
                         click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
@@ -180,15 +190,18 @@ def main():
             record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
             if args.explorer_operations:
                 home='home/1001/Downloads'if reboot else 'home/1000'
-                for name in ('renamed',):
-                    listing=run(str(account_binary),str(root),'stat',home+'/'+name).stdout
-                    assert 'size=0 'in listing and ('uid=1001'if reboot else 'uid=1000')in listing,listing
-                remaining=[run(str(account_binary),str(root),'stat',home+'/'+name,ok=(0,1)) for name in ('draft','copy')]
-                assert sorted(item.returncode for item in remaining)==[0,1]
-                for item in remaining:
-                    if item.returncode==0:assert 'size=0 'in item.stdout
-                for name in ('work','.sysvoid-copy.part'):
+                survivors=[]
+                for name in ('work','renamed','draft','copy'):
+                    result=run(str(account_binary),str(root),'stat',home+'/'+name,ok=(0,1))
+                    if result.returncode==0:
+                        assert ('uid=1001'if reboot else 'uid=1000')in result.stdout
+                        if 'directory=false'in result.stdout:assert 'size=0 'in result.stdout
+                        survivors.append(name)
+                assert len(survivors)==2,survivors
+                for name in ('.sysvoid-copy.part',):
                     run(str(account_binary),str(root),'stat',home+'/'+name,ok=(1,))
+                binhome='home/1001'if reboot else 'home/1000'
+                run(str(account_binary),str(root),'stat',binhome+'/.recycle/00000001',ok=(1,))
             if not reboot and not args.desktop_abort and not args.usb_disconnect:
                 run(str(account_binary),str(root),'accounts-test','create')
                 if args.explorer:run(str(account_binary),str(root),'explorer-fixture')

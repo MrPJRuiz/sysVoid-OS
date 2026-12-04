@@ -290,6 +290,16 @@ impl<'s, 'd, 'c, D: Device> Access<'s, 'd, 'c, D> {
         *self.epoch += 1;
         Ok(())
     }
+    /// Preflight a move to another parent without changing the namespace.
+    pub fn check_relocate(&mut self, path: &[u8]) -> Result<()> {
+        let parent = self.mutation_parent(path)?;
+        let entry = self.fs.metadata(path)?;
+        self.sticky(&parent, &entry)?;
+        if entry.directory {
+            self.credentials.allow(&entry, 2)?;
+        }
+        Ok(())
+    }
     pub fn remove(&mut self, path: &[u8], now: u32) -> Result<()> {
         let parent = self.mutation_parent(path)?;
         let metadata = self.fs.metadata(path)?;

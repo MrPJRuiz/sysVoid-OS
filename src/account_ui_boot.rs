@@ -128,6 +128,8 @@ pub fn run<D: Device>(
                                 b"sysVoid: explorer access refused\r\n"
                             } else if browser.dialog_open() {
                                 b"sysVoid: explorer dialog ready\r\n"
+                            } else if browser.in_bin() {
+                                b"sysVoid: explorer recycle bin loaded\r\n"
                             } else if browser.mode == crate::explorer::Mode::Directory {
                                 b"sysVoid: explorer directory loaded\r\n"
                             } else if browser.mode == crate::explorer::Mode::Preview {

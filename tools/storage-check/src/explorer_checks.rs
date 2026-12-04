@@ -7,7 +7,11 @@ use crate::{
     ext4::write::Device,
 };
 
-fn select<D: Device>(e: &mut Explorer, a: &mut Access<'_, '_, '_, D>, name: &[u8]) -> Result<()> {
+pub(crate) fn select<D: Device>(
+    e: &mut Explorer,
+    a: &mut Access<'_, '_, '_, D>,
+    name: &[u8],
+) -> Result<()> {
     e.perform(a, Action::Home)?;
     loop {
         if let Some(index) = (0..e.row_count()).find(|&i| e.entry_name(i) == Some(name)) {
@@ -23,13 +27,13 @@ fn select<D: Device>(e: &mut Explorer, a: &mut Access<'_, '_, '_, D>, name: &[u8
         }
     }
 }
-fn type_text(e: &mut Explorer, name: &[u8]) {
+pub(crate) fn type_text(e: &mut Explorer, name: &[u8]) {
     e.input(Key::Clear);
     for &b in name {
         assert_eq!(e.input(Key::Text(b)), Action::Redraw);
     }
 }
-fn operation<D: Device>(
+pub(crate) fn operation<D: Device>(
     e: &mut Explorer,
     a: &mut Access<'_, '_, '_, D>,
     op: Operation,
@@ -37,12 +41,15 @@ fn operation<D: Device>(
     now: u32,
 ) -> Result<()> {
     e.perform_at(a, Action::Begin(op), now)?;
+    if !e.dialog_open() {
+        return Ok(());
+    }
     type_text(e, name);
     let submit = e.input(Key::Enter);
     assert_eq!(submit, Action::Submit);
     e.perform_at(a, submit, now)
 }
-fn bytes<D: Device>(a: &mut Access<'_, '_, '_, D>, path: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn bytes<D: Device>(a: &mut Access<'_, '_, '_, D>, path: &[u8]) -> Result<Vec<u8>> {
     let len = a.metadata(path)?.size as usize;
     let mut out = vec![0; len];
     assert_eq!(a.read(path, 0, &mut out)?, len);
@@ -169,22 +176,15 @@ pub fn run<D: Device>(
     select(&mut e, a, b"Documents")?;
     e.perform_at(a, Action::Begin(Operation::Copy), now)?;
     assert_eq!(e.input(Key::Enter), Action::Open(0)); // no dialog was opened
-    e.perform_at(a, Action::Begin(Operation::Delete), now)?;
-    type_text(&mut e, b"DELETE");
-    e.perform_at(a, Action::Submit, now)?;
-    assert!(!e.operation_completed());
-    assert!(a.metadata(&path("Documents/readme.txt")).is_ok());
-    e.perform(a, Action::Cancel)?;
+    // A namespace change while entering a rename invalidates the dialog.
     select(&mut e, a, b"Renamed.txt")?;
-    operation(&mut e, a, Operation::Delete, b"delete", now)?;
-    assert!(!e.operation_completed());
-    assert!(a.metadata(&path("Renamed.txt")).is_ok());
-    // A namespace change while confirming invalidates the whole dialog.
-    type_text(&mut e, b"DELETE");
+    e.perform_at(a, Action::Begin(Operation::Rename), now)?;
+    type_text(&mut e, b"MustNotAppear.txt");
     a.create(&path("external.txt"), false, 0o600, now)?;
     e.perform_at(a, Action::Submit, now)?;
     assert!(!e.operation_completed());
     assert!(a.metadata(&path("Renamed.txt")).is_ok());
+    assert!(a.metadata(&path("MustNotAppear.txt")).is_err());
     for name in [
         "Renamed.txt",
         "NewFolder",

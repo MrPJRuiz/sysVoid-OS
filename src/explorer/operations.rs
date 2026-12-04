@@ -10,6 +10,7 @@ pub enum Operation {
     Rename,
     Copy,
     Delete,
+    Restore,
 }
 pub(super) struct Dialog {
     operation: Operation,
@@ -23,11 +24,12 @@ impl Drop for Dialog {
         self.name.zeroize();
     }
 }
-fn valid_name(name: &[u8]) -> bool {
+pub(super) fn valid_name(name: &[u8]) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && name != b"."
         && name != b".."
+        && name != b".recycle"
         && name.first() != Some(&b' ')
         && name.last() != Some(&b' ')
         && name
@@ -53,6 +55,12 @@ impl Explorer {
             self.message = Message::UnsupportedOperation;
             return Ok(());
         }
+        if self.bin && !matches!(operation, Operation::Delete | Operation::Restore)
+            || !self.bin && operation == Operation::Restore
+        {
+            self.message = Message::UnsupportedOperation;
+            return Ok(());
+        }
         let source = if matches!(operation, Operation::CreateFile | Operation::CreateFolder) {
             Entry::EMPTY
         } else {
@@ -61,7 +69,7 @@ impl Explorer {
                 return Ok(());
             }
             let source = self.rows[self.selected];
-            if !matches!(source.kind, 1 | 2)
+            if !(matches!(source.kind, 1 | 2) || self.bin && source.kind == 0)
                 || !valid_name(&source.name[..source.len])
                 || operation == Operation::Copy
                     && (source.kind != 1 || &source.name[..source.len] == COPY_STAGE)
@@ -86,6 +94,9 @@ impl Explorer {
         match key {
             Key::Escape => Action::Cancel,
             Key::Enter => Action::Submit,
+            Key::Text(_) | Key::Backspace | Key::Clear if dialog.operation == Operation::Delete => {
+                Action::None
+            }
             Key::Text(b) if (32..=126).contains(&b) => {
                 if dialog.len < dialog.name.len() {
                     dialog.name[dialog.len] = b;
@@ -151,11 +162,27 @@ impl Explorer {
         } else {
             0
         };
-        let target_len = if operation == Operation::Delete {
-            if &dialog.name[..dialog.len] != b"DELETE" {
-                self.message = Message::Confirm;
+        if matches!(operation, Operation::Delete | Operation::Restore) {
+            let entry = dialog.source;
+            self.message = Message::None;
+            let result = if self.bin {
+                self.bin_operation(access, entry, operation == Operation::Restore, now)
+            } else {
+                self.recycle(access, entry, now)
+            };
+            if let Err(e) = result {
+                return self.mutation_error(e);
+            }
+            if self.message != Message::None {
                 return Ok(());
             }
+            self.dialog = None;
+            self.reset_pages();
+            self.load(access)?;
+            self.message = Message::Done;
+            return Ok(());
+        }
+        let target_len = if operation == Operation::Delete {
             0
         } else {
             if !valid_name(&dialog.name[..dialog.len])
@@ -202,7 +229,7 @@ impl Explorer {
                 now,
             ),
             Operation::Rename => access.rename(&source[..source_len], &target[..target_len], now),
-            Operation::Delete => access.remove(&source[..source_len], now),
+            Operation::Delete | Operation::Restore => unreachable!(),
             Operation::Copy => {
                 let mut stage = zeroize::Zeroizing::new([0; 1024]);
                 let Some(stage_len) = child(&self.path[..self.len], COPY_STAGE, &mut stage) else {
@@ -277,26 +304,49 @@ impl Dialog {
             Operation::CreateFolder => b"CREATE FOLDER",
             Operation::Rename => b"RENAME SELECTED ITEM",
             Operation::Copy => b"COPY FILE IN THIS FOLDER (UP TO 64 KIB)",
-            Operation::Delete => b"PERMANENTLY DELETE SELECTED ITEM",
+            Operation::Delete => b"DELETE FOREVER? THIS CANNOT BE UNDONE.",
+            Operation::Restore => b"RESTORE SELECTED ITEM",
         };
         text(c, 110, 330, title, 2, [197, 241, 82]);
-        if self.source.len != 0 {
+        if self.source.origin_len != 0 {
+            text(
+                c,
+                110,
+                380,
+                b"ORIGINAL LOCATION WITHIN HOME:",
+                2,
+                [155, 148, 170],
+            );
+            for (row, part) in self.source.origin[..self.source.origin_len]
+                .chunks(250)
+                .enumerate()
+            {
+                text(c, 110, 415 + row * 12, part, 1, [237, 235, 243]);
+            }
+        } else if self.source.len != 0 {
             text(c, 110, 380, b"SELECTED NAME:", 2, [155, 148, 170]);
-            for (row, part) in self.source.name[..self.source.len].chunks(100).enumerate() {
+            for (row, part) in self.source.display().chunks(100).enumerate() {
                 text(c, 110, 415 + row * 24, part, 2, [237, 235, 243]);
             }
         }
         let prompt: &[u8] = if self.operation == Operation::Delete {
-            b"TYPE DELETE THEN ENTER. PERMANENT, NO TRASH."
+            b"PERMANENTLY REMOVE THIS ITEM? CHOOSE DELETE FOREVER OR CANCEL."
         } else {
             b"NEW NAME (ONE COMPONENT). ENTER SAVES; ESC CANCELS."
         };
         text(c, 110, 525, prompt, 2, [155, 148, 170]);
-        c.rect(100, 560, 1680, 100, [31, 24, 42]);
+        if self.operation != Operation::Delete {
+            c.rect(100, 560, 1680, 100, [31, 24, 42]);
+        }
         for (row, part) in self.name[..self.len].chunks(100).enumerate() {
             text(c, 110, 575 + row * 24, part, 2, [237, 235, 243]);
         }
-        for (left, label) in [(100, b"CONFIRM" as &[u8]), (390, b"CANCEL")] {
+        let confirm: &[u8] = if self.operation == Operation::Delete {
+            b"DELETE FOREVER"
+        } else {
+            b"CONFIRM"
+        };
+        for (left, label) in [(100, confirm), (390, b"CANCEL")] {
             c.rect(left, 700, 260, 44, [80, 42, 105]);
             text(c, left + 12, 715, label, 2, [237, 235, 243]);
         }
@@ -335,6 +385,7 @@ mod tests {
             name: [b'x'; 255],
             len: 255,
             kind: 1,
+            ..Entry::EMPTY
         };
         assert_eq!(e.input(Key::Focus(1)), Action::Redraw);
         assert_eq!(e.input(Key::Enter), Action::Open(1));
