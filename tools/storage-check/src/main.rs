@@ -14,6 +14,8 @@ mod accounts;
 mod calls;
 #[path = "../../../src/desktop.rs"]
 mod desktop;
+#[path = "../../../src/explorer.rs"]
+mod explorer;
 #[path = "../../../src/ext4.rs"]
 mod ext4;
 #[path = "../../../src/file_calls.rs"]
@@ -148,6 +150,49 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     let now = 1_796_342_400;
     let path = || args.get(1).map(|s| s.as_bytes()).unwrap_or(b"");
     match args.first().map(String::as_str).unwrap_or("check") {
+        "explorer-fixture" => {
+            for uid in [1000, 1001] {
+                let home = format!("home/{uid}");
+                for name in ["Documents", "Downloads"] {
+                    fs.create(
+                        format!("{home}/{name}").as_bytes(),
+                        true,
+                        uid,
+                        uid,
+                        0o700,
+                        now,
+                    )?;
+                }
+                for (name, owner, bytes) in [
+                    (
+                        "welcome.txt",
+                        uid,
+                        format!("Private welcome for user {uid}.\n").into_bytes(),
+                    ),
+                    (
+                        "Documents/readme.txt",
+                        uid,
+                        format!("Private document for user {uid}.\n").into_bytes(),
+                    ),
+                    ("Denied.txt", 0, b"ROOT PRIVATE DO NOT DISCLOSE".to_vec()),
+                    ("binary.bin", uid, vec![0, 255, 27, 1]),
+                ] {
+                    let path = format!("{home}/{name}");
+                    fs.create(path.as_bytes(), false, owner, owner, 0o600, now)?;
+                    fs.write_at(path.as_bytes(), 0, &bytes, now)?;
+                }
+                for index in 0..20 {
+                    fs.create(
+                        format!("{home}/entry-{index:02}.txt").as_bytes(),
+                        false,
+                        uid,
+                        uid,
+                        0o600,
+                        now,
+                    )?;
+                }
+            }
+        }
         "accounts-test" | "accounts-test-ro" => account_checks::run(&mut fs, &args[1..])?,
         "calls-test" => calls::run(&mut fs)?,
         "prepare-accounts" | "prepare-accounts-ro" => {

@@ -5,11 +5,12 @@ launch an external ring-3 application under the authenticated user's filesystem
 credentials. The approved mascot, black/purple/lime palette and minimum 1080p
 framebuffer are retained.
 
-The desktop currently contains one installed developer application, **Session
-diagnostics**. Enter launches it; Enter after completion runs it again. Escape
-returns to sign-in through the account authority's logout operation. This is a
-working session/launcher prototype, not a complete window manager, file explorer,
-browser, application installer or general process manager.
+The desktop contains **Session diagnostics**, an installed developer application,
+and a [read-only File Explorer](file-explorer.md), currently a trusted kernel UI
+service. Tab or arrows select a card; Enter launches it. Mouse clicks also launch
+cards in the USB build. Escape closes the explorer, or signs out from the desktop.
+Diagnostics can run repeatedly after completion. A complete window manager,
+browser, application installer and general process manager remain future work.
 
 ## Authentication and task ownership
 

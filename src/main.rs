@@ -33,6 +33,11 @@ mod desktop;
 #[cfg(not(feature = "exception-self-test"))]
 mod elf;
 mod exceptions;
+#[cfg(all(
+    feature = "desktop-session-self-test",
+    not(feature = "exception-self-test")
+))]
+mod explorer;
 #[cfg(feature = "nvme-self-test")]
 mod ext4;
 #[cfg(feature = "nvme-self-test")]

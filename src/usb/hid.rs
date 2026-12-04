@@ -114,6 +114,11 @@ impl Keyboard {
                 continue;
             }
             let key = match k {
+                0x52 => Some(Key::Up),
+                0x51 => Some(Key::Down),
+                0x4b => Some(Key::PageUp),
+                0x4e => Some(Key::PageDown),
+                0x4a => Some(Key::Home),
                 0x28 => Some(Key::Enter),
                 0x29 => Some(Key::Escape),
                 0x2a => Some(Key::Backspace),

@@ -9,6 +9,11 @@ pub enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Text(u8),
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
     #[allow(dead_code)]
     Focus(usize),
     Tab(bool),

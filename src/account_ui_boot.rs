@@ -44,6 +44,8 @@ pub fn run<D: Device>(
         #[cfg(feature = "desktop-session-self-test")]
         let mut desktop = crate::desktop::Desktop::new();
         #[cfg(feature = "desktop-session-self-test")]
+        let mut explorer: Option<crate::explorer::Explorer> = None;
+        #[cfg(feature = "desktop-session-self-test")]
         let mut next_task = 1_u64;
         #[cfg(not(feature = "account-ui-preview"))]
         let mut signed_in = false;
@@ -71,7 +73,14 @@ pub fn run<D: Device>(
                     pointer.hide(display);
                     let pressed = pointer.motion(dx, dy, buttons);
                     if pressed {
-                        let hit = pointer.hit(form.view().page);
+                        let hit = if let Some(browser) = explorer.as_ref() {
+                            use crate::account_screen::Canvas;
+                            let (x, y) = pointer.coordinates();
+                            let (w, h) = display.size();
+                            browser.hit(x, y, w, h)
+                        } else {
+                            pointer.hit(form.view().page)
+                        };
                         if hit.is_some() {
                             serial::write(b"sysVoid: USB pointer activated UI target\r\n");
                         }
@@ -93,9 +102,75 @@ pub fn run<D: Device>(
             };
             #[cfg(feature = "desktop-session-self-test")]
             if form.view().page == Page::Session {
+                if let Some(browser) = explorer.as_mut() {
+                    let action = browser.input(key);
+                    if action == crate::explorer::Action::Close {
+                        explorer = None;
+                        crate::desktop::render(
+                            display,
+                            form.view().name,
+                            desktop.state,
+                            desktop.selected,
+                        );
+                        serial::write(b"sysVoid: explorer closed\r\n");
+                    } else {
+                        if !matches!(
+                            action,
+                            crate::explorer::Action::None | crate::explorer::Action::Redraw
+                        ) {
+                            authority.with_access(
+                                session.as_ref().ok_or(&b"explorer session missing"[..])?,
+                                |access| browser.perform(access, action),
+                            )?;
+                            serial::write(if browser.denied() {
+                                b"sysVoid: explorer access refused\r\n"
+                            } else if browser.mode == crate::explorer::Mode::Directory {
+                                b"sysVoid: explorer directory loaded\r\n"
+                            } else if browser.mode == crate::explorer::Mode::Preview {
+                                b"sysVoid: explorer text preview ready\r\n"
+                            } else {
+                                b"sysVoid: explorer unsupported preview\r\n"
+                            });
+                        }
+                        browser.render(display);
+                    }
+                    #[cfg(feature = "usb-input-self-test")]
+                    pointer.show(display);
+                    continue;
+                }
                 match desktop.input(key) {
+                    crate::desktop::Action::Files => {
+                        let mut browser = crate::explorer::Explorer::new(
+                            authority.profile(session.as_ref().unwrap())?.uid,
+                        )?;
+                        authority.with_access(session.as_ref().unwrap(), |access| {
+                            browser.load(access)
+                        })?;
+                        browser.render(display);
+                        explorer = Some(browser);
+                        #[cfg(feature = "usb-input-self-test")]
+                        pointer.show(display);
+                        serial::write(b"sysVoid: explorer directory loaded\r\n");
+                        continue;
+                    }
+                    crate::desktop::Action::Repaint => {
+                        crate::desktop::render(
+                            display,
+                            form.view().name,
+                            desktop.state,
+                            desktop.selected,
+                        );
+                        #[cfg(feature = "usb-input-self-test")]
+                        pointer.show(display);
+                        continue;
+                    }
                     crate::desktop::Action::Launch => {
-                        crate::desktop::render(display, form.view().name, desktop.state);
+                        crate::desktop::render(
+                            display,
+                            form.view().name,
+                            desktop.state,
+                            desktop.selected,
+                        );
                         crate::desktop::launch(
                             &mut authority,
                             session.as_ref().ok_or(&b"desktop session missing"[..])?,
@@ -106,7 +181,12 @@ pub fn run<D: Device>(
                             &mut next_task,
                         )?;
                         desktop.state = crate::desktop::State::Complete;
-                        crate::desktop::render(display, form.view().name, desktop.state);
+                        crate::desktop::render(
+                            display,
+                            form.view().name,
+                            desktop.state,
+                            desktop.selected,
+                        );
                         #[cfg(feature = "usb-input-self-test")]
                         pointer.show(display);
                         serial::write(b"sysVoid: desktop application completed and task resources released\r\n");
@@ -173,6 +253,10 @@ pub fn run<D: Device>(
                 }
                 Action::Logout => {
                     authority.logout(session.take().ok_or(&b"account UI session missing"[..])?)?;
+                    #[cfg(feature = "desktop-session-self-test")]
+                    {
+                        explorer = None;
+                    }
                     form.logged_out();
                     #[cfg(not(feature = "account-ui-preview"))]
                     {
@@ -198,7 +282,7 @@ pub fn run<D: Device>(
             }
             #[cfg(feature = "desktop-session-self-test")]
             if form.view().page == Page::Session {
-                crate::desktop::render(display, form.view().name, desktop.state);
+                crate::desktop::render(display, form.view().name, desktop.state, desktop.selected);
                 #[cfg(feature = "usb-input-self-test")]
                 pointer.show(display);
                 continue;

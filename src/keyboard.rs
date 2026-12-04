@@ -26,6 +26,16 @@ impl Decoder {
         }
         if self.extended {
             self.extended = false;
+            if b & 128 == 0 {
+                return match b {
+                    0x48 => Some(Key::Up),
+                    0x50 => Some(Key::Down),
+                    0x49 => Some(Key::PageUp),
+                    0x51 => Some(Key::PageDown),
+                    0x47 => Some(Key::Home),
+                    _ => None,
+                };
+            }
             return None;
         }
         let release = b & 128 != 0;

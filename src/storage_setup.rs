@@ -266,7 +266,7 @@ pub fn verify_record_contents<D: Device>(mount: &mut Mount<'_, '_, D>) -> Result
     Ok(())
 }
 
-fn home_path(uid: u32, out: &mut [u8; 16]) -> Result<usize> {
+pub(crate) fn home_path(uid: u32, out: &mut [u8; 16]) -> Result<usize> {
     if uid == 0 || uid == u32::MAX {
         return Err(b"reserved home user identity");
     }

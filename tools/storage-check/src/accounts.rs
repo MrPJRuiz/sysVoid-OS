@@ -69,6 +69,86 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
                 now,
             )?;
         }
+        "explorer" | "explorer-stale" => {
+            use crate::explorer::{Action, Explorer, Mode};
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            fn find(e: &Explorer, name: &[u8]) -> usize {
+                (0..e.row_count())
+                    .find(|&i| e.entry_name(i) == Some(name))
+                    .unwrap()
+            }
+            for (token, uid) in [(&admin, 1000), (&guest, 1001)] {
+                let mut browser = Explorer::new(uid)?;
+                service.with_access(token, |a| browser.load(a))?;
+                assert_eq!(browser.row_count(), 16);
+                let welcome = find(&browser, b"welcome.txt");
+                service.with_access(token, |a| browser.perform(a, Action::Open(welcome)))?;
+                assert_eq!(browser.mode, Mode::Preview);
+                assert_eq!(
+                    browser.preview_bytes(),
+                    format!("Private welcome for user {uid}.\n").as_bytes()
+                );
+                service.with_access(token, |a| browser.perform(a, Action::Up))?;
+                let denied = find(&browser, b"Denied.txt");
+                service.with_access(token, |a| browser.perform(a, Action::Open(denied)))?;
+                assert!(browser.denied());
+                assert!(browser.preview_bytes().is_empty());
+                service.profile(token)?;
+                let binary = find(&browser, b"binary.bin");
+                service.with_access(token, |a| browser.perform(a, Action::Open(binary)))?;
+                assert_eq!(browser.mode, Mode::Unsupported);
+                assert!(browser.preview_bytes().is_empty());
+                service.with_access(token, |a| browser.perform(a, Action::Home))?;
+                service.with_access(token, |a| browser.perform(a, Action::Next))?;
+                assert_eq!(browser.row_count(), 9);
+                assert_eq!(browser.entry_name(0), Some(b"entry-11.txt" as &[u8]));
+                service.with_access(token, |a| browser.perform(a, Action::Previous))?;
+                let docs = find(&browser, b"Documents");
+                service.with_access(token, |a| browser.perform(a, Action::Open(docs)))?;
+                assert_eq!(browser.row_count(), 1);
+                service.with_access(token, |a| browser.perform(a, Action::Open(0)))?;
+                assert_eq!(
+                    browser.preview_bytes(),
+                    format!("Private document for user {uid}.\n").as_bytes()
+                );
+                service.with_access(token, |a| browser.perform(a, Action::Home))?;
+                service.with_access(token, |a| browser.perform(a, Action::Up))?;
+                assert_eq!(browser.row_count(), 16);
+                service.with_access(token, |a| {
+                    let mut out = [0; 64];
+                    let other = if uid == 1000 { 1001 } else { 1000 };
+                    assert!(
+                        a.read(format!("home/{other}/welcome.txt").as_bytes(), 0, &mut out)
+                            .is_err()
+                    );
+                    Ok(())
+                })?;
+                if args[0] == "explorer-stale" {
+                    let selected = find(&browser, b"welcome.txt");
+                    let path = format!("home/{uid}/changed.txt");
+                    service.with_access(token, |a| a.create(path.as_bytes(), false, 0o600, now))?;
+                    service.with_access(token, |a| browser.perform(a, Action::Open(selected)))?;
+                    assert_eq!(browser.mode, Mode::Directory);
+                    assert!(browser.preview_bytes().is_empty());
+                    service.with_access(token, |a| a.remove(path.as_bytes(), now))?;
+                }
+            }
+            let mut cached = Explorer::new(1000)?;
+            service.with_access(&admin, |a| cached.load(a))?;
+            let index = find(&cached, b"welcome.txt");
+            service.with_access(&admin, |a| cached.perform(a, Action::Open(index)))?;
+            assert!(!cached.preview_bytes().is_empty());
+            service.with_access(&guest, |a| {
+                assert!(cached.load(a).is_err());
+                Ok(())
+            })?;
+            assert!(cached.preview_bytes().is_empty());
+            assert_eq!(cached.row_count(), 0);
+            println!(
+                "PASS: read-only explorer pages, previews, permission gates and home confinement"
+            );
+        }
         "scenario" => {
             assert!(service.needs_setup()?);
             assert!(

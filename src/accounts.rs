@@ -463,6 +463,19 @@ impl<'a, 's, 'd, D: Device> Service<'a, 's, 'd, D> {
         let u = self.db.users[self.identity(session)?];
         Credentials::new(u.uid, u.uid, &[], 0o077)
     }
+    /// Trusted graphical services borrow only the live user's permission gate.
+    pub fn with_access<T>(
+        &mut self,
+        session: &Session,
+        operation: impl FnOnce(&mut crate::access::Access<'_, 'd, '_, D>) -> Result<T>,
+    ) -> Result<T> {
+        let credentials = self.credentials(session)?;
+        let result = operation(&mut self.mount.access(&credentials));
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
+    }
     /// Lend the mount to the trusted scheduler while retaining the authority and
     /// its sessions. Every task credential is freshly derived from a live token.
     pub fn with_tasks<T>(

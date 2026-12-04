@@ -25,8 +25,8 @@ Tab/Shift-Tab moves focus; Enter submits; Backspace edits; Ctrl-U clears the
 focused field; Escape clears secret input or signs out. The current development
 keyboard layout is US ASCII. The authority supports UTF-8 passwords, but broader
 input layouts, compose/IME are not implemented by the US-layout adapter. The optional [native USB input build](native-usb-input.md) now supplies boot-HID keyboard and mouse input.
-The terminal-style font displays letters in uppercase; usernames themselves
-remain lowercase and case-sensitive as required by the authority.
+The terminal-style font preserves ASCII letter case, including case-sensitive
+usernames, filenames and text previews.
 
 ## Input and secret handling
 

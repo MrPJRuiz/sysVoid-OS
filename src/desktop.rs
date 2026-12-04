@@ -14,14 +14,18 @@ pub enum Action {
     None,
     Launch,
     Logout,
+    Files,
+    Repaint,
 }
 pub struct Desktop {
     pub state: State,
+    pub selected: usize,
 }
 impl Desktop {
     pub fn new() -> Self {
         Self {
             state: State::Ready,
+            selected: 0,
         }
     }
     pub fn input(&mut self, key: Key) -> Action {
@@ -29,16 +33,33 @@ impl Desktop {
             return Action::None;
         }
         match key {
+            Key::Tab(_) | Key::Down | Key::Up => {
+                self.selected ^= 1;
+                Action::Repaint
+            }
+            Key::Focus(index) if index < 2 => {
+                self.selected = index;
+                if index == 1 {
+                    Action::Files
+                } else {
+                    self.state = State::Running;
+                    Action::Launch
+                }
+            }
             Key::Enter => {
-                self.state = State::Running;
-                Action::Launch
+                if self.selected == 1 {
+                    Action::Files
+                } else {
+                    self.state = State::Running;
+                    Action::Launch
+                }
             }
             Key::Escape => Action::Logout,
             _ => Action::None,
         }
     }
 }
-pub fn render(c: &mut impl Canvas, name: &[u8], state: State) {
+pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
     use crate::account_screen::text;
     let (w, h) = c.size();
     if w < 1920 || h < 1080 {
@@ -58,7 +79,17 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State) {
     text(c, w - 440, 27, name, 2, [197, 241, 82]);
     text(c, 90, 135, b"YOUR LOCAL WORKSPACE", 3, [237, 235, 243]);
     text(c, 90, 190, b"OFFLINE. PRIVATE. YOURS.", 2, [155, 148, 170]);
-    c.rect(90, 265, 700, 260, [197, 241, 82]);
+    c.rect(
+        90,
+        265,
+        700,
+        260,
+        if selected == 0 {
+            [197, 241, 82]
+        } else {
+            [133, 66, 163]
+        },
+    );
     c.rect(92, 267, 696, 256, [16, 14, 23]);
     text(c, 125, 305, b"SESSION DIAGNOSTICS", 3, [237, 235, 243]);
     text(
@@ -85,7 +116,7 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State) {
         text(
             c,
             90,
-            590,
+            850,
             b"PRIVATE FILE READ/WRITE PASSED.",
             2,
             [197, 241, 82],
@@ -93,12 +124,41 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State) {
         text(
             c,
             90,
-            630,
+            890,
             b"PROTECTED SYSTEM FILES REMAIN PRIVATE.",
             2,
             [155, 148, 170],
         );
     }
+    c.rect(
+        90,
+        590,
+        700,
+        220,
+        if selected == 1 {
+            [197, 241, 82]
+        } else {
+            [133, 66, 163]
+        },
+    );
+    c.rect(92, 592, 696, 216, [16, 14, 23]);
+    text(c, 125, 630, b"FILE EXPLORER", 3, [237, 235, 243]);
+    text(
+        c,
+        125,
+        685,
+        b"FOLDERS AND READ-ONLY FILE PREVIEWS.",
+        2,
+        [155, 148, 170],
+    );
+    text(
+        c,
+        125,
+        750,
+        b"CLICK OR SELECT AND PRESS ENTER",
+        2,
+        [197, 241, 82],
+    );
     c.rect(0, h - 80, w, 80, [16, 14, 23]);
     text(c, 32, h - 49, b"APPLICATIONS", 2, [197, 241, 82]);
     text(c, w - 350, h - 49, b"ESC TO SIGN OUT", 2, [155, 148, 170]);

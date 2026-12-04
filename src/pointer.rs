@@ -86,6 +86,9 @@ impl Pointer {
         }
         self.visible = true;
     }
+    pub fn coordinates(&self) -> (usize, usize) {
+        (self.x, self.y)
+    }
     pub fn hit(&self, page: Page) -> Option<Key> {
         hit(page, self.x, self.y, self.width, self.height)
     }
@@ -99,7 +102,10 @@ pub fn hit(page: Page, x: usize, y: usize, w: usize, h: usize) -> Option<Key> {
     }
     if page == Page::Session {
         if inside(x, y, 90, 265, 700, 260) {
-            return Some(Key::Enter);
+            return Some(Key::Focus(0));
+        }
+        if inside(x, y, 90, 590, 700, 220) {
+            return Some(Key::Focus(1));
         }
         if inside(x, y, w - 350, h - 80, 350, 80) {
             return Some(Key::Escape);
@@ -137,7 +143,14 @@ mod tests {
         assert_eq!(hit(Page::Setup, 1100, 380, 1920, 1080), Some(Key::Focus(0)));
         assert_eq!(hit(Page::Login, 1100, 620, 1920, 1080), None);
         assert_eq!(hit(Page::Setup, 1100, 800, 1920, 1080), Some(Key::Enter));
-        assert_eq!(hit(Page::Session, 150, 300, 1920, 1080), Some(Key::Enter));
+        assert_eq!(
+            hit(Page::Session, 150, 300, 1920, 1080),
+            Some(Key::Focus(0))
+        );
+        assert_eq!(
+            hit(Page::Session, 150, 650, 1920, 1080),
+            Some(Key::Focus(1))
+        );
         assert_eq!(
             hit(Page::Session, 1800, 1040, 1920, 1080),
             Some(Key::Escape)

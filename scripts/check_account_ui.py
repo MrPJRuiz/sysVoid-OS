@@ -15,12 +15,13 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('code',type=Path);p.add_argument('vars',type=Path)
     p.add_argument('--qemu',default='qemu-system-x86_64')
+    p.add_argument('--explorer',action='store_true')
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
-    if args.usb_disconnect:args.usb=True
+    if args.usb_disconnect or args.explorer:args.usb=True
     if args.desktop_abort or args.usb:args.desktop=True
     feature='usb-input-self-test'if args.usb else ('desktop-session-self-test'if args.desktop else 'account-ui-self-test')
     application='session-check'if args.desktop else 'boot-check'
@@ -119,6 +120,22 @@ def main():
                             wait(b'desktop application completed',2);capture('desktop-repeated')
                             assert b'task 0x0000000000000003'in log.read_bytes()
                             assert b'task 0x0000000000000004'in log.read_bytes()
+                    if args.explorer:
+                        click(300,650);wait(b'explorer directory loaded',1);capture('explorer-home')
+                        if reboot:
+                            click(650,235);wait(b'explorer directory loaded',2);capture('explorer-next-page')
+                            click(490,235);wait(b'explorer directory loaded',3)
+                            click(200,320);wait(b'explorer directory loaded',4);capture('explorer-folder')
+                            click(200,320);wait(b'explorer text preview ready',1);capture('explorer-document')
+                            click(300,235);wait(b'explorer directory loaded',5)
+                            click(150,235);wait(b'explorer directory loaded',6)
+                            click(200,380);wait(b'explorer text preview ready',2);capture('explorer-text')
+                            click(300,235);wait(b'explorer directory loaded',7)
+                            click(200,410);wait(b'explorer access refused');capture('explorer-denied')
+                            click(200,440);wait(b'explorer unsupported preview');capture('explorer-binary')
+                        else:
+                            click(300,235);wait(b'explorer directory loaded',2);capture('explorer-empty')
+                        click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
                         if args.usb:click(1750,1040)
                         else:key('esc')
@@ -139,6 +156,7 @@ def main():
             record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
             if not reboot and not args.desktop_abort and not args.usb_disconnect:
                 run(str(account_binary),str(root),'accounts-test','create')
+                if args.explorer:run(str(account_binary),str(root),'explorer-fixture')
                 with disk.open('r+b')as target:
                     target.seek(EXT4_START*512);target.write(root.read_bytes())
             if args.desktop:
