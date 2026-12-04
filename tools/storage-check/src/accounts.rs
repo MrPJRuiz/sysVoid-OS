@@ -69,6 +69,27 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
                 now,
             )?;
         }
+        "explorer-operations" | "explorer-operations-ro" | "explorer-copy-fault" => {
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            if args[0] == "explorer-copy-fault" {
+                let result =
+                    service.with_access(&admin, |a| crate::explorer_checks::copy_for_fault(a, now));
+                if result.is_err() {
+                    assert!(service.profile(&admin).is_err());
+                }
+                return result;
+            }
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            for (token, uid) in [(&admin, 1000), (&guest, 1001)] {
+                service.with_access(token, |a| {
+                    crate::explorer_checks::run(a, uid, now, args[0].ends_with("-ro"))
+                })?;
+                service.profile(token)?;
+            }
+            println!(
+                "PASS: explorer mutations, cancellation, no overwrite, confirmation, stale dialogs and permission gates"
+            );
+        }
         "explorer" | "explorer-stale" => {
             use crate::explorer::{Action, Explorer, Mode};
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;

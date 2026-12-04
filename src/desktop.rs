@@ -147,7 +147,7 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
         c,
         125,
         685,
-        b"FOLDERS AND READ-ONLY FILE PREVIEWS.",
+        b"PRIVATE FOLDERS, FILE ACTIONS AND PREVIEWS.",
         2,
         [155, 148, 170],
     );

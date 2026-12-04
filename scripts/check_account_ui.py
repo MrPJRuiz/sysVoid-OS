@@ -16,11 +16,13 @@ def main():
     p.add_argument('code',type=Path);p.add_argument('vars',type=Path)
     p.add_argument('--qemu',default='qemu-system-x86_64')
     p.add_argument('--explorer',action='store_true')
+    p.add_argument('--explorer-operations',action='store_true')
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
+    if args.explorer_operations:args.explorer=True
     if args.usb_disconnect or args.explorer:args.usb=True
     if args.desktop_abort or args.usb:args.desktop=True
     feature='usb-input-self-test'if args.usb else ('desktop-session-self-test'if args.desktop else 'account-ui-self-test')
@@ -74,15 +76,17 @@ def main():
                             time.sleep(.05)
                         raise RuntimeError('Timed out waiting for '+repr(marker)+'\n'+data.decode())
                     def key(name):
-                        qmp('send-key',{'keys':[{'type':'qcode','data':name}],'hold-time':15});time.sleep(.09)
+                        qmp('send-key',{'keys':[{'type':'qcode','data':part} for part in name.split('+')],'hold-time':15});time.sleep(.09)
                     def text(value):
-                        for char in value:key('spc'if char==' 'else char)
+                        for char in value:key('shift+'+char.lower() if char.isupper() else ('spc' if char==' ' else ('dot' if char=='.' else char)))
                     position=[960,540]
                     def click(x,y):
                         qmp('input-send-event',{'events':[{'type':'rel','data':{'axis':'x','value':x-position[0]}},{'type':'rel','data':{'axis':'y','value':y-position[1]}}]})
                         position[:]=[x,y];time.sleep(.25)
                         qmp('input-send-event',{'events':[{'type':'btn','data':{'down':True,'button':'left'}}]});time.sleep(.12)
                         qmp('input-send-event',{'events':[{'type':'btn','data':{'down':False,'button':'left'}}]});time.sleep(.12)
+                    def open_row(x,y):
+                        click(x,y);click(810,235)
                     def focus(index):
                         if args.usb:click(1150,380+index*120)
                         else:key('tab')
@@ -125,16 +129,36 @@ def main():
                         if reboot:
                             click(650,235);wait(b'explorer directory loaded',2);capture('explorer-next-page')
                             click(490,235);wait(b'explorer directory loaded',3)
-                            click(200,320);wait(b'explorer directory loaded',4);capture('explorer-folder')
-                            click(200,320);wait(b'explorer text preview ready',1);capture('explorer-document')
+                            open_row(200,320);wait(b'explorer directory loaded',4);capture('explorer-folder')
+                            open_row(200,320);wait(b'explorer text preview ready',1);capture('explorer-document')
                             click(300,235);wait(b'explorer directory loaded',5)
                             click(150,235);wait(b'explorer directory loaded',6)
-                            click(200,380);wait(b'explorer text preview ready',2);capture('explorer-text')
+                            open_row(200,380);wait(b'explorer text preview ready',2);capture('explorer-text')
                             click(300,235);wait(b'explorer directory loaded',7)
-                            click(200,410);wait(b'explorer access refused');capture('explorer-denied')
-                            click(200,440);wait(b'explorer unsupported preview');capture('explorer-binary')
+                            open_row(200,410);wait(b'explorer access refused');capture('explorer-denied')
+                            open_row(200,440);wait(b'explorer unsupported preview');capture('explorer-binary')
                         else:
                             click(300,235);wait(b'explorer directory loaded',2);capture('explorer-empty')
+                        if args.explorer_operations:
+                            if reboot:
+                                # Return from binary preview to home, then Downloads.
+                                key('home');time.sleep(.25);key('down');key('ret');time.sleep(.25)
+                            completed=0
+                            def done():
+                                nonlocal completed
+                                completed+=1;wait(b'explorer operation completed',completed)
+                            # Creation and copy through real USB pointer buttons.
+                            click(490,285);text('work');click(200,720);done();capture('explorer-created-folder')
+                            click(200,285);text('draft');key('ret');done()
+                            key('down');click(1100,285);text('copy');key('ret');done();capture('explorer-copied')
+                            click(200,380);click(800,285);text('renamed');key('ret');done();capture('explorer-renamed')
+                            # Selected first row is the empty work folder. Escape
+                            # cancels without closing the explorer or deleting it.
+                            click(1400,285);text('delete');key('ret');time.sleep(.25)
+                            assert log.read_bytes().count(b'explorer operation completed')==completed
+                            capture('explorer-delete-confirmation');key('esc')
+                            click(1400,285);text('DELETE');click(200,720);done();capture('explorer-deleted')
+                            assert b'account UI unavailable'not in log.read_bytes()
                         click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
                         if args.usb:click(1750,1040)
@@ -154,6 +178,17 @@ def main():
                 source.seek(EXT4_START*512);target.write(source.read(EXT4_SECTORS*512))
             run('e2fsck','-fn',str(root))
             record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
+            if args.explorer_operations:
+                home='home/1001/Downloads'if reboot else 'home/1000'
+                for name in ('renamed',):
+                    listing=run(str(account_binary),str(root),'stat',home+'/'+name).stdout
+                    assert 'size=0 'in listing and ('uid=1001'if reboot else 'uid=1000')in listing,listing
+                remaining=[run(str(account_binary),str(root),'stat',home+'/'+name,ok=(0,1)) for name in ('draft','copy')]
+                assert sorted(item.returncode for item in remaining)==[0,1]
+                for item in remaining:
+                    if item.returncode==0:assert 'size=0 'in item.stdout
+                for name in ('work','.sysvoid-copy.part'):
+                    run(str(account_binary),str(root),'stat',home+'/'+name,ok=(1,))
             if not reboot and not args.desktop_abort and not args.usb_disconnect:
                 run(str(account_binary),str(root),'accounts-test','create')
                 if args.explorer:run(str(account_binary),str(root),'explorer-fixture')

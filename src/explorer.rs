@@ -1,4 +1,4 @@
-//! Read-only home browser. Raw filenames never become editable absolute paths.
+//! Credential-bound home browser. Names never become editable absolute paths.
 use crate::{
     access::Access,
     account_form::Key,
@@ -7,6 +7,10 @@ use crate::{
 };
 use zeroize::Zeroize;
 type Result<T> = core::result::Result<T, &'static [u8]>;
+#[path = "explorer/operations.rs"]
+mod operations;
+use operations::Dialog;
+pub use operations::Operation;
 const ROWS: usize = 16;
 const PAGES: usize = 1024;
 #[derive(Clone, Copy)]
@@ -39,6 +43,9 @@ pub enum Action {
     Previous,
     Next,
     Refresh,
+    Begin(Operation),
+    Submit,
+    Cancel,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Message {
@@ -47,6 +54,14 @@ enum Message {
     Missing,
     Changed,
     Limit,
+    InvalidName,
+    Exists,
+    ReadOnly,
+    NotEmpty,
+    UnsupportedOperation,
+    Confirm,
+    Done,
+    CopyPending,
 }
 pub struct Explorer {
     owner: u32,
@@ -66,6 +81,7 @@ pub struct Explorer {
     size: u64,
     pub mode: Mode,
     message: Message,
+    dialog: Option<Dialog>,
 }
 impl Explorer {
     pub fn new(uid: u32) -> Result<Self> {
@@ -94,10 +110,12 @@ impl Explorer {
             size: 0,
             mode: Mode::Directory,
             message: Message::None,
+            dialog: None,
         })
     }
     fn check_owner<D: Device>(&mut self, access: &Access<'_, '_, '_, D>) -> Result<()> {
         if access.identity().0 != self.owner {
+            self.dialog = None;
             self.clear_preview();
             self.rows.fill(Entry::EMPTY);
             self.count = 0;
@@ -207,15 +225,35 @@ impl Explorer {
         access: &mut Access<'_, '_, '_, D>,
         action: Action,
     ) -> Result<()> {
+        self.perform_at(access, action, 0)
+    }
+    pub fn perform_at<D: Device>(
+        &mut self,
+        access: &mut Access<'_, '_, '_, D>,
+        action: Action,
+        now: u32,
+    ) -> Result<()> {
         self.check_owner(access)?;
+        if action == Action::Cancel {
+            self.dialog = None;
+            self.message = Message::None;
+            return Ok(());
+        }
         if self.epoch != 0 && self.epoch != access.namespace_epoch() {
             if self.mode != Mode::Directory {
                 self.parent();
             }
+            self.dialog = None;
             self.reset_pages();
             self.load(access)?;
             self.message = Message::Changed;
             return Ok(());
+        }
+        match action {
+            Action::Begin(operation) => return self.begin(operation),
+            Action::Submit => return self.submit(access, now),
+            _ if self.dialog.is_some() => return Ok(()),
+            _ => {}
         }
         match action {
             Action::Open(index) if index < self.count && self.mode == Mode::Directory => {
@@ -315,7 +353,15 @@ impl Explorer {
         Ok(())
     }
     pub fn input(&mut self, key: Key) -> Action {
+        if self.dialog.is_some() {
+            return self.dialog_input(key);
+        }
         match key {
+            Key::Text(b'f') => Action::Begin(Operation::CreateFile),
+            Key::Text(b'n') => Action::Begin(Operation::CreateFolder),
+            Key::Text(b'm') => Action::Begin(Operation::Rename),
+            Key::Text(b'c') => Action::Begin(Operation::Copy),
+            Key::Text(b'd') => Action::Begin(Operation::Delete),
             Key::Escape => Action::Close,
             Key::Home => Action::Home,
             Key::Backspace => Action::Up,
@@ -327,7 +373,7 @@ impl Explorer {
             }
             Key::Focus(index) if index < self.count && self.mode == Mode::Directory => {
                 self.selected = index;
-                Action::Open(index)
+                Action::Redraw
             }
             Key::Down | Key::Tab(false) if self.count > 0 => {
                 self.selected = (self.selected + 1) % self.count;
@@ -344,12 +390,39 @@ impl Explorer {
         if w < 1920 || h < 1080 {
             return None;
         }
+        if self.dialog.is_some() {
+            return if (700..744).contains(&y) {
+                if (100..360).contains(&x) {
+                    Some(Key::Enter)
+                } else if (390..650).contains(&x) {
+                    Some(Key::Escape)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+        }
+        if (270..302).contains(&y) {
+            for (left, key) in [
+                (100, b'f'),
+                (390, b'n'),
+                (680, b'm'),
+                (970, b'c'),
+                (1260, b'd'),
+            ] {
+                if (left..left + 260).contains(&x) {
+                    return Some(Key::Text(key));
+                }
+            }
+        }
         if (215..259).contains(&y) {
             for (left, key) in [
                 (100, Key::Home),
                 (260, Key::Backspace),
                 (420, Key::PageUp),
                 (580, Key::PageDown),
+                (740, Key::Enter),
                 (1620, Key::Escape),
             ] {
                 if (left..left + 140).contains(&x) {
@@ -387,12 +460,25 @@ impl Explorer {
             (260, b"UP"),
             (420, b"PREVIOUS"),
             (580, b"NEXT"),
+            (740, b"OPEN"),
             (1620, b"CLOSE"),
         ] {
             c.rect(left, 215, 140, 44, [80, 42, 105]);
             text(c, left + 12, 230, label, 2, [237, 235, 243]);
         }
-        if self.mode == Mode::Directory {
+        for (left, label) in [
+            (100, b"NEW FILE [F]" as &[u8]),
+            (390, b"NEW FOLDER [N]"),
+            (680, b"RENAME [M]"),
+            (970, b"COPY [C]"),
+            (1260, b"DELETE [D]"),
+        ] {
+            c.rect(left, 270, 260, 32, [50, 30, 65]);
+            text(c, left + 12, 279, label, 2, [237, 235, 243]);
+        }
+        if let Some(dialog) = self.dialog.as_ref() {
+            dialog.render(c);
+        } else if self.mode == Mode::Directory {
             for (i, entry) in self.rows[..self.count].iter().enumerate() {
                 let y = 310 + i * 30;
                 if i == self.selected {
@@ -477,10 +563,24 @@ impl Explorer {
             100,
             875,
             match self.message {
-                Message::Denied => b"ACCESS DENIED. YOUR ACCOUNT CANNOT READ THIS FILE.",
+                Message::Denied => b"ACCESS DENIED FOR THIS ACCOUNT.",
                 Message::Missing => b"THIS ITEM IS NO LONGER AVAILABLE.",
                 Message::Changed => b"FOLDER CHANGED. THE LIST WAS REFRESHED.",
                 Message::Limit => b"THIS PATH OR PAGE EXCEEDS THE CURRENT FORMAT LIMIT.",
+                Message::InvalidName => {
+                    b"USE ONE PRINTABLE NAME, NO SLASHES, . OR .., OR EDGE SPACES."
+                }
+                Message::Exists => b"THAT NAME ALREADY EXISTS. NO FILE WAS OVERWRITTEN.",
+                Message::ReadOnly => b"THIS FILESYSTEM IS READ-ONLY.",
+                Message::NotEmpty => b"ONLY EMPTY FOLDERS CAN BE DELETED.",
+                Message::UnsupportedOperation => {
+                    b"SELECT A REGULAR FILE OR FOLDER. COPY LIMIT: 64 KIB; NO FOLDERS."
+                }
+                Message::Confirm => b"TYPE DELETE TO CONFIRM PERMANENT REMOVAL.",
+                Message::Done => b"OPERATION COMPLETED.",
+                Message::CopyPending => {
+                    b"REMOVE OR RENAME THE EXISTING .sysvoid-copy.part BEFORE COPYING."
+                }
                 Message::None => {
                     if self.mode == Mode::Preview {
                         if self.size > self.data_len as u64 {
@@ -489,7 +589,7 @@ impl Explorer {
                             b"READ-ONLY PREVIEW. UP TO 4096 BYTES / 24 LINES."
                         }
                     } else {
-                        b"CLICK OR ENTER TO OPEN. ARROWS SELECT. ESC CLOSES."
+                        b"CLICK OR ARROWS SELECT. OPEN OR ENTER OPENS. ESC CLOSES."
                     }
                 }
             },

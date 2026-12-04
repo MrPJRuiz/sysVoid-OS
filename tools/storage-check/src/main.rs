@@ -16,6 +16,7 @@ mod calls;
 mod desktop;
 #[path = "../../../src/explorer.rs"]
 mod explorer;
+mod explorer_checks;
 #[path = "../../../src/ext4.rs"]
 mod ext4;
 #[path = "../../../src/file_calls.rs"]
@@ -190,6 +191,27 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
                         0o600,
                         now,
                     )?;
+                }
+            }
+        }
+        "explorer-mutation-fixture" => {
+            for uid in [1000, 1001] {
+                let home = format!("home/{uid}");
+                fs.create(
+                    format!("{home}/Locked").as_bytes(),
+                    true,
+                    uid,
+                    uid,
+                    0o500,
+                    now,
+                )?;
+                for (name, size) in [("max.bin", 65536), ("large.bin", 65537)] {
+                    let path = format!("{home}/{name}");
+                    fs.create(path.as_bytes(), false, uid, uid, 0o600, now)?;
+                    let bytes: Vec<u8> = (0..size).map(|i| ((i * 37 + 11) % 256) as u8).collect();
+                    for (index, chunk) in bytes.chunks(4096).enumerate() {
+                        fs.write_at(path.as_bytes(), (index * 4096) as u64, chunk, now)?;
+                    }
                 }
             }
         }

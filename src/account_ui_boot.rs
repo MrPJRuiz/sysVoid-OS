@@ -120,10 +120,14 @@ pub fn run<D: Device>(
                         ) {
                             authority.with_access(
                                 session.as_ref().ok_or(&b"explorer session missing"[..])?,
-                                |access| browser.perform(access, action),
+                                |access| browser.perform_at(access, action, now),
                             )?;
-                            serial::write(if browser.denied() {
+                            serial::write(if browser.operation_completed() {
+                                b"sysVoid: explorer operation completed\r\n"
+                            } else if browser.denied() {
                                 b"sysVoid: explorer access refused\r\n"
+                            } else if browser.dialog_open() {
+                                b"sysVoid: explorer dialog ready\r\n"
                             } else if browser.mode == crate::explorer::Mode::Directory {
                                 b"sysVoid: explorer directory loaded\r\n"
                             } else if browser.mode == crate::explorer::Mode::Preview {

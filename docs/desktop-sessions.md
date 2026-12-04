@@ -6,9 +6,9 @@ credentials. The approved mascot, black/purple/lime palette and minimum 1080p
 framebuffer are retained.
 
 The desktop contains **Session diagnostics**, an installed developer application,
-and a [read-only File Explorer](file-explorer.md), currently a trusted kernel UI
+and a [File Explorer](file-explorer.md), currently a trusted kernel UI
 service. Tab or arrows select a card; Enter launches it. Mouse clicks also launch
-cards in the USB build. Escape closes the explorer, or signs out from the desktop.
+cards in the USB build. Escape cancels an explorer dialog, closes the explorer, or signs out from the desktop.
 Diagnostics can run repeatedly after completion. A complete window manager,
 browser, application installer and general process manager remain future work.
 
