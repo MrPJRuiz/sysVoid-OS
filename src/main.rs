@@ -82,6 +82,8 @@ mod keyboard;
     not(feature = "exception-self-test")
 ))]
 mod launcher;
+#[cfg(not(feature = "exception-self-test"))]
+mod load_layout;
 mod memory;
 #[cfg(feature = "nvme-self-test")]
 mod nvme;
@@ -93,6 +95,11 @@ mod password_memory;
 mod pe;
 #[cfg(feature = "pe-self-test")]
 mod pe_boot;
+#[cfg(all(
+    feature = "pe-execution-self-test",
+    not(feature = "exception-self-test")
+))]
+mod pe_process;
 #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
 mod pointer;
 mod serial;
@@ -231,6 +238,14 @@ fn kernel_main(
         serial::write(b"sysVoid: verified three local APIC timer interrupts\r\n");
     } else {
         serial::write(b"sysVoid: local APIC timer probe unavailable\r\n");
+    }
+    #[cfg(all(
+        feature = "pe-execution-self-test",
+        not(feature = "exception-self-test")
+    ))]
+    if let Err(error) = userspace::verify_pe_execution(&mut frames, timer_verified) {
+        serial::write(error);
+        halt();
     }
     #[cfg(feature = "exception-self-test")]
     unsafe {

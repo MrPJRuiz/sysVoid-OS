@@ -12,5 +12,20 @@ The linker uses a zero timestamp. The qualified build SHA256 is:
 `be94bc08faad7a273aabe5f46bd4829f2f9645addbc69850fc336ee301b6ca69`
 
 The entry function's code returns 42 when called with the appropriate ABI.
-This milestone only inspects/stages its bytes. It does not execute the fixture
-or demonstrate Windows API, installer, DirectX or anti-cheat compatibility.
+The data-staging test only inspects this fixture. The separate restricted execution
+test uses `return42-user.exe`, built from original `apps/pe-fixture/user.rs` source
+at the supported high preferred base. It checks user privilege, Win64 stack setup
+and private writable data before returning 42.
+
+`probe-nx.exe`, `probe-write.exe` and `probe-guard.exe` are generated from that
+source with deliberate invalid accesses. They are terminal hardware protection
+self-tests only. All five images are rebuilt by the same script without a Windows
+SDK, imported DLLs or proprietary payload. See [execution scope](../../docs/pe-execution.md).
+These tests do not demonstrate Windows API, installer, DirectX or anti-cheat compatibility.
+
+## Additional fixture SHA256
+
+- `probe-guard.exe`: `682492c5852300d8145b22a49252be05de888132d5cc338cb2da112e5435dd06`
+- `probe-nx.exe`: `7ba15568da163d22b09f6bd064b7c82154fce1c5097f741406cd0c9fc6c1e9b4`
+- `probe-write.exe`: `185aa9a41f6251b30a4c56905ca0bf1ad1ee096a75d06f292e39f909ece60fbc`
+- `return42-user.exe`: `5d77624a21ba11e763f76a3f20239e22c07e6e740535b71c21a90a405665799c`

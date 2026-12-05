@@ -14,10 +14,12 @@ def run(*args, ok=0):
 
 def main():
     run(sys.executable, 'scripts/build_pe_fixture.py')
+    fixtures = sorted((ROOT / 'assets/pe').glob('*.exe'))
+    snapshots = {f: f.read_bytes() for f in fixtures}
     fixture = ROOT / 'assets/pe/return42.exe'
     original = fixture.read_bytes()
     run(sys.executable, 'scripts/build_pe_fixture.py')
-    assert fixture.read_bytes() == original, 'Fixture build changed across repeated builds'
+    assert all(f.read_bytes() == data for f, data in snapshots.items()), 'Fixture build changed across repeated builds'
     target = ROOT / 'target/pe-host'
     cargo = ['cargo', '--manifest-path', 'tools/pe-check/Cargo.toml', '--target', 'x86_64-unknown-linux-gnu', '--target-dir', str(target), '--locked', '--offline']
     # Cargo's subcommand precedes the common options.
@@ -26,6 +28,8 @@ def main():
     binary = target / 'x86_64-unknown-linux-gnu/release/sysvoid-pe-check'
     result = run(str(binary), str(fixture))
     assert 'PE32+ x64 Console' in result and 'Windows execution is unavailable' in result
+    assert 'mapping' in run(str(binary), '--plan', str(ROOT / 'assets/pe/return42-user.exe')).lower()
+    run(str(binary), '--plan', str(fixture), ok=1)
     pe = int.from_bytes(original[0x3c:0x40], 'little')
     opt = pe + 24
     with tempfile.TemporaryDirectory(prefix='sysvoid-pe-') as directory:

@@ -1,9 +1,7 @@
 use crate::memory::PAGE_SIZE;
 
-pub const USER_SLOT: usize = 255;
-pub const BASE: usize = USER_SLOT << 39;
-pub const APERTURE_PAGES: usize = 512;
-const IMAGE_END: usize = BASE + (APERTURE_PAGES - 2) * PAGE_SIZE;
+pub use crate::load_layout::{APERTURE_PAGES, BASE};
+const IMAGE_END: usize = crate::load_layout::IMAGE_END;
 const HEADER_SIZE: usize = 64;
 const PROGRAM_HEADER_SIZE: usize = 56;
 const MAX_HEADERS: usize = 16;
@@ -83,6 +81,18 @@ impl<'a> Executable<'a> {
         entry_is_executable.then_some(Self { entry, segments })
     }
 
+    pub fn layout(&self) -> Option<crate::load_layout::Layout<'a>> {
+        crate::load_layout::Layout::checked(
+            self.entry,
+            self.segments().map(|s| crate::load_layout::Mapping {
+                address: s.address,
+                memory_size: s.memory_size,
+                file: s.file,
+                writable: s.writable(),
+                executable: s.executable(),
+            }),
+        )
+    }
     pub fn segments(&self) -> impl Iterator<Item = Segment<'a>> + '_ {
         self.segments.iter().flatten().copied()
     }

@@ -12,4 +12,24 @@ def main():
     exe=ROOT/'assets/pe/return42.exe'
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0',f'/out:{exe}',str(obj)],check=True,cwd=ROOT)
     print(exe,exe.stat().st_size)
+    user_obj=output/'return42-user.obj'
+    subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/user.rs'),'-o',str(user_obj)],check=True,cwd=ROOT)
+    user_exe=ROOT/'assets/pe/return42-user.exe'
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_user_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{user_exe}',str(user_obj)],check=True,cwd=ROOT)
+    print(user_exe,user_exe.stat().st_size)
+    probes = {
+        'nx': '    lea rax, [rip + sysvoid_pe_state]\n    jmp rax',
+        'write': '    mov byte ptr [rip + sysvoid_pe_user_entry], 144\n    ret',
+        'guard': '    mov eax, dword ptr [rsp - 4096]\n    ret',
+    }
+    for name, instruction in probes.items():
+        source=output/f'probe_{name}.rs'
+        source.write_text((ROOT/'apps/pe-fixture/user.rs').read_text().replace('    ret\n2:',instruction+'\n2:',1))
+        obj=output/f'probe_{name}.obj'
+        subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(source),'-o',str(obj)],check=True,cwd=ROOT)
+        exe=ROOT/f'assets/pe/probe-{name}.exe'
+        subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_user_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{exe}',str(obj)],check=True,cwd=ROOT)
+        print(exe,exe.stat().st_size)
+
+
 if __name__=='__main__':main()

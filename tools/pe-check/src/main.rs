@@ -1,5 +1,9 @@
+#[path = "../../../src/load_layout.rs"]
+mod load_layout;
 #[path = "../../../src/pe.rs"]
 mod pe;
+#[path = "../../../src/pe_process.rs"]
+mod pe_process;
 fn main() {
     if let Err(error) = run() {
         eprintln!("PE inspection refused: {error}");
@@ -9,10 +13,16 @@ fn main() {
 fn run() -> Result<(), String> {
     use std::io::Read;
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() != 1 {
-        return Err("usage: sysvoid-pe-check FILE (data-only; never executes a program)".into());
-    }
-    let file = std::fs::File::open(&args[0]).map_err(|e| e.to_string())?;
+    let (planning, path) =
+        match args.as_slice() {
+            [path] => (false, path),
+            [mode, path] if mode == "--plan" => (true, path),
+            _ => return Err(
+                "usage: sysvoid-pe-check [--plan] FILE (inspection only; never executes a program)"
+                    .into(),
+            ),
+        };
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("regular file required".into());
     }
@@ -51,6 +61,26 @@ fn run() -> Result<(), String> {
         "import_directory_present={}",
         image.directory(1).is_some_and(|d| d.size != 0)
     );
+    if planning {
+        let plan = pe_process::Plan::parse(&data).map_err(|e| format!("process plan: {e:?}"))?;
+        let layout = plan
+            .layout()
+            .map_err(|e| format!("process layout: {e:?}"))?;
+        println!(
+            "Prototype preferred_base={:#x} bridge_entry={:#x}",
+            plan.image().preferred_base(),
+            layout.entry()
+        );
+        for m in layout.segments() {
+            println!(
+                "mapping={:#x} pages={} writable={} executable={}",
+                m.address,
+                m.page_count(),
+                m.writable(),
+                m.executable()
+            );
+        }
+    }
     println!("Image staged as data; Windows execution is unavailable.");
     Ok(())
 }

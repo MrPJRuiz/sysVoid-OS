@@ -89,9 +89,9 @@ and native ELF task checks. A normal ELF boot alone cannot satisfy this mode.
 The opt-in fixture is not included in ordinary builds. This test does not call
 Windows code or establish a Windows process ABI.
 
-## Next gate
+## Subsequent execution gate
 
-Define an isolated PE process mapping and entry/exit contract, with permissions,
-address reservation, fault cleanup and Windows x64 ABI tests. Then implement
-relocations/import binding and a deliberately small runtime/API subset. Run
-specific original test applications before expanding to installers or graphics.
+The separate [restricted PE execution proof](pe-execution.md) now maps and runs
+our original import-free fixture under an explicit entry/exit contract. The
+inspection and staging APIs described above still only handle data. Windows
+runtime services and process fault recovery remain subsequent gates.

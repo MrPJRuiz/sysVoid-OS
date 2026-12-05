@@ -1,7 +1,7 @@
 use core::arch::{asm, x86_64::__cpuid};
 use core::ptr::without_provenance;
 
-use crate::elf::{APERTURE_PAGES, BASE, Executable, USER_SLOT};
+use crate::load_layout::{APERTURE_PAGES, BASE, Layout, USER_SLOT};
 use crate::memory::{FrameAllocator, PAGE_SIZE};
 
 const PRESENT: u64 = 1;
@@ -74,7 +74,7 @@ impl UserPages {
         }
         true
     }
-    pub fn build(frames: &mut FrameAllocator, program: &Executable<'_>) -> Option<Self> {
+    pub fn build(frames: &mut FrameAllocator, program: &Layout<'_>) -> Option<Self> {
         let (old_root, cr4): (u64, u64);
         unsafe {
             asm!(
@@ -132,7 +132,7 @@ impl UserPages {
                 }
                 table.write_word(first_page + index, frame.address() | permissions);
                 let page_address = segment.address + offset;
-                if (page_address..page_address + PAGE_SIZE).contains(&program.entry) {
+                if (page_address..page_address + PAGE_SIZE).contains(&program.entry()) {
                     supervisor_alias = Some(frame.address());
                 }
             }
@@ -146,7 +146,7 @@ impl UserPages {
         Some(Self {
             root: root.address(),
             previous_root: old_root,
-            entry: program.entry as u64,
+            entry: program.entry() as u64,
             stack_top: (BASE + APERTURE_PAGES * PAGE_SIZE) as u64,
             supervisor_alias: supervisor_alias?,
         })

@@ -99,6 +99,9 @@ USER_PAGE_FAULT = re.compile(
 )
 GRAPHICS = b"sysVoid: painted GOP framebuffer"
 PE_STAGED = b"sysVoid: PE32+ x64 inspected and staged as data; execution disabled"
+PE_EXECUTED = b"sysVoid: PE32+ probes returned 42; CPL3 Win64 stack and private data verified"
+PE_RECLAIMED = b"sysVoid: PE32+ process frames reclaimed; experimental execution complete"
+PE_FAULT = re.compile(rb"sysVoid: CPU exception vector=0x000000000000000e error=0x([0-9a-f]{16}) rip=0x([0-9a-f]{16}) cr2=0x([0-9a-f]{16})")
 
 
 def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
@@ -136,6 +139,17 @@ def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
 
 
 def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
+    if mode in ("pe-nx", "pe-write", "pe-guard"):
+        fault=PE_FAULT.search(output)
+        kind=mode.removeprefix("pe-")
+        expected={"nx":0x15,"write":7,"guard":4}[kind]
+        marker=b"sysVoid: PE32+ deliberate protection probe "+kind.encode()
+        base=0x7f8000000000
+        if fault and marker in output and PE_EXECUTED in output and PE_RECLAIMED in output and int(fault[1],16)==expected and int(fault[2],16)!=0:
+            address=int(fault[3],16)
+            valid=(kind=="nx" and address==base+0x12000 or kind=="write" and address==base+0x11000 or kind=="guard" and base+0x1fe000<=address<base+0x1ff000)
+            if valid:return "PE32+ hardware protection fault verified: "+kind+" (terminal self-test)"
+        return None
     if mode == "exception":
         fault = INVALID_OPCODE.search(output)
         if fault and int(fault[1], 16) != 0:
@@ -197,7 +211,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode == "pe-staging":
+            if mode == "pe-execution":
+                if PE_EXECUTED in output and PE_RECLAIMED in output:
+                    return "two import-free PE32+ probes executed at CPL3, returned 42, isolated data and reclaimed frames"
+            elif mode == "pe-staging":
                 if PE_STAGED in output:
                     return "PE32+ fixture inspected/staged as data after firmware exit; native ELF tasks unchanged"
             elif mode == "preemption":
@@ -769,6 +786,11 @@ def main() -> None:
                              const="rejected", help="Verify that the supplied ELF is rejected")
     expectation.add_argument("--expect-missing-elf", dest="mode", action="store_const",
                              const="missing", help="Verify boot behavior without an ELF")
+    expectation.add_argument("--expect-pe-nx", dest="mode", action="store_const", const="pe-nx", help="Verify PE data execution is denied")
+    expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
+    expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
+    expectation.add_argument("--expect-pe-execution", dest="mode", action="store_const",
+                             const="pe-execution", help="Verify original import-free PE probes in user mode")
     expectation.add_argument("--expect-pe-staging", dest="mode", action="store_const",
                              const="pe-staging", help="Verify data-only PE32+ staging; no Windows execution")
     expectation.add_argument("--expect-preemption", dest="mode", action="store_const",

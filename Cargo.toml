@@ -7,6 +7,10 @@ publish = false
 
 [features]
 pe-self-test = []
+pe-execution-self-test = ["pe-self-test"]
+pe-nx-self-test = ["pe-execution-self-test"]
+pe-code-write-self-test = ["pe-execution-self-test"]
+pe-stack-guard-self-test = ["pe-execution-self-test"]
 usb-input-self-test = ["desktop-session-self-test"]
 usb-input-preview = ["usb-input-self-test", "desktop-session-preview"]
 desktop-session-self-test = ["account-ui-self-test"]

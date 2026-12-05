@@ -144,7 +144,7 @@ struct Task {
 impl Task {
     fn new(
         frames: &mut FrameAllocator,
-        program: &Executable<'_>,
+        program: &crate::load_layout::Layout<'_>,
         id: u64,
         input: u64,
         timer_enabled: bool,
@@ -273,6 +273,7 @@ pub fn run_session(
         serial::write(b"sysVoid: rejected boot executable ELF\r\n");
         return Err(b"rejected boot executable ELF");
     };
+    let program = program.layout().ok_or(&b"ELF mapping layout refused"[..])?;
     serial::write(b"sysVoid: validated external x86-64 ELF\r\n");
     install_segments();
     let timer = SliceTimer::after_probe(timer_verified);
@@ -428,4 +429,145 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
             0
         }
     }
+}
+
+/// Executes only the original embedded import-free probe, never a user-selected EXE.
+#[cfg(feature = "pe-execution-self-test")]
+pub fn verify_pe_execution(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    let plan = crate::pe_process::Plan::parse(include_bytes!("../assets/pe/return42-user.exe"))
+        .map_err(|_| &b"PE process plan refused\r\n"[..])?;
+    let layout = plan
+        .layout()
+        .map_err(|_| &b"PE process layout refused\r\n"[..])?;
+    let data = plan
+        .image()
+        .sections()
+        .find(|s| &s.name[..5] == b".data")
+        .ok_or(&b"PE probe data section missing"[..])?;
+    let data_address = plan.image().preferred_base() + u64::from(data.rva);
+    install_segments();
+    let timer = SliceTimer::after_probe(timer_verified);
+    if timer.is_some() {
+        crate::exceptions::install_with_timer(sysvoid_preempt_entry);
+    } else {
+        crate::exceptions::install();
+    }
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut first = Task::new(frames, &layout, 0x1001, 41, timer.is_some(), false)
+            .ok_or(&b"PE first process construction failed"[..])?;
+        let mut second = Task::new(frames, &layout, 0x1002, 41, timer.is_some(), false)
+            .ok_or(&b"PE second process construction failed"[..])?;
+        let root = first.pages.root_address();
+        if root == second.pages.root_address() {
+            return Err(&b"PE process roots overlap"[..]);
+        }
+        for task in [&mut first, &mut second] {
+            let mut value = [0xff; 4];
+            if !task.pages.copy_from_user(data_address, &mut value)
+                || value != [0; 4]
+                || task.pages.copy_to_user(plan.image().preferred_base(), b"X")
+                || task.pages.copy_to_user(
+                    plan.image().preferred_base() + u64::from(plan.image().entry_rva()),
+                    b"X",
+                )
+                || !task.pages.copy_to_user(data_address, &[0; 4])
+            {
+                return Err(&b"PE initial page permissions or data failed"[..]);
+            }
+        }
+        serial::write(b"sysVoid: PE32+ isolated Win64 probe entering ring 3\r\n");
+        let mut service = crate::file_calls::Unavailable;
+        while !first.finished {
+            first.dispatch(timer.as_ref(), &mut service)?;
+        }
+        let mut value = [0; 4];
+        if !first.pages.copy_from_user(data_address, &mut value) || value != 42u32.to_le_bytes() {
+            return Err(&b"PE first process state missing"[..]);
+        }
+        if !second.pages.copy_from_user(data_address, &mut value) || value != [0; 4] {
+            return Err(&b"PE private data crossed process roots"[..]);
+        }
+        while !second.finished {
+            second.dispatch(timer.as_ref(), &mut service)?;
+        }
+        if !second.pages.copy_from_user(data_address, &mut value) || value != 42u32.to_le_bytes() {
+            return Err(&b"PE second process state missing"[..]);
+        }
+        serial::write(
+            b"sysVoid: PE32+ probes returned 42; CPL3 Win64 stack and private data verified\r\n",
+        );
+        Ok(root)
+    })();
+    // All tasks are dropped and dispatch restored the boot root before any Result.
+    // This dedicated probe uses no device/DMA allocations or external file service.
+    unsafe { frames.rewind(checkpoint) };
+    let root = outcome?;
+    let checkpoint = frames.checkpoint();
+    let reclaimed = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reclaimed != Some(root) {
+        return Err(b"PE process frames were not reclaimed");
+    }
+    serial::write(b"sysVoid: PE32+ process frames reclaimed; experimental execution complete\r\n");
+    #[cfg(feature = "pe-nx-self-test")]
+    verify_pe_protection(
+        frames,
+        timer_verified,
+        include_bytes!("../assets/pe/probe-nx.exe"),
+        b"nx",
+    )?;
+    #[cfg(feature = "pe-code-write-self-test")]
+    verify_pe_protection(
+        frames,
+        timer_verified,
+        include_bytes!("../assets/pe/probe-write.exe"),
+        b"write",
+    )?;
+    #[cfg(feature = "pe-stack-guard-self-test")]
+    verify_pe_protection(
+        frames,
+        timer_verified,
+        include_bytes!("../assets/pe/probe-guard.exe"),
+        b"guard",
+    )?;
+    Ok(())
+}
+
+/// Deliberate terminal fault probe; per-process fault recovery remains future work.
+#[cfg(any(
+    feature = "pe-nx-self-test",
+    feature = "pe-code-write-self-test",
+    feature = "pe-stack-guard-self-test"
+))]
+fn verify_pe_protection(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+    bytes: &[u8],
+    kind: &[u8],
+) -> Result<(), &'static [u8]> {
+    let plan =
+        crate::pe_process::Plan::parse(bytes).map_err(|_| &b"PE protection plan refused"[..])?;
+    let layout = plan
+        .layout()
+        .map_err(|_| &b"PE protection layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut task = Task::new(frames, &layout, 0x1003, 41, timer.is_some(), false)
+            .ok_or(&b"PE protection process construction failed"[..])?;
+        serial::write(b"sysVoid: PE32+ deliberate protection probe ");
+        serial::write(kind);
+        serial::write(b"\r\n");
+        let mut service = crate::file_calls::Unavailable;
+        while !task.finished {
+            task.dispatch(timer.as_ref(), &mut service)?;
+        }
+        Err(&b"PE protection probe unexpectedly exited instead of faulting"[..])
+    })();
+    unsafe { frames.rewind(checkpoint) };
+    outcome
 }
