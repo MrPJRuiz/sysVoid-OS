@@ -608,7 +608,10 @@ impl Explorer {
         if w < 1920 || h < 1080 {
             return;
         }
-        ui::wallpaper(c);
+        // Preserve the existing backdrop while typing in operation sheets.
+        if self.dialog.is_none() {
+            ui::wallpaper(c);
+        }
         ui::taskbar(c, true);
         ui::rounded(c, 144, 118, 1640, 830, 18, [64, 81, 81]);
         ui::rounded(c, 140, 110, 1640, 830, 18, ui::PAPER);

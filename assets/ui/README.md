@@ -1,8 +1,9 @@
 # Desktop assets
 
-The desktop implements the user-approved ivory, charcoal and teal design.
+The desktop implements the user-approved desktop theme, with the approved sysVoid OS mascot wallpaper.
 `wallpaper.png` was generated for this project on 2026-12-05 from the approved
-visual concept. `wallpaper.qoi` is its embedded 960x540, 192-color derivative.
+mascot concept and edited to read sysVoid OS. The generated artwork was
+upscaled with Lanczos to a 3840x2160 source master. `wallpaper.qoi` is its embedded 3840x2160, 192-color derivative.
 The boot splash remains separate.
 
 Inter Regular 4.1: https://github.com/rsms/inter/releases/tag/v4.1

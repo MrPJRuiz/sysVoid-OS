@@ -159,13 +159,13 @@ pub fn grid(c: &mut impl Canvas, x: usize, y: usize, color: [u8; 3]) {
 }
 pub fn wallpaper(c: &mut impl Canvas) {
     let (w, h) = c.size();
-    // Decode once per repaint; a 960x540 source is expanded into clipped spans.
+    // Decode once per repaint; a 3840x2160 source is expanded into clipped spans.
     for (i, rgb) in
-        crate::splash::decode(include_bytes!("../assets/ui/wallpaper.qoi"), 960 * 540).enumerate()
+        crate::splash::decode(include_bytes!("../assets/ui/wallpaper.qoi"), 3840 * 2160).enumerate()
     {
-        let (sx, sy) = (i % 960, i / 960);
-        let (x, y) = (sx * w / 960, sy * h / 540);
-        c.rect(x, y, (sx + 1) * w / 960 - x, (sy + 1) * h / 540 - y, rgb);
+        let (sx, sy) = (i % 3840, i / 3840);
+        let (x, y) = (sx * w / 3840, sy * h / 2160);
+        c.rect(x, y, (sx + 1) * w / 3840 - x, (sy + 1) * h / 2160 - y, rgb);
     }
 }
 pub fn taskbar(c: &mut impl Canvas, active_files: bool) {

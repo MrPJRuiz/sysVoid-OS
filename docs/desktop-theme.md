@@ -1,7 +1,7 @@
 # Modern desktop theme
 
 The 2026-12-05 approved design is implemented in the native shell: ivory Files
-window, charcoal text, teal selection and buttons, gold folders, slate/teal/sand
+window, charcoal text, teal selection and buttons, gold folders, sysVoid OS mascot
 wallpaper, rounded panels and a dark bottom taskbar. This is the framebuffer UI
 in the running OS, rather than a screenshot used as a replacement application.
 The separate mascot boot splash and setup/sign-in screens retain their earlier

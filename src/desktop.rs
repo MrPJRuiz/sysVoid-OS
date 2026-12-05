@@ -115,9 +115,10 @@ impl Desktop {
         }
     }
     pub fn render(&self, c: &mut impl Canvas, name: &[u8]) {
-        render(c, name, self.state, self.selected);
         if let Some(menu) = self.menu.as_ref() {
             menu.render(c);
+        } else {
+            render(c, name, self.state, self.selected);
         }
     }
     pub fn dismiss_menu(&mut self) {
