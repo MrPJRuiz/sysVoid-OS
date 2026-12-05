@@ -23,6 +23,7 @@ pub enum Key {
     Escape,
     FinishTest,
     Applications,
+    Lock,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

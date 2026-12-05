@@ -35,6 +35,7 @@ const APPS: [Entry; 3] = [
 enum Focus {
     App(usize),
     SignOut,
+    Lock,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -43,6 +44,7 @@ pub enum Action {
     Close,
     Launch(App),
     SignOut,
+    Lock,
 }
 pub struct Menu {
     query: [u8; 32],
@@ -79,6 +81,7 @@ impl Menu {
         match key {
             Key::Applications | Key::Escape | Key::Focus(299) => return Action::Close,
             Key::Focus(203) => return Action::SignOut,
+            Key::Focus(204) => return Action::Lock,
             Key::Focus(i) if (200..203).contains(&i) => {
                 let row = i - 200;
                 if row < count {
@@ -89,6 +92,18 @@ impl Menu {
             Key::Up | Key::Down | Key::Tab(_) => {
                 let back = key == Key::Up || key == Key::Tab(true);
                 self.focus = match self.focus {
+                    Focus::Lock => {
+                        if back {
+                            if count == 0 {
+                                Focus::App(0)
+                            } else {
+                                Focus::App(count - 1)
+                            }
+                        } else {
+                            Focus::SignOut
+                        }
+                    }
+                    Focus::SignOut if back => Focus::Lock,
                     Focus::SignOut => {
                         if count == 0 {
                             Focus::App(0)
@@ -98,7 +113,7 @@ impl Menu {
                     }
                     Focus::App(i) => {
                         if count == 0 {
-                            Focus::SignOut
+                            Focus::Lock
                         } else if back {
                             if i == 0 {
                                 Focus::SignOut
@@ -106,7 +121,7 @@ impl Menu {
                                 Focus::App(i - 1)
                             }
                         } else if i + 1 >= count {
-                            Focus::SignOut
+                            Focus::Lock
                         } else {
                             Focus::App(i + 1)
                         }
@@ -117,6 +132,7 @@ impl Menu {
                 return match self.focus {
                     Focus::App(i) if i < count => Action::Launch(APPS[rows[i]].app),
                     Focus::SignOut => Action::SignOut,
+                    Focus::Lock => Action::Lock,
                     _ => Action::None,
                 };
             }
@@ -151,6 +167,9 @@ impl Menu {
                     if (top + 150 + i * 85..top + 220 + i * 85).contains(&y) {
                         return Some(Key::Focus(200 + i));
                     }
+                }
+                if (top + 395..top + 445).contains(&y) {
+                    return Some(Key::Focus(204));
                 }
                 if (top + 470..top + 520).contains(&y) {
                     return Some(Key::Focus(203));
@@ -215,6 +234,19 @@ impl Menu {
                 [155, 148, 170],
             );
         }
+        c.rect(
+            54,
+            top + 395,
+            680,
+            50,
+            if self.focus == Focus::Lock {
+                [197, 241, 82]
+            } else {
+                [133, 66, 163]
+            },
+        );
+        c.rect(56, top + 397, 676, 46, [16, 14, 23]);
+        text(c, 74, top + 412, b"LOCK", 2, [237, 235, 243]);
         c.rect(
             54,
             top + 470,

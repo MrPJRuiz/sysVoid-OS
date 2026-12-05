@@ -10,6 +10,7 @@ pub struct Decoder {
     pause: u8,
     control: bool,
     applications_down: bool,
+    lock_down: bool,
 }
 impl Decoder {
     pub fn feed(&mut self, b: u8) -> Option<Key> {
@@ -53,6 +54,11 @@ impl Decoder {
             0x1d => {
                 self.control = !release;
                 return None;
+            }
+            0x3c => {
+                let pressed = !release && !self.lock_down;
+                self.lock_down = !release;
+                return if pressed { Some(Key::Lock) } else { None };
             }
             0x3b => {
                 let pressed = !release && !self.applications_down;
@@ -281,5 +287,18 @@ mod launcher_key_tests {
         assert_eq!(d.feed(0x3b), None);
         assert_eq!(d.feed(0xbb), None);
         assert_eq!(d.feed(0x3b), Some(Key::Applications));
+    }
+}
+
+#[cfg(test)]
+mod lock_key_tests {
+    use super::*;
+    #[test]
+    fn f2_make_release_is_edge_triggered() {
+        let mut d = Decoder::default();
+        assert_eq!(d.feed(0x3c), Some(Key::Lock));
+        assert_eq!(d.feed(0x3c), None);
+        assert_eq!(d.feed(0xbc), None);
+        assert_eq!(d.feed(0x3c), Some(Key::Lock));
     }
 }

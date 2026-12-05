@@ -125,6 +125,7 @@ impl Keyboard {
                 0x2b => Some(Key::Tab(shift)),
                 0x43 => Some(Key::FinishTest),
                 0x3a => Some(Key::Applications),
+                0x3b => Some(Key::Lock),
                 0x04..=0x1d => {
                     let c = b'a' + k - 4;
                     if control {
@@ -284,5 +285,19 @@ mod launcher_key_tests {
             k.report(&report).unwrap()[0],
             Some(Event::Key(Key::Applications))
         );
+    }
+}
+
+#[cfg(test)]
+mod lock_key_tests {
+    use super::*;
+    #[test]
+    fn f2_boot_report_is_edge_triggered() {
+        let mut k = Keyboard::default();
+        let r = [0, 0, 0x3b, 0, 0, 0, 0, 0];
+        assert_eq!(k.report(&r).unwrap()[0], Some(Event::Key(Key::Lock)));
+        assert!(k.report(&r).unwrap().iter().all(Option::is_none));
+        k.report(&[0; 8]).unwrap();
+        assert_eq!(k.report(&r).unwrap()[0], Some(Event::Key(Key::Lock)));
     }
 }

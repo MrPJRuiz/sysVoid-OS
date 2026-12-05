@@ -32,6 +32,102 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
         operation @ ("admin-reset" | "admin-disable" | "admin-role" | "admin-remove") => {
             crate::admin::mutation(&mut service, &mut entropy, &mut workspace, now, operation)?;
         }
+        "lock-read-only" => {
+            let old = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            service.lock(&old)?;
+            assert!(service.credentials(&old).is_err());
+            let fresh = service.unlock(b"pj", 1000, PASSWORD, &mut workspace, 2)?;
+            assert_eq!(service.profile(&fresh)?.uid, 1000);
+            assert!(service.credentials(&old).is_err());
+        }
+        "lock-check" => {
+            let old = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            let other = service.login(b"pj", PASSWORD, &mut workspace, 2)?;
+            service.create(
+                &other,
+                b"guest",
+                SECOND,
+                false,
+                &mut entropy,
+                &mut workspace,
+                now,
+            )?;
+            service.lock(&old)?;
+            assert!(service.credentials(&old).is_err());
+            assert!(service.with_access(&old, |_| Ok(())).is_err());
+            assert!(service.with_tasks(&[(1, &old)], |_, _| Ok(())).is_err());
+            assert!(service.credentials(&other).is_ok());
+            assert!(
+                matches!(service.unlock(b"pj",1000,b"wrong password",&mut workspace,3),Err(e)if e==INVALID_LOGIN)
+            );
+            assert!(
+                matches!(service.unlock(b"pj",1001,PASSWORD,&mut workspace,4),Err(e)if e==INVALID_LOGIN)
+            );
+            assert!(
+                matches!(service.unlock(b"guest",1000,SECOND,&mut workspace,5),Err(e)if e==INVALID_LOGIN)
+            );
+            let mut active = service.unlock(b"pj", 1000, PASSWORD, &mut workspace, 6)?;
+            for time in 7..31 {
+                service.lock(&active)?;
+                assert!(service.credentials(&active).is_err());
+                active = service.unlock(b"pj", 1000, PASSWORD, &mut workspace, time)?;
+            }
+            assert!(service.credentials(&old).is_err());
+            service.logout(active)?;
+            service.set_access(&other, b"guest", false, false, now)?;
+            assert!(
+                service
+                    .unlock(b"guest", 1001, SECOND, &mut workspace, 31)
+                    .is_err()
+            );
+            service.remove(&other, b"guest", now)?;
+            assert_eq!(
+                service.create(
+                    &other,
+                    b"guest",
+                    SECOND,
+                    false,
+                    &mut entropy,
+                    &mut workspace,
+                    now
+                )?,
+                1002
+            );
+            assert!(
+                service
+                    .unlock(b"guest", 1001, SECOND, &mut workspace, 32)
+                    .is_err()
+            );
+            let guest = service.unlock(b"guest", 1002, SECOND, &mut workspace, 33)?;
+            service.logout(guest)?;
+            service.reset_password(
+                &other,
+                b"guest",
+                PASSWORD,
+                &mut entropy,
+                &mut workspace,
+                now,
+            )?;
+            assert!(
+                service
+                    .unlock(b"guest", 1002, SECOND, &mut workspace, 34)
+                    .is_err()
+            );
+            let guest = service.unlock(b"guest", 1002, PASSWORD, &mut workspace, 35)?;
+            service.logout(guest)?;
+            for time in 100..105 {
+                assert!(
+                    matches!(service.unlock(b"pj",1000,b"wrong",&mut workspace,time),Err(e)if e==INVALID_LOGIN)
+                );
+            }
+            assert!(
+                matches!(service.unlock(b"pj",1000,PASSWORD,&mut workspace,105),Err(e)if e==THROTTLED)
+            );
+            assert!(
+                matches!(service.unlock(b"pj",1000,PASSWORD,&mut workspace,1),Err(e)if e==THROTTLED)
+            );
+            service.unlock(b"pj", 1000, PASSWORD, &mut workspace, 1000)?;
+        }
         "picker-check" => {
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
             service.create(

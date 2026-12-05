@@ -53,6 +53,8 @@ pub fn run<D: Device>(
         let mut settings: Option<crate::account_settings::Settings> = None;
         #[cfg(feature = "desktop-session-self-test")]
         let mut admin_panel: Option<crate::account_admin::Panel> = None;
+        #[cfg(feature = "desktop-session-self-test")]
+        let mut locked: Option<crate::account_lock::Lock> = None;
         #[cfg(not(feature = "account-ui-preview"))]
         let mut signed_in = false;
         #[cfg(not(feature = "account-ui-preview"))]
@@ -82,7 +84,12 @@ pub fn run<D: Device>(
                     pointer.hide(display);
                     let pressed = pointer.motion(dx, dy, buttons);
                     if pressed {
-                        let hit = if let Some(panel) = admin_panel.as_ref() {
+                        let hit = if let Some(panel) = locked.as_ref() {
+                            use crate::account_screen::Canvas;
+                            let (x, y) = pointer.coordinates();
+                            let (w, h) = display.size();
+                            panel.hit(x, y, w, h)
+                        } else if let Some(panel) = admin_panel.as_ref() {
                             use crate::account_screen::Canvas;
                             let (x, y) = pointer.coordinates();
                             let (w, h) = display.size();
@@ -139,6 +146,56 @@ pub fn run<D: Device>(
                 core::hint::spin_loop();
                 continue;
             };
+            #[cfg(feature = "desktop-session-self-test")]
+            if let Some(panel) = locked.as_mut() {
+                use crate::account_lock::{Action as LockAction, Message as LockMessage};
+                match panel.input(key) {
+                    LockAction::None => panel.render(display),
+                    LockAction::SignOut => {
+                        locked = None;
+                        desktop = crate::desktop::Desktop::new();
+                        form.logged_out();
+                        #[cfg(not(feature = "account-ui-preview"))]
+                        {
+                            logged_out = true;
+                        }
+                        picker.load(&authority)?;
+                        account_screen::background(display);
+                        account_screen::render(display, &form.view(), true);
+                        picker.render(display);
+                        serial::write(b"sysVoid: account UI logged out from lock screen\r\n");
+                    }
+                    LockAction::Unlock => {
+                        let (name, uid, password) = panel.credentials();
+                        match authority.unlock(name, uid, password, work.blocks(), clock.seconds()?)
+                        {
+                            Ok(token) => {
+                                authority.credentials(&token)?;
+                                session = Some(token);
+                                locked = None;
+                                desktop.render(display, form.view().name);
+                                serial::write(b"sysVoid: desktop unlocked with fresh session\r\n");
+                            }
+                            Err(error)
+                                if error == accounts::INVALID_LOGIN
+                                    || error == accounts::THROTTLED =>
+                            {
+                                panel.failed(if error == accounts::THROTTLED {
+                                    LockMessage::Throttled
+                                } else {
+                                    LockMessage::Invalid
+                                });
+                                panel.render(display);
+                                serial::write(b"sysVoid: desktop unlock refused\r\n");
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                #[cfg(feature = "usb-input-self-test")]
+                pointer.show(display);
+                continue;
+            }
             if form.view().page == Page::Login {
                 if form.view().focus == 0
                     && matches!(
@@ -167,6 +224,13 @@ pub fn run<D: Device>(
             }
             #[cfg(feature = "desktop-session-self-test")]
             if form.view().page == Page::Session {
+                if key == crate::account_form::Key::Lock {
+                    // Secret dialogs and private previews are discarded before the lock screen.
+                    explorer = None;
+                    settings = None;
+                    admin_panel = None;
+                    desktop.dismiss_menu();
+                }
                 if let Some(panel) = admin_panel.as_mut() {
                     use crate::account_admin::Action as AdminAction;
                     let action = panel.input(key);
@@ -416,6 +480,22 @@ pub fn run<D: Device>(
                 }
                 let menu_was_open = desktop.menu_open();
                 match desktop.input(key) {
+                    crate::desktop::Action::Lock => {
+                        let token = session.take().ok_or(&b"lock session missing"[..])?;
+                        let profile = authority.profile(&token)?;
+                        authority.lock(&token)?;
+                        explorer = None;
+                        settings = None;
+                        admin_panel = None;
+                        desktop.dismiss_menu();
+                        let panel = crate::account_lock::Lock::new(profile);
+                        panel.render(display);
+                        locked = Some(panel);
+                        #[cfg(feature = "usb-input-self-test")]
+                        pointer.show(display);
+                        serial::write(b"sysVoid: desktop locked; capability revoked\r\n");
+                        continue;
+                    }
                     crate::desktop::Action::Settings => {
                         authority.credentials(
                             session.as_ref().ok_or(&b"settings session missing"[..])?,

@@ -7,14 +7,14 @@ The existing desktop cards remain available.
 
 Type to filter application names with a bounded, case-insensitive substring
 search. Backspace edits the query and Ctrl+U clears it. Up/Down or Tab/Shift+Tab
-move between the current results and the separate Sign Out control. Enter opens
+move between the current results and the separate Lock and Sign Out controls. Enter opens
 the highlighted result. A mouse click activates the corresponding visible item.
 No matching results means Enter does nothing until the user explicitly navigates
 to Sign Out. A new query always returns focus to application results.
 
 Escape, another F1 press or a click outside the popup dismisses it. The outside
 click is consumed; it cannot also launch an underlying desktop card or sign out.
-Clicking Sign Out invokes the existing account logout path. Every open menu starts
+The Lock control opens the [manual desktop lock](desktop-lock.md). Clicking Sign Out invokes the existing account logout path. Every open menu starts
 with an empty query, so search state is not retained across launches or users.
 
 The menu routes to the same implementations as the desktop cards. File Explorer

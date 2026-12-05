@@ -14,6 +14,7 @@ pub enum Action {
     None,
     Launch,
     Logout,
+    Lock,
     Files,
     Settings,
     Repaint,
@@ -35,6 +36,10 @@ impl Desktop {
         if self.state == State::Running {
             return Action::None;
         }
+        if matches!(key, Key::Lock | Key::Focus(3)) {
+            self.menu = None;
+            return Action::Lock;
+        }
         if let Some(menu) = self.menu.as_mut() {
             use crate::launcher::{Action as MenuAction, App};
             return match menu.input(key) {
@@ -43,6 +48,10 @@ impl Desktop {
                 MenuAction::Close => {
                     self.menu = None;
                     Action::Repaint
+                }
+                MenuAction::Lock => {
+                    self.menu = None;
+                    Action::Lock
                 }
                 MenuAction::SignOut => {
                     self.menu = None;
@@ -110,6 +119,9 @@ impl Desktop {
             menu.render(c);
         }
     }
+    pub fn dismiss_menu(&mut self) {
+        self.menu = None;
+    }
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
     }
@@ -122,6 +134,9 @@ impl Desktop {
         }
         if w < 1920 || h < 1080 {
             return None;
+        }
+        if (w - 600..w - 370).contains(&x) && (h - 80..h).contains(&y) {
+            return Some(Key::Focus(3));
         }
         for (i, top, height) in [(0, 265, 260), (1, 590, 220), (2, 850, 100)] {
             if (90..790).contains(&x) && (top..top + height).contains(&y) {
@@ -249,6 +264,7 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
     text(c, 125, 885, b"ACCOUNT SETTINGS", 3, [237, 235, 243]);
     c.rect(0, h - 80, w, 80, [16, 14, 23]);
     text(c, 32, h - 49, b"F1 APPLICATIONS", 2, [197, 241, 82]);
+    text(c, w - 570, h - 49, b"F2 LOCK", 2, [197, 241, 82]);
     text(c, w - 350, h - 49, b"ESC TO SIGN OUT", 2, [155, 148, 170]);
 }
 #[cfg(target_os = "uefi")]
@@ -286,6 +302,17 @@ pub fn launch<D: crate::ext4::write::Device>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lock_dismisses_launcher_and_routes_taskbar() {
+        let mut d = Desktop::new();
+        d.input(Key::Applications);
+        assert_eq!(d.input(Key::Lock), Action::Lock);
+        assert!(!d.menu_open());
+        assert_eq!(d.hit(1400, 1040, 1920, 1080), Some(Key::Focus(3)));
+        d.input(Key::Applications);
+        assert_eq!(d.input(Key::Focus(204)), Action::Lock);
+        assert!(!d.menu_open());
+    }
     #[test]
     fn launcher_dispatch_dismissal_and_signout() {
         let mut d = Desktop::new();

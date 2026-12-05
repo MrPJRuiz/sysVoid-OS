@@ -23,6 +23,9 @@ def main():
         run(str(binary),str(scenario),'accounts-test','scenario');run('e2fsck','-fn',str(scenario));cases+=1
         setup=work/'setup.img';clone_image(base,setup)
         run(str(binary),str(setup),'accounts-test','setup');run(str(binary),str(setup),'accounts-test','check');run('e2fsck','-fn',str(setup));cases+=1
+        locked=work/'locked.img';clone_image(setup,locked)
+        run(str(binary),str(locked),'accounts-test','lock-check');run('e2fsck','-fn',str(locked));cases+=1
+        before=setup.read_bytes();run(str(binary),str(setup),'accounts-test-ro','lock-read-only');assert setup.read_bytes()==before;cases+=1
         picker=work/'picker.img';clone_image(setup,picker)
         run(str(binary),str(picker),'accounts-test','picker-check');run('e2fsck','-fn',str(picker));cases+=1
         panel=work/'panel.img';clone_image(setup,panel)

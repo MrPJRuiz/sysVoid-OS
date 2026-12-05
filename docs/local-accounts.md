@@ -18,6 +18,8 @@ pre-created administrator, network registration, telemetry or online dependency.
 The authority supports up to 32 accounts, administrator-authorized creation,
 listing, password reset, enable/disable, administrator changes and removal.
 Authenticated users can change their own password after proving the old one.
+The [desktop lock](desktop-lock.md) revokes its current capability and uses
+identity-bound password authentication to mint a fresh capability on unlock.
 The [graphical administrator panel](account-administration.md) now exposes these
 management operations through the authenticated desktop settings.
 The unauthenticated [local sign-in picker](local-sign-in-picker.md) receives only

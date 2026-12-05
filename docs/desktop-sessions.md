@@ -90,3 +90,7 @@ warnings. Repeated diagnostic launches leave no temporary files behind.
 ## Account settings
 
 The desktop now offers a third keyboard/mouse entry for [local account settings](account-settings.md). It changes the signed-in identity's password through the existing authority, clears entered secrets and requires a fresh sign-in after success. Explorer and diagnostic application entry points retain their original pointer targets. Administrators can also open the [graphical account manager](account-administration.md) from settings.
+
+## Manual lock
+
+The desktop supports [manual locking](desktop-lock.md) from F2, the taskbar or launcher. Lock revokes the current capability, clears private views and requires a fresh identity-bound password login before the desktop can resume. This currently runs between synchronous foreground operations.

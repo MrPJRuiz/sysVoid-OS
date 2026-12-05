@@ -30,6 +30,7 @@ def main():
     p.add_argument('--account-admin',action='store_true')
     p.add_argument('--account-picker',action='store_true')
     p.add_argument('--launcher',action='store_true')
+    p.add_argument('--lock-session',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
@@ -40,10 +41,11 @@ def main():
     if args.stream_copy:args.recycle=True
     if args.recycle:args.explorer_operations=True
     if args.explorer_operations:args.explorer=True
+    if args.lock_session and (args.launcher or args.account_picker or args.account_admin or args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--lock-session uses its own authenticated workflow')
     if args.launcher and (args.account_picker or args.account_admin or args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--launcher uses its own session workflow')
     if args.account_picker and (args.account_admin or args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--account-picker uses its own enabled-account fixture')
     if args.account_admin and (args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--account-admin uses its own account lifecycle fixture')
-    if args.usb_disconnect or args.explorer or args.account_settings or args.account_admin or args.account_picker or args.launcher:args.usb=True
+    if args.usb_disconnect or args.explorer or args.account_settings or args.account_admin or args.account_picker or args.launcher or args.lock_session:args.usb=True
     if args.desktop_abort or args.usb:args.desktop=True
     feature='usb-input-self-test'if args.usb else ('desktop-session-self-test'if args.desktop else 'account-ui-self-test')
     application='session-check'if args.desktop else 'boot-check'
@@ -167,6 +169,26 @@ def main():
                             wait(b'desktop application completed',2);capture('desktop-repeated')
                             assert b'task 0x0000000000000003'in log.read_bytes()
                             assert b'task 0x0000000000000004'in log.read_bytes()
+                    if args.lock_session:
+                        unlock_password='another private passphrase'if reboot else password
+                        click(300,890);wait(b'account settings ready');click(250,320);text('secret to discard');key('f2')
+                        wait(b'desktop locked; capability revoked',1);capture('session-locked')
+                        locked_pixels=(captures/'session-locked.ppm').read_bytes()[len(b'P6\n1920 1080\n255\n'):]
+                        for x,y in ((300,350),(300,650),(125,890)):
+                            assert locked_pixels[(y*1920+x)*3:(y*1920+x)*3+3]==bytes([6,6,8])
+                        key('f1');key('esc');key('f10');click(300,350);click(120,1040)
+                        assert log.read_bytes().count(b'desktop application completed')==2
+                        assert log.read_bytes().count(b'account settings ready')==1
+                        text('wrong unlock password');click(700,620);wait(b'desktop unlock refused');capture('session-unlock-refused')
+                        text(unlock_password);key('ret');wait(b'desktop unlocked with fresh session',1);capture('session-unlocked')
+                        key('f1');click(150,850);wait(b'desktop locked; capability revoked',2)
+                        text(unlock_password);key('tab');key('ret');wait(b'desktop unlocked with fresh session',2)
+                        click(300,650);wait(b'explorer directory loaded');key('f2');wait(b'desktop locked; capability revoked',3)
+                        click(700,480);text(unlock_password);click(700,620);wait(b'desktop unlocked with fresh session',3)
+                        click(300,350);wait(b'desktop application completed',3)
+                        assert b'task 0x0000000000000005'in log.read_bytes()and b'task 0x0000000000000006'in log.read_bytes()
+                        click(1400,1040);wait(b'desktop locked; capability revoked',4);click(1100,620)
+                        wait(b'account UI logged out from lock screen');capture('session-lock-signed-out')
                     if args.launcher:
                         def launcher(mouse=False):
                             count=log.read_bytes().count(b'application launcher open or updated')
@@ -320,7 +342,7 @@ def main():
                             assert b'account UI unavailable'not in log.read_bytes()
                         click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
-                        if args.launcher:pass
+                        if args.launcher or args.lock_session:pass
                         elif args.usb:click(1750,1040)
                         else:key('esc')
                         wait(b'account UI logged out',2 if args.account_admin and reboot else 1);capture('logged-out')
@@ -329,7 +351,7 @@ def main():
                     if args.usb:
                         assert log.read_bytes().count(b'USB pointer activated UI target')>=5
                         wait(b'xHCI controller quiesced; DMA frames retained')
-                    for secret in (password,'another private passphrase','updated private sysvoid passphrase','secret to discard','local account private passphrase','reset account private passphrase'):
+                    for secret in (password,'another private passphrase','updated private sysvoid passphrase','secret to discard','local account private passphrase','reset account private passphrase','wrong unlock password'):
                         assert secret.encode()not in log.read_bytes()
                 finally:
                     if vm.poll()is None:vm.terminate();vm.wait(timeout=10)
@@ -347,7 +369,7 @@ def main():
                 for uid in (1002,1003):
                     result=run(str(account_binary),str(root),'stat',f'home/{uid}').stdout
                     assert 'mode=700'in result and f'uid={uid}'in result,result
-                for secret in (b'local account private passphrase',b'reset account private passphrase'):assert secret not in data
+                for secret in (b'local account private passphrase',b'reset account private passphrase','wrong unlock password'):assert secret not in data
                 print('PASS: native account administration, fresh-ID login and retained private home',flush=True)
             if args.account_settings and reboot:
                 assert b'updated private sysvoid passphrase'not in data

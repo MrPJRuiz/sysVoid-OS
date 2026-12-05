@@ -422,6 +422,27 @@ impl<'a, 's, 'd, D: Device> Service<'a, 's, 'd, D> {
         workspace: &mut [Block],
         monotonic_seconds: u64,
     ) -> Result<Session> {
+        self.authenticate(name, None, password, workspace, monotonic_seconds)
+    }
+    /// Password authentication bound to the original locked identity, without minting a different UID.
+    pub fn unlock(
+        &mut self,
+        name: &[u8],
+        uid: u32,
+        password: &[u8],
+        workspace: &mut [Block],
+        monotonic_seconds: u64,
+    ) -> Result<Session> {
+        self.authenticate(name, Some(uid), password, workspace, monotonic_seconds)
+    }
+    fn authenticate(
+        &mut self,
+        name: &[u8],
+        expected_uid: Option<u32>,
+        password: &[u8],
+        workspace: &mut [Block],
+        monotonic_seconds: u64,
+    ) -> Result<Session> {
         self.clock(monotonic_seconds)?;
         if password.len() > 128 {
             self.failed(monotonic_seconds);
@@ -437,7 +458,11 @@ impl<'a, 's, 'd, D: Device> Service<'a, 's, 'd, D> {
         let mut hash = password_hash(&input[..password.len()], &user.salt, workspace)?;
         let matches = bool::from(hash.ct_eq(&user.hash));
         hash.zeroize();
-        if !matches || index.is_none() || user.flags & DISABLED != 0 {
+        if !matches
+            || index.is_none()
+            || user.flags & DISABLED != 0
+            || expected_uid.is_some_and(|uid| uid != user.uid)
+        {
             self.failed(monotonic_seconds);
             return Err(INVALID_LOGIN);
         }
@@ -463,7 +488,11 @@ impl<'a, 's, 'd, D: Device> Service<'a, 's, 'd, D> {
         })
     }
     pub fn logout(&mut self, session: Session) -> Result<()> {
-        self.identity(&session)?;
+        self.lock(&session)
+    }
+    /// Revoke this capability immediately. The borrowed token remains unusable.
+    pub fn lock(&mut self, session: &Session) -> Result<()> {
+        self.identity(session)?;
         for l in &mut self.sessions {
             if l.serial == session.serial {
                 *l = EMPTY_LEASE;
