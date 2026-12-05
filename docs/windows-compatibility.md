@@ -3,6 +3,15 @@
 Research checkpoint: December 5, 2026. This is a development plan, not a claim
 that Windows applications or DirectX currently run on sysVoid OS.
 
+## Product priority
+
+The [Windows-first architecture decision](windows-first-architecture.md) takes
+priority over this earlier component survey: Windows x64 execution and native
+Windows-facing Direct3D 12 interfaces are the goal on our own kernel. Linux
+binary compatibility is deferred. The translation projects below are references
+and evaluated alternatives, not a chosen Wine-on-Linux architecture. Anti-cheat
+requires separate technical and vendor qualification.
+
 ## Current target
 
 Microsoft's [Agility SDK release page](https://devblogs.microsoft.com/directx/directx12agility/)

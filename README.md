@@ -9,7 +9,8 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 - Provide a desktop, app launcher, file explorer, and control panel. Follow the sysVoid OS desktop concept art as the visual direction.
 - Bring Chromium to the platform as an upstream open-source application.
 - Support UEFI Secure Boot for release images. Validate the signing and update chain before making hardware support claims.
-- Develop [Windows `.exe` and DirectX compatibility](docs/windows-compatibility.md) as a long-term goal, with explicit platform, graphics and application qualification gates.
+- Prioritize [Windows x64 `.exe` and Direct3D 12 compatibility](docs/windows-first-architecture.md) through built-in application interfaces on our own kernel. Defer Linux binary compatibility; qualify anti-cheat support separately with vendors.
+- Plan [post-quantum cryptography](docs/cryptography-direction.md) for appropriate key-establishment/signature roles, using vetted implementations and measured security gates. Keep the default system minimal and local-first.
 
 ## Roadmap
 
@@ -17,7 +18,7 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 2. **Kernel foundations** — Add memory management, interrupts, scheduling, userspace, and basic storage and input.
 3. **Desktop preview** — Bring up graphics, a desktop shell, an app launcher, a file explorer, and local settings.
 4. **Release foundations** — Validate signed boot, signed updates, and recovery on reference hardware. Establish a driver support matrix.
-5. **Application compatibility** — Evaluate Chromium's platform requirements and test a small set of Windows apps before expanding to games.
+5. **Windows-first application platform** — Strengthen process services and PE32+ loading, then build Windows-compatible runtime/registry/services and qualify graphics, applications and games. Native Windows-facing Direct3D 12 is the target; anti-cheat acceptance is a separate vendor-supported milestone. Linux application compatibility is deferred.
 
 ## Status
 
