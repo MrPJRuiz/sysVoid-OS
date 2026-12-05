@@ -9,6 +9,8 @@ use zeroize::Zeroize;
 type Result<T> = core::result::Result<T, &'static [u8]>;
 #[path = "explorer/copy_progress.rs"]
 mod copy_progress;
+#[path = "explorer/destination.rs"]
+mod destination;
 #[path = "explorer/operations.rs"]
 mod operations;
 #[path = "explorer/recycle.rs"]
@@ -67,6 +69,11 @@ pub enum Action {
     Submit,
     Cancel,
     Bin,
+    Destination(usize),
+    DestinationHome,
+    DestinationUp,
+    DestinationPrevious,
+    DestinationNext,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Message {
@@ -85,6 +92,7 @@ enum Message {
     BinFull,
     PurgeLimit,
     CopyCancelled,
+    InvalidDestination,
 }
 pub struct Explorer {
     owner: u32,
@@ -295,6 +303,9 @@ impl Explorer {
         match action {
             Action::Begin(operation) => {
                 self.begin(operation)?;
+                if matches!(operation, Operation::Copy | Operation::Move) && self.dialog.is_some() {
+                    self.destination_action(access, Action::Redraw)?;
+                }
                 if self.dialog.is_some()
                     && (operation == Operation::Delete && !self.bin
                         || operation == Operation::Restore)
@@ -308,6 +319,11 @@ impl Explorer {
                 return Ok(());
             }
             Action::Submit => return self.submit(access, now, &mut progress),
+            Action::Destination(_)
+            | Action::DestinationHome
+            | Action::DestinationUp
+            | Action::DestinationPrevious
+            | Action::DestinationNext => return self.destination_action(access, action),
             _ if self.dialog.is_some() => return Ok(()),
             _ => {}
         }
@@ -433,6 +449,7 @@ impl Explorer {
             Key::Text(b'n') => Action::Begin(Operation::CreateFolder),
             Key::Text(b'm') => Action::Begin(Operation::Rename),
             Key::Text(b'c') => Action::Begin(Operation::Copy),
+            Key::Text(b'x') => Action::Begin(Operation::Move),
             Key::Text(b'd') => Action::Begin(Operation::Delete),
             Key::Escape => Action::Close,
             Key::Home => Action::Home,
@@ -462,18 +479,8 @@ impl Explorer {
         if w < 1920 || h < 1080 {
             return None;
         }
-        if self.dialog.is_some() {
-            return if (700..744).contains(&y) {
-                if (100..360).contains(&x) {
-                    Some(Key::Enter)
-                } else if (390..650).contains(&x) {
-                    Some(Key::Escape)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+        if let Some(dialog) = self.dialog.as_ref() {
+            return dialog.hit(x, y);
         }
         if self.bin && (270..302).contains(&y) {
             return if (100..360).contains(&x) {
@@ -505,6 +512,7 @@ impl Explorer {
                 (580, Key::PageDown),
                 (740, Key::Enter),
                 (900, Key::Text(b'b')),
+                (1060, Key::Text(b'x')),
                 (1620, Key::Escape),
             ] {
                 if (left..left + 140).contains(&x) {
@@ -555,6 +563,7 @@ impl Explorer {
             (580, b"NEXT"),
             (740, b"OPEN"),
             (900, b"BIN [B]"),
+            (1060, b"MOVE [X]"),
             (1620, b"CLOSE"),
         ] {
             c.rect(left, 215, 140, 44, [80, 42, 105]);
@@ -567,7 +576,7 @@ impl Explorer {
                 (100, b"NEW FILE [F]" as &[u8]),
                 (390, b"NEW FOLDER [N]"),
                 (680, b"RENAME [M]"),
-                (970, b"COPY [C]"),
+                (970, b"COPY TO [C]"),
                 (1260, b"RECYCLE [D]"),
             ]
         };
@@ -703,7 +712,10 @@ impl Explorer {
                 Message::ReadOnly => b"THIS FILESYSTEM IS READ-ONLY.",
                 Message::NotEmpty => b"ONLY EMPTY FOLDERS CAN BE DELETED.",
                 Message::UnsupportedOperation => {
-                    b"SELECT A REGULAR FILE OR FOLDER. FOLDER COPYING IS NOT AVAILABLE."
+                    b"THIS ITEM DOES NOT SUPPORT THAT ACTION. FOLDER TRANSFERS ARE NOT AVAILABLE."
+                }
+                Message::InvalidDestination => {
+                    b"CHOOSE A DIFFERENT DESTINATION OR A DIFFERENT NAME."
                 }
                 Message::Done => b"OPERATION COMPLETED.",
                 Message::CopyCancelled => {
@@ -713,7 +725,15 @@ impl Explorer {
                     b"REMOVE OR RENAME THE EXISTING .sysvoid-copy.part BEFORE COPYING."
                 }
                 Message::None => {
-                    if self.mode == Mode::Preview {
+                    if self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|d| d.destination.is_some())
+                    {
+                        b"CHOOSE A DESTINATION. COPY/MOVE HERE APPLIES IT; ESC CANCELS."
+                    } else if self.dialog.is_some() {
+                        b"ENTER CONFIRMS THE ACTION. ESC OR CANCEL RETURNS TO THE LIST."
+                    } else if self.mode == Mode::Preview {
                         if self.size > self.data_len as u64 {
                             b"READ-ONLY PREVIEW. FIRST 4096 BYTES; MORE CONTENT EXISTS."
                         } else {

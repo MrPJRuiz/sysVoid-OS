@@ -1,4 +1,4 @@
-//! Bounded same-directory mutations. Existing names are never replaced.
+//! Bounded home-confined mutations. Existing names are never replaced.
 use super::*;
 
 const COPY_CHUNK: usize = 4096;
@@ -9,6 +9,7 @@ pub enum Operation {
     CreateFolder,
     Rename,
     Copy,
+    Move,
     Delete,
     Restore,
 }
@@ -17,10 +18,13 @@ pub(super) struct Dialog {
     source: Entry,
     name: [u8; 255],
     len: usize,
+    pub(super) destination: Option<super::destination::Picker>,
 }
 impl Drop for Dialog {
     fn drop(&mut self) {
         self.source.name.zeroize();
+        self.source.label.zeroize();
+        self.source.origin.zeroize();
         self.name.zeroize();
     }
 }
@@ -71,7 +75,7 @@ impl Explorer {
             let source = self.rows[self.selected];
             if !(matches!(source.kind, 1 | 2) || self.bin && source.kind == 0)
                 || !valid_name(&source.name[..source.len])
-                || operation == Operation::Copy
+                || matches!(operation, Operation::Copy | Operation::Move)
                     && (source.kind != 1 || &source.name[..source.len] == COPY_STAGE)
             {
                 self.message = Message::UnsupportedOperation;
@@ -86,11 +90,54 @@ impl Explorer {
             source,
             name: [0; 255],
             len: 0,
+            destination: if matches!(operation, Operation::Copy | Operation::Move) {
+                Some(super::destination::Picker::new(
+                    &self.path[..self.len],
+                    self.root,
+                ))
+            } else {
+                None
+            },
         });
         Ok(())
     }
     pub(super) fn dialog_input(&mut self, key: Key) -> Action {
         let dialog = self.dialog.as_mut().unwrap();
+        if key == Key::Focus(3001) {
+            return Action::Submit;
+        }
+        if let Some(picker) = dialog.destination.as_mut() {
+            match key {
+                Key::Focus(3000) => {
+                    picker.focus = false;
+                    return Action::Redraw;
+                }
+                Key::Focus(index) if (1000..1012).contains(&index) => {
+                    return Action::Destination(index - 1000);
+                }
+                Key::Focus(2000) | Key::Home => return Action::DestinationHome,
+                Key::Focus(2001) => return Action::DestinationUp,
+                Key::Focus(2002) | Key::PageUp => return Action::DestinationPrevious,
+                Key::Focus(2003) | Key::PageDown => return Action::DestinationNext,
+                Key::Tab(_) => {
+                    picker.focus = !picker.focus;
+                    return Action::Redraw;
+                }
+                Key::Up | Key::Down => {
+                    picker.select(key == Key::Down);
+                    return Action::Redraw;
+                }
+                Key::Enter if picker.focus && picker.count > 0 => {
+                    return Action::Destination(picker.selected);
+                }
+                Key::Enter if picker.focus => {
+                    picker.focus = false;
+                    return Action::Redraw;
+                }
+                Key::Text(_) | Key::Clear | Key::Backspace => picker.focus = false,
+                _ => {}
+            }
+        }
         match key {
             Key::Escape => Action::Cancel,
             Key::Enter => Action::Submit,
@@ -183,27 +230,37 @@ impl Explorer {
             self.message = Message::Done;
             return Ok(());
         }
-        let target_len = if operation == Operation::Delete {
-            0
-        } else {
-            if !valid_name(&dialog.name[..dialog.len])
-                || operation == Operation::Copy && &dialog.name[..dialog.len] == COPY_STAGE
-            {
-                self.message = Message::InvalidName;
+        let name: &[u8] =
+            if dialog.len == 0 && matches!(operation, Operation::Copy | Operation::Move) {
+                &dialog.source.name[..dialog.source.len]
+            } else {
+                &dialog.name[..dialog.len]
+            };
+        if !valid_name(name)
+            || matches!(operation, Operation::Copy | Operation::Move) && name == COPY_STAGE
+        {
+            self.message = Message::InvalidName;
+            return Ok(());
+        }
+        let parent = dialog
+            .destination
+            .as_ref()
+            .map_or(&self.path[..self.len], |p| p.path());
+        let target_len = match child(parent, name, &mut target) {
+            Some(n) => n,
+            None => {
+                self.message = Message::Limit;
                 return Ok(());
             }
-            match child(
-                &self.path[..self.len],
-                &dialog.name[..dialog.len],
-                &mut target,
-            ) {
-                Some(n) => n,
-                None => {
-                    self.message = Message::Limit;
-                    return Ok(());
-                }
-            }
         };
+        if operation == Operation::Move
+            && (target[..target_len] == source[..source_len]
+                || target[..target_len].starts_with(&source[..source_len])
+                    && target.get(source_len) == Some(&b'/'))
+        {
+            self.message = Message::InvalidDestination;
+            return Ok(());
+        }
         // No task runs during this exclusive authority borrow. Validate destination
         // absence before any write; rename's underlying replacement capability is
         // deliberately unavailable from this UI.
@@ -229,11 +286,13 @@ impl Explorer {
                 },
                 now,
             ),
-            Operation::Rename => access.rename(&source[..source_len], &target[..target_len], now),
+            Operation::Rename | Operation::Move => {
+                access.rename(&source[..source_len], &target[..target_len], now)
+            }
             Operation::Delete | Operation::Restore => unreachable!(),
             Operation::Copy => {
                 let mut stage = zeroize::Zeroizing::new([0; 1024]);
-                let Some(stage_len) = child(&self.path[..self.len], COPY_STAGE, &mut stage) else {
+                let Some(stage_len) = child(parent, COPY_STAGE, &mut stage) else {
                     self.message = Message::Limit;
                     return Ok(());
                 };
@@ -340,12 +399,36 @@ impl Explorer {
     }
 }
 impl Dialog {
+    pub(super) fn hit(&self, x: usize, y: usize) -> Option<Key> {
+        if let Some(picker) = self.destination.as_ref() {
+            if let Some(key) = picker.hit(x, y) {
+                return Some(key);
+            }
+            if (100..940).contains(&x) && (560..680).contains(&y) {
+                return Some(Key::Focus(3000));
+            }
+        }
+        if (700..744).contains(&y) {
+            if (100..360).contains(&x) {
+                return Some(if self.destination.is_some() {
+                    Key::Focus(3001)
+                } else {
+                    Key::Enter
+                });
+            }
+            if (390..650).contains(&x) {
+                return Some(Key::Escape);
+            }
+        }
+        None
+    }
     pub(super) fn render(&self, c: &mut impl Canvas) {
         let title: &[u8] = match self.operation {
             Operation::CreateFile => b"CREATE EMPTY FILE",
             Operation::CreateFolder => b"CREATE FOLDER",
             Operation::Rename => b"RENAME SELECTED ITEM",
-            Operation::Copy => b"COPY FILE IN THIS FOLDER",
+            Operation::Copy => b"COPY FILE TO FOLDER",
+            Operation::Move => b"MOVE ITEM TO FOLDER",
             Operation::Delete => b"DELETE FOREVER? THIS CANNOT BE UNDONE.",
             Operation::Restore => b"RESTORE SELECTED ITEM",
         };
@@ -367,24 +450,51 @@ impl Dialog {
             }
         } else if self.source.len != 0 {
             text(c, 110, 380, b"SELECTED NAME:", 2, [155, 148, 170]);
-            for (row, part) in self.source.display().chunks(100).enumerate() {
+            for (row, part) in self
+                .source
+                .display()
+                .chunks(if self.destination.is_some() { 64 } else { 100 })
+                .enumerate()
+            {
                 text(c, 110, 415 + row * 24, part, 2, [237, 235, 243]);
             }
         }
         let prompt: &[u8] = if self.operation == Operation::Delete {
             b"PERMANENTLY REMOVE THIS ITEM? CHOOSE DELETE FOREVER OR CANCEL."
+        } else if self.destination.is_some() {
+            b"NAME (BLANK KEEPS ORIGINAL). TAB CHANGES FOCUS."
         } else {
             b"NEW NAME (ONE COMPONENT). ENTER SAVES; ESC CANCELS."
         };
         text(c, 110, 525, prompt, 2, [155, 148, 170]);
         if self.operation != Operation::Delete {
-            c.rect(100, 560, 1680, 100, [31, 24, 42]);
+            c.rect(
+                100,
+                560,
+                if self.destination.is_some() {
+                    840
+                } else {
+                    1680
+                },
+                120,
+                [31, 24, 42],
+            );
         }
-        for (row, part) in self.name[..self.len].chunks(100).enumerate() {
+        for (row, part) in self.name[..self.len]
+            .chunks(if self.destination.is_some() { 64 } else { 100 })
+            .enumerate()
+        {
             text(c, 110, 575 + row * 24, part, 2, [237, 235, 243]);
+        }
+        if let Some(picker) = self.destination.as_ref() {
+            picker.render(c);
         }
         let confirm: &[u8] = if self.operation == Operation::Delete {
             b"DELETE FOREVER"
+        } else if self.operation == Operation::Copy {
+            b"COPY HERE"
+        } else if self.operation == Operation::Move {
+            b"MOVE HERE"
         } else {
             b"CONFIRM"
         };
@@ -398,6 +508,34 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_focus_does_not_turn_mouse_confirmation_into_navigation() {
+        let mut e = Explorer::new(1000).unwrap();
+        e.count = 1;
+        e.rows[0] = Entry {
+            name: [b'a'; 255],
+            len: 3,
+            kind: 1,
+            ..Entry::EMPTY
+        };
+        e.begin(Operation::Copy).unwrap();
+        e.dialog
+            .as_mut()
+            .unwrap()
+            .destination
+            .as_mut()
+            .unwrap()
+            .count = 2;
+        assert_eq!(e.input(Key::Tab(false)), Action::Redraw);
+        assert_eq!(e.input(Key::Down), Action::Redraw);
+        assert_eq!(e.input(Key::Enter), Action::Destination(1));
+        let confirm = e.hit(200, 720, 1920, 1080).unwrap();
+        assert_eq!(e.input(confirm), Action::Submit);
+        assert_eq!(e.input(Key::Focus(3000)), Action::Redraw);
+        assert_eq!(e.input(Key::Enter), Action::Submit);
+        assert_eq!(e.input(Key::Home), Action::DestinationHome);
+        assert_eq!(e.input(Key::Escape), Action::Cancel);
+    }
     #[test]
     fn names_cannot_escape_or_obscure_targets() {
         for name in [

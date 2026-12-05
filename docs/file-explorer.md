@@ -22,8 +22,8 @@ implemented.
 
 ## File operations
 
-The toolbar or F/N/M/C opens a dialog for a new empty file, new folder, rename
-or copy. Recycle (D) moves the selection to the Recycle Bin immediately.
+The toolbar or F/N/M/C/X opens a dialog for a new empty file, new folder, rename,
+copy or move. Recycle (D) moves the selection to the Recycle Bin immediately.
 Names are one printable ASCII component, up to 255 bytes, with
 no slash, backslash, dot/dot-dot component or edge spaces. Full selected names
 appear in the dialog even when a listing row clips them. Enter or Confirm
@@ -34,7 +34,8 @@ are always refused, including rename targets.
 Rename stays in the current directory. Copy streams regular files, including
 binary files, into the current directory with a fixed 4096-byte data buffer.
 There is no 64 KiB Explorer size cap. File size and free space remain subject to
-the underlying filesystem. Recursive/cross-folder copy is not implemented.
+the underlying filesystem. Copy and Move use a home-confined destination-folder
+picker. Recursive folder transfers and cross-filesystem transfers are not implemented.
 The first chunk is read before creating staging, so unreadable sources leave no
 artifact. Subsequent chunks are read and written through the authenticated access
 gate into private mode-0600 .sysvoid-copy.part. After all journaled writes are
@@ -180,7 +181,7 @@ The original is unchanged, the final name is absent and successful cancellation
 leaves no partial file. Cleanup shows a cancelling state. A cleanup I/O failure or
 controller/input error propagates and poisons the authority for recovery; an
 uncertain failure does not trigger a blind rollback or claim successful cancel.
-Automatic partial-copy resumption and cross-folder/recursive copying remain
+Automatic partial-copy resumption and recursive folder transfers remain
 subsequent work.
 
     python scripts/check_copy_control.py --quick
@@ -199,3 +200,51 @@ Explorer/Recycle Bin/copy-control suites, both native USB account boots, keyboar
 and mouse cancellation on the 4 MiB source, the 100 MB transfer and disk-full
 checks, large-copy interruption recovery, and ten interrupted cancellation/cleanup
 cases across cached and write-through media. Build and formatting checks pass.
+
+## Destination-folder picker and moves
+
+Copy To (C) and Move (X) retain the selected source while a modal picker browses
+only destination directories beneath that account's home. Clicking a folder opens
+it. Home and Up stay within the account boundary; Previous/Next page through
+12 subfolders at a time. Symlinks, non-directory entries and reserved Recycle Bin
+paths are not offered. Printable ASCII folder names and existing path/depth
+bounds apply. No filesystem path or UID is editable. Blank name keeps the source
+name; an optional new basename supports copy/rename in one operation.
+
+Keyboard: Tab switches between name and folder focus, arrows select a folder,
+Enter opens it while folder focus is active, and Home/Page Up/Page Down navigate
+the picker. Tab back to the name field and Enter submits. The Copy Here / Move
+Here mouse buttons always submit regardless of keyboard focus. Escape cancels
+without changing either location. A denied destination restores the prior
+folder listing and reports denial. A namespace change cancels the whole stale
+dialog before a source can be copied or moved.
+
+Copy keeps 4096-byte streaming, progress and cancellation, with staging in the
+chosen destination directory. Completed bytes are published only by the final
+atomic rename. Successful cancellation removes destination staging; source data
+is unchanged. Existing destination names are refused.
+
+Move currently handles regular files within this one filesystem. It uses one
+journaled rename, preserving file bytes, owner, mode and size without a copy or
+unlink sequence. Permission checks apply to both parents; a read-only mount,
+collision or same-path destination leaves the source in place. It cannot move
+files outside the account home. Whole-directory moves and recursive copies need
+additional subtree path/depth qualification and remain unavailable in this UI.
+
+    python scripts/check_cross_folder.py --quick
+
+The focused hosted check covers both identities, default and new basenames,
+pagination, denied folders and parent permissions, read-only byte preservation,
+collisions, same-path refusal, stale confirmations and destination-side cancel
+cleanup. Its quick mode samples 24 interrupted copy/move operations across cached
+and write-through media, comparing native recovery with e2fsck. Each interrupted
+move must leave exactly one intact instance at the old or new path. The
+--cross-folder native harness extends --copy-cancel with actual USB selection of
+Documents and Downloads, a file copy, an atomic move, and independent byte checks
+after shutdown.
+
+Cross-folder qualification passed 36 shared Rust tests, the focused copy/move
+suite with 24 sampled interruptions, read-only byte preservation, copy/progress
+regressions and the complete native USB workflow across two account boots.
+Native checks independently verify the new Documents copy and Downloads move
+and the absence of the moved original after shutdown.

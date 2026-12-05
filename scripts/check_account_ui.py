@@ -20,11 +20,13 @@ def main():
     p.add_argument('--recycle',action='store_true')
     p.add_argument('--stream-copy',action='store_true')
     p.add_argument('--copy-cancel',action='store_true')
+    p.add_argument('--cross-folder',action='store_true')
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
+    if args.cross_folder:args.copy_cancel=True
     if args.copy_cancel:args.stream_copy=True
     if args.stream_copy:args.recycle=True
     if args.recycle:args.explorer_operations=True
@@ -203,6 +205,13 @@ def main():
                                         qmp('input-send-event',{'events':[{'type':'btn','data':{'down':False,'button':'left'}}]})
                                     wait(b'explorer copy cancelled',1+attempt);capture('copy-cancelled-'+str(attempt))
                                     assert log.read_bytes().count(b'explorer operation completed')==completed
+                            if args.cross_folder and reboot:
+                                choose_home('welcome.txt');click(1100,285)
+                                click(1100,440);capture('copy-destination-picker')
+                                click(200,720);done();capture('cross-folder-copy-completed')
+                                choose_home('welcome.txt');click(1120,235)
+                                click(1100,460);capture('move-destination-picker')
+                                click(200,720);done();capture('cross-folder-move-completed')
                             assert b'account UI unavailable'not in log.read_bytes()
                         click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
@@ -249,6 +258,12 @@ def main():
                 original=work/'progress-source.bin'
                 run('debugfs','-R',f'dump /home/1001/progress.bin {original}',str(root))
                 assert original.read_bytes()==bytes((i*37+11)%256 for i in range(4*1024*1024+123))
+            if args.cross_folder and reboot:
+                for folder in ('Documents','Downloads'):
+                    transferred=work/'transferred.bin'
+                    run('debugfs','-R',f'dump /home/1001/{folder}/welcome.txt {transferred}',str(root))
+                    assert transferred.read_bytes()==b'Private welcome for user 1001.\n'
+                run(str(account_binary),str(root),'stat','home/1001/welcome.txt',ok=(1,))
             if not reboot and not args.desktop_abort and not args.usb_disconnect:
                 run(str(account_binary),str(root),'accounts-test','create')
                 if args.explorer:run(str(account_binary),str(root),'explorer-fixture')

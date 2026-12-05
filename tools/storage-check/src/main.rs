@@ -12,6 +12,7 @@ mod account_screen;
 mod accounts;
 #[path = "calls.rs"]
 mod calls;
+mod cross_folder;
 #[path = "../../../src/desktop.rs"]
 mod desktop;
 #[path = "../../../src/explorer.rs"]
@@ -190,6 +191,43 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
                         uid,
                         uid,
                         0o600,
+                        now,
+                    )?;
+                }
+            }
+        }
+        "cross-folder-fixture" => {
+            for uid in [1000, 1001] {
+                let home = format!("home/{uid}");
+                fs.create(
+                    format!("{home}/NoAccess").as_bytes(),
+                    true,
+                    0,
+                    0,
+                    0o700,
+                    now,
+                )?;
+                fs.create(
+                    format!("{home}/Locked/keep.txt").as_bytes(),
+                    false,
+                    uid,
+                    uid,
+                    0o600,
+                    now,
+                )?;
+                fs.write_at(
+                    format!("{home}/Locked/keep.txt").as_bytes(),
+                    0,
+                    b"keep private",
+                    now,
+                )?;
+                for index in 0..24 {
+                    fs.create(
+                        format!("{home}/Folder{index:02}").as_bytes(),
+                        true,
+                        uid,
+                        uid,
+                        0o700,
                         now,
                     )?;
                 }

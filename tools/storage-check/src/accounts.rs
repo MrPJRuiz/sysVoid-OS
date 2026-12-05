@@ -69,6 +69,32 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
                 now,
             )?;
         }
+        "cross-folder" | "cross-folder-ro" | "cross-copy-fault" | "cross-move-fault" => {
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            if args[0].ends_with("fault") {
+                let op = if args[0] == "cross-copy-fault" {
+                    crate::explorer::Operation::Copy
+                } else {
+                    crate::explorer::Operation::Move
+                };
+                let result =
+                    service.with_access(&admin, |a| crate::cross_folder::fault(a, op, now));
+                if result.is_err() {
+                    assert!(service.profile(&admin).is_err());
+                }
+                return result;
+            }
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            for (s, uid) in [(&admin, 1000), (&guest, 1001)] {
+                service.with_access(s, |a| {
+                    crate::cross_folder::run(a, uid, now, args[0].ends_with("-ro"))
+                })?;
+                service.profile(s)?;
+            }
+            println!(
+                "PASS: home-confined destination picker, cross-folder copy/move, permissions, collisions, stale confirmation and cancellation"
+            );
+        }
         "copy-control" | "copy-cancel-fault" | "copy-control-fault" => {
             use crate::explorer::{Action, Explorer, Operation};
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
