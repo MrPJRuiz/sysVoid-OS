@@ -6,7 +6,11 @@ const IMAGE: &[u8] = include_bytes!("../assets/boot-splash.qoi");
 pub fn pixels() -> impl Iterator<Item = [u8; 3]> {
     // QOI RGB header (magic, big-endian dimensions, channels, colorspace).
     assert_eq!(&IMAGE[..13], b"qoif\x00\x00\x07\x80\x00\x00\x04\x38\x03");
-    let mut data = IMAGE[14..IMAGE.len() - 8].iter().copied();
+    decode(IMAGE, WIDTH * HEIGHT)
+}
+
+pub fn decode(image: &'static [u8], pixels: usize) -> impl Iterator<Item = [u8; 3]> {
+    let mut data = image[14..image.len() - 8].iter().copied();
     let mut index = [[0u8; 4]; 64];
     let mut pixel = [0u8, 0, 0, 255];
     let mut remaining_run = 0;
@@ -48,5 +52,5 @@ pub fn pixels() -> impl Iterator<Item = [u8; 3]> {
         }
         Some([pixel[0], pixel[1], pixel[2]])
     })
-    .take(WIDTH * HEIGHT)
+    .take(pixels)
 }

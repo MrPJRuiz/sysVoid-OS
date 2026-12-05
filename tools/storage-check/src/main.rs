@@ -48,6 +48,10 @@ mod pointer;
 mod recycle_checks;
 #[path = "../../../src/splash.rs"]
 mod splash;
+#[path = "../../../src/ui.rs"]
+mod ui;
+#[path = "../../../src/wall_clock.rs"]
+mod wall_clock;
 #[path = "../../../src/storage_setup.rs"]
 mod storage_setup;
 mod tree_transfers;
@@ -172,6 +176,10 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
             for uid in [1000, 1001] {
                 let home = format!("home/{uid}");
                 for name in ["Documents", "Downloads"] {
+                    if let Ok(m) = fs.metadata(format!("{home}/{name}").as_bytes()) {
+                        assert!(m.directory && m.uid == uid && m.gid == uid && m.mode & 0o777 == 0o700);
+                        continue;
+                    }
                     fs.create(
                         format!("{home}/{name}").as_bytes(),
                         true,

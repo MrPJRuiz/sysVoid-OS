@@ -1,8 +1,5 @@
 //! Keyboard desktop and authenticated diagnostic-task launch.
-use crate::{
-    account_form::Key,
-    account_screen::{BACKGROUND, Canvas},
-};
+use crate::{account_form::Key, account_screen::Canvas};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     Ready,
@@ -16,6 +13,7 @@ pub enum Action {
     Logout,
     Lock,
     Files,
+    Bin,
     Settings,
     Repaint,
 }
@@ -79,6 +77,9 @@ impl Desktop {
             self.menu = Some(crate::launcher::Menu::new());
             return Action::Repaint;
         }
+        if key == Key::Focus(4) {
+            return Action::Bin;
+        }
         match key {
             Key::Tab(back) => {
                 self.selected = (self.selected + if back { 2 } else { 1 }) % 3;
@@ -129,143 +130,40 @@ impl Desktop {
         if let Some(menu) = self.menu.as_ref() {
             return menu.hit(x, y, w, h);
         }
-        if w >= 1920 && h >= 1080 && (0..320).contains(&x) && (h - 80..h).contains(&y) {
-            return Some(Key::Applications);
-        }
-        if w < 1920 || h < 1080 {
+        if w < 1920 || h < 1080 || y < h - 72 {
             return None;
         }
-        if (w - 600..w - 370).contains(&x) && (h - 80..h).contains(&y) {
-            return Some(Key::Focus(3));
+        match x {
+            0..=244 => Some(Key::Applications),
+            260..=405 => Some(Key::Focus(1)),
+            420..=602 => Some(Key::Focus(2)),
+            615..=665 => Some(Key::Focus(4)),
+            _ => None,
         }
-        for (i, top, height) in [(0, 265, 260), (1, 590, 220), (2, 850, 100)] {
-            if (90..790).contains(&x) && (top..top + height).contains(&y) {
-                return Some(Key::Focus(i));
-            }
-        }
-        if (w - 350..w).contains(&x) && (h - 80..h).contains(&y) {
-            return Some(Key::Escape);
-        }
-        None
     }
 }
-pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
-    use crate::account_screen::text;
+pub fn render(c: &mut impl Canvas, name: &[u8], state: State, _selected: usize) {
+    use crate::ui;
     let (w, h) = c.size();
     if w < 1920 || h < 1080 {
         return;
     }
-    c.rect(0, 0, w, h, BACKGROUND);
-    for (i, rgb) in crate::splash::pixels().enumerate() {
-        let x = i % 1920;
-        let y = i / 1920;
-        if x % 2 == 0 && y % 2 == 0 {
-            c.put(w - 1000 + x / 2, 230 + y / 2, rgb);
-        }
-    }
-    c.rect(0, 0, w, 68, [16, 14, 23]);
-    c.rect(0, 67, w, 1, [133, 66, 163]);
-    text(c, 32, 23, b"SYSVOID OS", 3, [237, 235, 243]);
-    text(c, w - 440, 27, name, 2, [197, 241, 82]);
-    text(c, 90, 135, b"YOUR LOCAL WORKSPACE", 3, [237, 235, 243]);
-    text(c, 90, 190, b"OFFLINE. PRIVATE. YOURS.", 2, [155, 148, 170]);
-    c.rect(
-        90,
-        265,
-        700,
-        260,
-        if selected == 0 {
-            [197, 241, 82]
-        } else {
-            [133, 66, 163]
-        },
-    );
-    c.rect(92, 267, 696, 256, [16, 14, 23]);
-    text(c, 125, 305, b"SESSION DIAGNOSTICS", 3, [237, 235, 243]);
-    text(
-        c,
-        125,
-        365,
-        b"CHECK YOUR SESSION AND PRIVATE FILES.",
-        2,
-        [155, 148, 170],
-    );
-    text(
-        c,
-        125,
-        440,
-        match state {
-            State::Ready => b"ENTER TO OPEN",
-            State::Running => b"RUNNING...",
-            State::Complete => b"CHECK COMPLETE. ENTER TO RUN AGAIN",
-        },
-        2,
-        [197, 241, 82],
-    );
+    ui::wallpaper(c);
+    ui::label(c, w - 260, 35, b"sysVoid OS", 20, ui::PAPER, 220);
+    ui::label(c, w - 260, 66, name, 16, ui::PAPER, 220);
     if state == State::Complete {
-        text(
+        ui::rounded(c, w - 510, h - 170, 460, 68, 12, ui::PAPER);
+        ui::label(
             c,
-            850,
-            850,
-            b"PRIVATE FILE READ/WRITE PASSED.",
-            2,
-            [197, 241, 82],
-        );
-        text(
-            c,
-            850,
-            890,
-            b"PROTECTED SYSTEM FILES REMAIN PRIVATE.",
-            2,
-            [155, 148, 170],
+            w - 488,
+            h - 153,
+            b"Session check completed",
+            20,
+            ui::TEAL,
+            420,
         );
     }
-    c.rect(
-        90,
-        590,
-        700,
-        220,
-        if selected == 1 {
-            [197, 241, 82]
-        } else {
-            [133, 66, 163]
-        },
-    );
-    c.rect(92, 592, 696, 216, [16, 14, 23]);
-    text(c, 125, 630, b"FILE EXPLORER", 3, [237, 235, 243]);
-    text(
-        c,
-        125,
-        685,
-        b"PRIVATE FOLDERS, FILE ACTIONS AND PREVIEWS.",
-        2,
-        [155, 148, 170],
-    );
-    text(
-        c,
-        125,
-        750,
-        b"CLICK OR SELECT AND PRESS ENTER",
-        2,
-        [197, 241, 82],
-    );
-    c.rect(
-        90,
-        850,
-        700,
-        100,
-        if selected == 2 {
-            [197, 241, 82]
-        } else {
-            [133, 66, 163]
-        },
-    );
-    c.rect(92, 852, 696, 96, [16, 14, 23]);
-    text(c, 125, 885, b"ACCOUNT SETTINGS", 3, [237, 235, 243]);
-    c.rect(0, h - 80, w, 80, [16, 14, 23]);
-    text(c, 32, h - 49, b"F1 APPLICATIONS", 2, [197, 241, 82]);
-    text(c, w - 570, h - 49, b"F2 LOCK", 2, [197, 241, 82]);
-    text(c, w - 350, h - 49, b"ESC TO SIGN OUT", 2, [155, 148, 170]);
+    ui::taskbar(c, false);
 }
 #[cfg(target_os = "uefi")]
 pub fn launch<D: crate::ext4::write::Device>(
@@ -308,7 +206,8 @@ mod tests {
         d.input(Key::Applications);
         assert_eq!(d.input(Key::Lock), Action::Lock);
         assert!(!d.menu_open());
-        assert_eq!(d.hit(1400, 1040, 1920, 1080), Some(Key::Focus(3)));
+        assert_eq!(d.hit(1400, 1040, 1920, 1080), None);
+        assert_eq!(d.hit(300, 1040, 1920, 1080), Some(Key::Focus(1)));
         d.input(Key::Applications);
         assert_eq!(d.input(Key::Focus(204)), Action::Lock);
         assert!(!d.menu_open());

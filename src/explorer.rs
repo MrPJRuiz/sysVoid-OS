@@ -1,9 +1,6 @@
 //! Credential-bound home browser. Names never become editable absolute paths.
 use crate::{
-    access::Access,
-    account_form::Key,
-    account_screen::{Canvas, text},
-    ext4::write::Device,
+    access::Access, account_form::Key, account_screen::Canvas, ext4::write::Device, ui::text,
 };
 use zeroize::Zeroize;
 type Result<T> = core::result::Result<T, &'static [u8]>;
@@ -22,6 +19,14 @@ use operations::Dialog;
 pub use operations::Operation;
 const ROWS: usize = 16;
 const PAGES: usize = 1024;
+pub const FOLDERS: [&[u8]; 6] = [
+    b"Documents",
+    b"Downloads",
+    b"Pictures",
+    b"Videos",
+    b"Music",
+    b"Projects",
+];
 #[derive(Clone, Copy)]
 struct Entry {
     name: [u8; 255],
@@ -64,6 +69,7 @@ pub enum Action {
     Open(usize),
     Up,
     Home,
+    Shortcut(usize),
     Previous,
     Next,
     Refresh,
@@ -147,6 +153,37 @@ impl Explorer {
             dialog: None,
             bin: false,
         })
+    }
+    /// Called only by the interactive shell. Never replaces an existing name.
+    pub fn prepare_folders<D: Device>(
+        &mut self,
+        access: &mut Access<'_, '_, '_, D>,
+        now: u32,
+    ) -> Result<()> {
+        self.check_owner(access)?;
+        for name in FOLDERS {
+            let mut path = [0; 1024];
+            let end = operations::child(&self.path[..self.root], name, &mut path)
+                .ok_or(&b"default folder path limit"[..])?;
+            match access.metadata(&path[..end]) {
+                Ok(_) => {}
+                Err(e) if e == b"ext4 path entry is missing" => {
+                    if let Err(e) = access.create(&path[..end], true, 0o700, now) {
+                        if e == b"filesystem mount is read-only"
+                            || e == b"ext4 filesystem is read-only"
+                        {
+                            return Ok(());
+                        }
+                        return Err(e);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+    fn home_grid(&self) -> bool {
+        !self.bin && self.len == self.root && self.mode == Mode::Directory && self.count <= 6
     }
     fn check_owner<D: Device>(&mut self, access: &Access<'_, '_, '_, D>) -> Result<()> {
         if access.identity().0 != self.owner {
@@ -291,7 +328,10 @@ impl Explorer {
         }
         if self.epoch != 0
             && self.epoch != access.namespace_epoch()
-            && !matches!(action, Action::Home | Action::Bin | Action::Refresh)
+            && !matches!(
+                action,
+                Action::Home | Action::Shortcut(_) | Action::Bin | Action::Refresh
+            )
         {
             if self.mode != Mode::Directory {
                 self.parent();
@@ -409,6 +449,14 @@ impl Explorer {
                 self.reset_pages();
                 self.load(access)?;
             }
+            Action::Shortcut(index) if index < FOLDERS.len() => {
+                self.bin = false;
+                self.path[self.root..self.len].zeroize();
+                self.len = self.root;
+                self.append(FOLDERS[index]);
+                self.reset_pages();
+                self.load(access)?;
+            }
             Action::Home => {
                 self.bin = false;
                 self.path[self.root..self.len].zeroize();
@@ -445,6 +493,7 @@ impl Explorer {
             return self.dialog_input(key);
         }
         match key {
+            Key::Focus(index) if (100..106).contains(&index) => Action::Shortcut(index - 100),
             Key::Text(b'b') => Action::Bin,
             Key::Text(b'r') if self.bin => Action::Begin(Operation::Restore),
             Key::Text(b'f') => Action::Begin(Operation::CreateFile),
@@ -481,186 +530,250 @@ impl Explorer {
         if w < 1920 || h < 1080 {
             return None;
         }
+        if y >= h - 72 {
+            return match crate::desktop::Desktop::new().hit(x, y, w, h) {
+                Some(Key::Focus(i)) => Some(Key::Focus(4000 + i)),
+                key => key,
+            };
+        }
         if let Some(dialog) = self.dialog.as_ref() {
             return dialog.hit(x, y);
         }
-        if self.bin && (270..302).contains(&y) {
-            return if (100..360).contains(&x) {
-                Some(Key::Text(b'r'))
-            } else if (1260..1520).contains(&x) {
-                Some(Key::Text(b'd'))
-            } else {
-                None
-            };
+        if (1700..1780).contains(&x) && (110..165).contains(&y) {
+            return Some(Key::Escape);
         }
-        if (270..302).contains(&y) {
-            for (left, key) in [
-                (100, b'f'),
-                (390, b'n'),
-                (680, b'm'),
-                (970, b'c'),
-                (1260, b'd'),
-            ] {
-                if (left..left + 260).contains(&x) {
-                    return Some(Key::Text(key));
+        if (165..380).contains(&x) {
+            if (272..317).contains(&y) {
+                return Some(Key::Home);
+            }
+            for i in 0..6 {
+                if (330 + i * 54..375 + i * 54).contains(&y) {
+                    return Some(Key::Focus(100 + i));
                 }
             }
+            if (710..760).contains(&y) {
+                return Some(Key::Text(b'b'));
+            }
         }
-        if (215..259).contains(&y) {
-            for (left, key) in [
-                (100, Key::Home),
-                (260, Key::Backspace),
-                (420, Key::PageUp),
-                (580, Key::PageDown),
-                (740, Key::Enter),
-                (900, Key::Text(b'b')),
-                (1060, Key::Text(b'x')),
-                (1620, Key::Escape),
+        if (173..213).contains(&y) {
+            for (left, width, key) in [
+                (430, 95, Key::Home),
+                (540, 95, Key::Backspace),
+                (650, 115, Key::PageUp),
+                (780, 95, Key::PageDown),
+                (910, 115, Key::Enter),
+                (1050, 115, Key::Text(b'x')),
             ] {
-                if (left..left + 140).contains(&x) {
+                if (left..left + width).contains(&x) {
                     return Some(key);
                 }
             }
         }
-        if self.mode == Mode::Directory && (100..1780).contains(&x) && (310..790).contains(&y) {
-            let index = (y - 310) / 30;
-            if index < self.count {
-                return Some(Key::Focus(index));
+        if (228..268).contains(&y) {
+            let controls: &[(usize, usize, u8)] = if self.bin {
+                &[(430, 150, b'r'), (1080, 185, b'd')]
+            } else {
+                &[
+                    (430, 145, b'f'),
+                    (590, 155, b'n'),
+                    (760, 145, b'm'),
+                    (920, 145, b'c'),
+                    (1080, 185, b'd'),
+                    (1280, 145, b'r'),
+                ]
+            };
+            for &(left, width, key) in controls {
+                if (left..left + width).contains(&x) {
+                    return Some(Key::Text(key));
+                }
+            }
+        }
+        if self.mode == Mode::Directory {
+            for i in 0..self.count {
+                let (left, top, width, height) = if self.home_grid() {
+                    (460 + (i % 3) * 400, 385 + (i / 3) * 235, 300, 205)
+                } else {
+                    (430, 360 + i * 30, 1320, 29)
+                };
+                if (left..left + width).contains(&x) && (top..top + height).contains(&y) {
+                    return Some(Key::Focus(i));
+                }
             }
         }
         None
     }
     pub fn render(&self, c: &mut impl Canvas) {
+        use crate::ui;
         let (w, h) = c.size();
         if w < 1920 || h < 1080 {
             return;
         }
-        c.rect(60, 90, 1800, 850, [44, 29, 58]);
-        c.rect(62, 92, 1796, 846, [16, 14, 23]);
-        text(
-            c,
-            100,
-            125,
-            if self.bin {
-                b"RECYCLE BIN"
-            } else {
-                b"FILE EXPLORER"
-            },
-            3,
-            [237, 235, 243],
-        );
-        text(c, 100, 176, b"HOME", 2, [197, 241, 82]);
-        text(
-            c,
-            160,
-            176,
-            &self.path[self.root..self.len.min(self.root + 120)],
-            2,
-            [155, 148, 170],
-        );
-        for (left, label) in [
-            (100, b"HOME" as &[u8]),
-            (260, b"UP"),
-            (420, b"PREVIOUS"),
-            (580, b"NEXT"),
-            (740, b"OPEN"),
-            (900, b"BIN [B]"),
-            (1060, b"MOVE [X]"),
-            (1620, b"CLOSE"),
-        ] {
-            c.rect(left, 215, 140, 44, [80, 42, 105]);
-            text(c, left + 12, 230, label, 2, [237, 235, 243]);
+        ui::wallpaper(c);
+        ui::taskbar(c, true);
+        ui::rounded(c, 144, 118, 1640, 830, 18, [64, 81, 81]);
+        ui::rounded(c, 140, 110, 1640, 830, 18, ui::PAPER);
+        ui::label(c, 169, 125, b"Files", 24, ui::INK, 300);
+        ui::button(c, 1700, 119, 56, b"X", false);
+        c.rect(140, 163, 1640, 1, ui::LINE);
+        // Sidebar and content share the same bounds as their hit targets.
+        c.rect(141, 164, 259, 754, ui::SIDE);
+        ui::label(c, 172, 209, b"Personal", 16, ui::MUTED, 200);
+        let home = !self.bin && self.len == self.root;
+        if home {
+            ui::rounded(c, 160, 272, 220, 45, 9, ui::SELECT);
         }
-        let controls: &[(usize, &[u8])] = if self.bin {
-            &[(100, b"RESTORE [R]"), (1260, b"DELETE FOREVER [D]")]
+        ui::folder(c, 178, 282, 28);
+        ui::label(c, 224, 281, b"Home", 20, ui::INK, 150);
+        for (i, name) in FOLDERS.iter().enumerate() {
+            let top = 330 + i * 54;
+            if !self.bin && self.path.get(self.root + 1..self.len) == Some(*name) {
+                ui::rounded(c, 160, top, 220, 45, 9, ui::SELECT);
+            }
+            ui::folder(c, 179, top + 10, 26);
+            ui::label(c, 224, top + 8, name, 18, ui::INK, 153);
+        }
+        c.rect(170, 689, 200, 1, ui::LINE);
+        if self.bin {
+            ui::rounded(c, 160, 710, 220, 50, 9, ui::SELECT);
+        }
+        ui::trash(c, 179, 720, ui::MUTED);
+        ui::label(c, 224, 721, b"Recycle Bin", 18, ui::INK, 160);
+        ui::label(c, 174, 824, b"Private local files", 14, ui::MUTED, 210);
+        for (left, width, label) in [
+            (430, 95, b"Home" as &[u8]),
+            (540, 95, b"Up"),
+            (650, 115, b"Previous"),
+            (780, 95, b"Next"),
+            (910, 115, b"Open"),
+            (1050, 115, b"Move to"),
+        ] {
+            ui::button(c, left, 173, width, label, false);
+        }
+        let controls: &[(usize, usize, &[u8])] = if self.bin {
+            &[(430, 150, b"Restore"), (1080, 185, b"Delete forever")]
         } else {
             &[
-                (100, b"NEW FILE [F]" as &[u8]),
-                (390, b"NEW FOLDER [N]"),
-                (680, b"RENAME [M]"),
-                (970, b"COPY TO [C]"),
-                (1260, b"RECYCLE [D]"),
+                (430, 145, b"New file"),
+                (590, 155, b"New folder"),
+                (760, 145, b"Rename"),
+                (920, 145, b"Copy to"),
+                (1080, 185, b"Move to bin"),
+                (1280, 145, b"Refresh"),
             ]
         };
-        for &(left, label) in controls {
-            c.rect(left, 270, 260, 32, [50, 30, 65]);
-            text(c, left + 12, 279, label, 2, [237, 235, 243]);
+        for &(left, width, label) in controls {
+            ui::button(
+                c,
+                left,
+                228,
+                width,
+                label,
+                left == 590 || self.bin && left == 430,
+            );
         }
+        let title: &[u8] = if self.bin {
+            b"Recycle Bin"
+        } else if home {
+            b"Home"
+        } else {
+            &self.path[self.root + 1..self.len]
+        };
+        ui::label(c, 440, 291, title, 28, ui::INK, 1250);
+        ui::label(
+            c,
+            441,
+            330,
+            if home {
+                b"Your personal folders"
+            } else if self.bin {
+                b"Items stay here until you restore or delete them"
+            } else {
+                b"Your files and folders"
+            },
+            16,
+            ui::MUTED,
+            1200,
+        );
         if let Some(dialog) = self.dialog.as_ref() {
+            ui::rounded(c, 80, 305, 1720, 505, 12, ui::PAPER);
             dialog.render(c);
         } else if self.mode == Mode::Directory {
             for (i, entry) in self.rows[..self.count].iter().enumerate() {
-                let y = 310 + i * 30;
-                if i == self.selected {
-                    c.rect(100, y - 4, 1680, 28, [70, 38, 90]);
-                }
-                text(
-                    c,
-                    112,
-                    y,
-                    &entry.display()[..entry.display().len().min(if self.bin { 60 } else { 100 })],
-                    2,
-                    [237, 235, 243],
-                );
-                if self.bin {
-                    let end = entry.origin[..entry.origin_len]
-                        .iter()
-                        .rposition(|&b| b == b'/')
-                        .unwrap_or(0);
-                    let location: &[u8] = if end == 0 {
-                        b"HOME"
-                    } else {
-                        &entry.origin[..end]
-                    };
-                    text(
-                        c,
-                        900,
-                        y,
-                        &location[..location.len().min(40)],
-                        2,
-                        [155, 148, 170],
-                    );
-                    if location.len() > 40 {
-                        text(c, 1380, y, b"...", 2, [155, 148, 170]);
+                if self.home_grid() {
+                    let (x, y) = (460 + (i % 3) * 400, 385 + (i / 3) * 235);
+                    if i == self.selected {
+                        ui::rounded(c, x, y, 300, 205, 12, ui::SELECT);
                     }
-                }
-                text(
-                    c,
-                    1450,
-                    y,
                     if entry.kind == 2 {
-                        b"FOLDER"
-                    } else if entry.kind == 1 {
-                        b"FILE"
-                    } else if self.bin {
-                        b"UNFINISHED"
+                        ui::folder(c, x + 94, y + 25, 112);
                     } else {
-                        b"OTHER"
-                    },
-                    2,
-                    [155, 148, 170],
-                );
+                        ui::document(c, x + 94, y + 25, 112);
+                    }
+                    let label = entry.display();
+                    let tw = ui::width(label, 20).min(270);
+                    ui::label(c, x + (300 - tw) / 2, y + 146, label, 20, ui::INK, 270);
+                } else {
+                    let y = 360 + i * 30;
+                    if i == self.selected {
+                        ui::rounded(c, 430, y, 1320, 29, 5, ui::SELECT);
+                    }
+                    if entry.kind == 2 {
+                        ui::folder(c, 442, y + 5, 25);
+                    } else {
+                        ui::document(c, 442, y + 3, 25);
+                    }
+                    ui::label(
+                        c,
+                        485,
+                        y + 3,
+                        entry.display(),
+                        18,
+                        ui::INK,
+                        if self.bin { 670 } else { 1080 },
+                    );
+                    if self.bin {
+                        ui::label(
+                            c,
+                            1180,
+                            y + 5,
+                            &entry.origin[..entry.origin_len],
+                            14,
+                            ui::MUTED,
+                            410,
+                        );
+                    }
+                    ui::label(
+                        c,
+                        1640,
+                        y + 5,
+                        if entry.kind == 2 { b"Folder" } else { b"File" },
+                        14,
+                        ui::MUTED,
+                        100,
+                    );
+                }
             }
             if self.count == 0 {
-                text(
+                ui::label(
                     c,
-                    110,
-                    320,
+                    470,
+                    435,
                     if matches!(self.message, Message::Denied | Message::Missing) {
-                        b"FOLDER CONTENTS ARE UNAVAILABLE."
+                        b"This folder is unavailable."
                     } else if self.bin {
-                        b"THE RECYCLE BIN IS EMPTY."
+                        b"Your Recycle Bin is empty."
                     } else {
-                        b"THIS FOLDER IS EMPTY."
+                        b"This folder is empty."
                     },
-                    2,
-                    [155, 148, 170],
+                    24,
+                    ui::MUTED,
+                    1100,
                 );
             }
         } else if self.mode == Mode::Preview {
             let (mut col, mut row) = (0, 0);
             for &b in self.preview_bytes() {
-                if row >= 24 {
+                if row >= 22 {
                     break;
                 }
                 match b {
@@ -670,34 +783,36 @@ impl Explorer {
                         col = 0;
                     }
                     b'\t' => {
-                        col = (col + 4).min(120);
+                        col = (col + 4).min(105);
                     }
                     _ => {
-                        if col >= 120 {
+                        if col >= 105 {
                             row += 1;
                             col = 0;
                         }
-                        if row < 24 {
-                            text(c, 110 + col * 12, 300 + row * 22, &[b], 2, [237, 235, 243]);
+                        if row < 22 {
+                            ui::label(c, 440 + col * 12, 365 + row * 22, &[b], 16, ui::INK, 20);
                             col += 1;
                         }
                     }
                 }
             }
         } else {
-            text(
+            ui::label(
                 c,
-                110,
-                320,
-                b"BINARY OR UNSUPPORTED TEXT. PREVIEW NOT SHOWN.",
-                2,
-                [155, 148, 170],
+                470,
+                435,
+                b"A preview is not available for this file type.",
+                20,
+                ui::MUTED,
+                1200,
             );
         }
-        text(
+        c.rect(141, 878, 1638, 1, ui::LINE);
+        ui::label(
             c,
-            100,
-            875,
+            165,
+            893,
             match self.message {
                 Message::Denied => b"ACCESS DENIED FOR THIS ACCOUNT.",
                 Message::Missing => b"THIS ITEM IS NO LONGER AVAILABLE.",
@@ -732,24 +847,25 @@ impl Explorer {
                         .as_ref()
                         .is_some_and(|d| d.destination.is_some())
                     {
-                        b"CHOOSE A DESTINATION. COPY/MOVE HERE APPLIES IT; ESC CANCELS."
+                        b"Choose a destination, then Copy here or Move here."
                     } else if self.dialog.is_some() {
-                        b"ENTER CONFIRMS THE ACTION. ESC OR CANCEL RETURNS TO THE LIST."
+                        b"Choose Continue to save, or Cancel to return."
                     } else if self.mode == Mode::Preview {
                         if self.size > self.data_len as u64 {
-                            b"READ-ONLY PREVIEW. FIRST 4096 BYTES; MORE CONTENT EXISTS."
+                            b"Read-only preview. FIRST 4096 BYTES; MORE CONTENT EXISTS."
                         } else {
-                            b"READ-ONLY PREVIEW. UP TO 4096 BYTES / 24 LINES."
+                            b"Read-only preview. Up to 4096 bytes / 24 lines."
                         }
                     } else if self.bin {
-                        b"SELECT AN ITEM. RESTORE RETURNS IT; DELETE FOREVER ASKS FIRST."
+                        b"Restore an item or permanently delete it."
                     } else {
-                        b"CLICK OR ARROWS SELECT. OPEN OR ENTER OPENS. ESC CLOSES."
+                        b"Select an item, then choose Open."
                     }
                 }
             },
-            2,
-            [197, 241, 82],
+            14,
+            ui::MUTED,
+            1580,
         );
     }
     pub fn preview_bytes(&self) -> &[u8] {

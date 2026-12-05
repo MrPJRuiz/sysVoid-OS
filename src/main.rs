@@ -98,6 +98,8 @@ mod storage_setup;
 mod timer;
 mod uefi;
 #[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
+mod ui;
+#[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
 mod ui_clock;
 #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
 mod usb;
@@ -105,6 +107,7 @@ mod usb;
 mod user_buffer;
 #[cfg(not(feature = "exception-self-test"))]
 mod userspace;
+mod wall_clock;
 
 use core::arch::asm;
 use core::ffi::c_void;
@@ -118,6 +121,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     serial::write(b"sysVoid: x86-64 UEFI loader\r\n");
 
     // UEFI provides a valid system table and image handle at entry.
+    unsafe { uefi::seed_clock(table) };
     let services = unsafe { (*table).boot_services };
     let _inventory = unsafe { hardware::report(services) };
     let framebuffer = unsafe { framebuffer::Framebuffer::discover(table, services) };

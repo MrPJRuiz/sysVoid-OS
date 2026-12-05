@@ -108,22 +108,29 @@ def main():
                         position[:]=[x,y];time.sleep(.25)
                         qmp('input-send-event',{'events':[{'type':'btn','data':{'down':True,'button':'left'}}]});time.sleep(.12)
                         qmp('input-send-event',{'events':[{'type':'btn','data':{'down':False,'button':'left'}}]});time.sleep(.12)
-                    def open_row(x,y):
-                        click(x,y);click(810,235)
+                    def desktop_app(name):
+                        click(120,1040);text(name);key('ret')
+                    def sign_out():
+                        click(120,1040);click(150,925)
+                    def after(marker, action):
+                        count=log.read_bytes().count(marker);action();wait(marker,count+1)
                     def choose_home(name,parent=None):
-                        if parent is None:key('home');time.sleep(.25)
-                        else:choose_home(parent);key('ret');time.sleep(.25)
+                        if parent is None:key('home');time.sleep(.35)
+                        else:choose_home(parent);key('ret');time.sleep(.35)
                         qmp('stop')
                         try:
                             snapshot=work/'selection.img'
                             with disk.open('rb')as source,snapshot.open('wb')as output:
                                 source.seek(EXT4_START*512);output.write(source.read(EXT4_SECTORS*512))
-                            names=[line.split(' ',2)[2]for line in run(str(account_binary),str(snapshot),'list','home/1001'+('/'+parent if parent else '')).stdout.splitlines()]
+                            uid=1001 if reboot else 1000
+                            names=[line.split(' ',2)[2]for line in run(str(account_binary),str(snapshot),'list',f'home/{uid}'+('/'+parent if parent else '')).stdout.splitlines()]
                             names=[item for item in names if item not in ('.','..','.recycle')]
                             index=names.index(name)
                         finally:qmp('cont')
-                        for _ in range(index//16):click(650,235)
-                        click(200,320+(index%16)*30)
+                        for _ in range(index//16):click(820,190)
+                        if parent is None and len(names)<=6:
+                            click(610+(index%3)*400,480+(index//3)*235)
+                        else:click(550,375+(index%16)*30)
                     def focus(index):
                         if args.usb:click(1150,380+index*120)
                         else:key('tab')
@@ -157,21 +164,21 @@ def main():
                         qmp('device_del',{'id':'usb-keyboard'});wait(b'account UI unavailable');wait(b'file-call NVMe controller quiesced')
                         assert b'desktop application completed'not in log.read_bytes()
                     elif args.desktop:
-                        if args.usb:click(300,350)
+                        if args.usb:desktop_app('diagnostics')
                         else:key('ret')
                         if args.desktop_abort:
                             wait(b'account UI unavailable');wait(b'file-call NVMe controller quiesced')
                             assert b'desktop application completed'not in log.read_bytes()
                         else:
                             wait(b'desktop application completed',1);capture('desktop-complete')
-                            if args.usb:click(300,350)
+                            if args.usb:desktop_app('diagnostics')
                             else:key('ret')
                             wait(b'desktop application completed',2);capture('desktop-repeated')
                             assert b'task 0x0000000000000003'in log.read_bytes()
                             assert b'task 0x0000000000000004'in log.read_bytes()
                     if args.lock_session:
                         unlock_password='another private passphrase'if reboot else password
-                        click(300,890);wait(b'account settings ready');click(250,320);text('secret to discard');key('f2')
+                        click(500,1040);wait(b'account settings ready');click(250,320);text('secret to discard');key('f2')
                         wait(b'desktop locked; capability revoked',1);capture('session-locked')
                         locked_pixels=(captures/'session-locked.ppm').read_bytes()[len(b'P6\n1920 1080\n255\n'):]
                         for x,y in ((300,350),(300,650),(125,890)):
@@ -183,11 +190,11 @@ def main():
                         text(unlock_password);key('ret');wait(b'desktop unlocked with fresh session',1);capture('session-unlocked')
                         key('f1');click(150,850);wait(b'desktop locked; capability revoked',2)
                         text(unlock_password);key('tab');key('ret');wait(b'desktop unlocked with fresh session',2)
-                        click(300,650);wait(b'explorer directory loaded');key('f2');wait(b'desktop locked; capability revoked',3)
+                        click(300,1040);wait(b'explorer directory loaded');key('f2');wait(b'desktop locked; capability revoked',3)
                         click(700,480);text(unlock_password);click(700,620);wait(b'desktop unlocked with fresh session',3)
-                        click(300,350);wait(b'desktop application completed',3)
+                        desktop_app('diagnostics');wait(b'desktop application completed',3)
                         assert b'task 0x0000000000000005'in log.read_bytes()and b'task 0x0000000000000006'in log.read_bytes()
-                        click(1400,1040);wait(b'desktop locked; capability revoked',4);click(1100,620)
+                        key('f2');wait(b'desktop locked; capability revoked',4);click(1100,620)
                         wait(b'account UI logged out from lock screen');capture('session-lock-signed-out')
                     if args.launcher:
                         def launcher(mouse=False):
@@ -208,7 +215,7 @@ def main():
                         assert b'account UI logged out'not in log.read_bytes()
                         launcher();click(150,925);wait(b'account UI logged out');capture('launcher-signed-out')
                     if args.account_admin:
-                        click(300,890);wait(b'account settings ready');click(1200,240);wait(b'account administration ready');capture('account-admin-list')
+                        click(500,1040);wait(b'account settings ready');click(1200,240);wait(b'account administration ready');capture('account-admin-list')
                         requests=0
                         def handled():
                             nonlocal requests
@@ -235,17 +242,17 @@ def main():
                             confirm(660);capture('account-admin-removed')
                             create_local();capture('account-admin-recreated')
                             click(1200,880);wait(b'account administration closed');click(700,730);wait(b'account settings closed')
-                            click(1750,1040);wait(b'account UI logged out')
+                            sign_out();wait(b'account UI logged out')
                             text('localtest');focus(1);text('local account private passphrase');submit();wait(b'account UI authenticated',2);wait(b'uid=0x00000000000003eb')
-                            click(300,890);wait(b'account settings ready',2);capture('account-admin-standard-settings')
+                            click(500,1040);wait(b'account settings ready',2);capture('account-admin-standard-settings')
                             click(1200,240);time.sleep(.2);assert log.read_bytes().count(b'account administration ready')==1
                             key('esc');wait(b'account settings closed',2)
                     if args.account_settings:
-                        click(300,890);wait(b'account settings ready',1);capture('account-settings')
+                        click(500,1040);wait(b'account settings ready',1);capture('account-settings')
                         click(250,320);text('secret to discard');click(700,730)
                         wait(b'account settings closed');capture('account-settings-cancelled')
                         if reboot:
-                            click(300,890);wait(b'account settings ready',2)
+                            click(500,1040);wait(b'account settings ready',2)
                             def change_fields(current,new,confirm):
                                 for y,value in ((320,current),(440,new),(560,confirm)):
                                     click(250,y);text(value)
@@ -261,53 +268,42 @@ def main():
                             text(updated);submit();wait(b'account UI authenticated',2);capture('account-password-new-login')
                             assert b'account UI unavailable'not in log.read_bytes()
                     if args.explorer:
-                        click(300,650);wait(b'explorer directory loaded',1);capture('explorer-home')
+                        click(300,1040);wait(b'explorer directory loaded',1);capture('explorer-home')
                         if reboot:
-                            click(650,235);wait(b'explorer directory loaded',2);capture('explorer-next-page')
-                            click(490,235);wait(b'explorer directory loaded',3)
-                            open_row(200,320);wait(b'explorer directory loaded',4);capture('explorer-folder')
-                            open_row(200,320);wait(b'explorer text preview ready',1);capture('explorer-document')
-                            click(300,235);wait(b'explorer directory loaded',5)
-                            click(150,235);wait(b'explorer directory loaded',6)
-                            open_row(200,380);wait(b'explorer text preview ready',2);capture('explorer-text')
-                            click(300,235);wait(b'explorer directory loaded',7)
-                            open_row(200,410);wait(b'explorer access refused');capture('explorer-denied')
-                            open_row(200,440);wait(b'explorer unsupported preview');capture('explorer-binary')
+                            after(b'explorer directory loaded',lambda:click(820,190));capture('explorer-next-page')
+                            after(b'explorer directory loaded',lambda:click(700,190))
+                            choose_home('Documents');after(b'explorer directory loaded',lambda:key('ret'));capture('explorer-folder')
+                            choose_home('readme.txt','Documents');after(b'explorer text preview ready',lambda:key('ret'));capture('explorer-document')
+                            choose_home('welcome.txt');after(b'explorer text preview ready',lambda:key('ret'));capture('explorer-text')
+                            choose_home('Denied.txt');after(b'explorer access refused',lambda:key('ret'));capture('explorer-denied')
+                            choose_home('binary.bin');after(b'explorer unsupported preview',lambda:key('ret'));capture('explorer-binary')
                         else:
-                            click(300,235);wait(b'explorer directory loaded',2);capture('explorer-empty')
+                            after(b'explorer directory loaded',lambda:click(260,350));capture('explorer-empty')
                         if args.explorer_operations:
-                            if reboot:
-                                # Return from binary preview to home, then Downloads.
-                                key('home');time.sleep(.25);key('down');key('ret');time.sleep(.25)
+                            # Keep creation tests in Downloads on both boots.
+                            after(b'explorer directory loaded',lambda:click(260,405))
                             completed=0
                             def done(timeout=60):
                                 nonlocal completed
                                 completed+=1;wait(b'explorer operation completed',completed,timeout)
-                            # Creation and copy through real USB pointer buttons.
-                            click(490,285);text('work');click(200,720);done();capture('explorer-created-folder')
-                            click(200,285);text('draft');key('ret');done()
-                            key('down');click(1100,285);text('copy');key('ret');done();capture('explorer-copied')
-                            click(200,380);click(800,285);text('renamed');key('ret');done();capture('explorer-renamed')
-                            # Normal delete is a reversible move, with no modal
-                            # or typed word. Cancel permanent removal, then restore.
-                            click(1400,285);done();capture('explorer-recycled')
-                            click(965,235);wait(b'explorer recycle bin loaded',1);capture('recycle-bin')
-                            click(1400,285);capture('recycle-permanent-confirmation')
+                            click(660,245);text('work');click(200,720);done();capture('explorer-created-folder')
+                            click(490,245);text('draft');key('ret');done()
+                            choose_home('draft','Downloads');click(980,245);text('copy');key('ret');done();capture('explorer-copied')
+                            choose_home('copy','Downloads');click(820,245);text('renamed');key('ret');done();capture('explorer-renamed')
+                            choose_home('renamed','Downloads');click(1160,245);done();capture('explorer-recycled')
+                            click(260,735);wait(b'explorer recycle bin loaded',1);capture('recycle-bin')
+                            click(1160,245);capture('recycle-permanent-confirmation')
                             click(450,720);wait(b'explorer recycle bin loaded',2)
-                            click(200,285);done();capture('recycle-restored')
-                            key('home');time.sleep(.25)
-                            if reboot:key('down');key('ret');time.sleep(.25)
-                            # Move one empty item again; final removal is a normal
-                            # pointer confirmation dialog, never text entry.
-                            click(200,350);click(1400,285);done()
-                            click(965,235);wait(b'explorer recycle bin loaded',3)
-                            click(1400,285);click(200,720);done();capture('recycle-permanently-deleted')
+                            click(490,245);done();capture('recycle-restored')
+                            choose_home('draft','Downloads');click(1160,245);done()
+                            click(260,735);wait(b'explorer recycle bin loaded',3)
+                            click(1160,245);click(200,720);done();capture('recycle-permanently-deleted')
                             if args.stream_copy and reboot:
                                 # Real 65,537-byte copy through native NVMe and USB.
-                                choose_home('large.bin');click(1100,285);text('streamed');key('ret');done();capture('stream-copy-completed')
+                                choose_home('large.bin');click(980,245);text('streamed');key('ret');done();capture('stream-copy-completed')
                             if args.copy_cancel and reboot:
                                 for attempt in range(2):
-                                    choose_home('progress.bin');click(1100,285);text('cancelledkey'if attempt==0 else 'cancelledmouse')
+                                    choose_home('progress.bin');click(980,245);text('cancelledkey'if attempt==0 else 'cancelledmouse')
                                     if attempt==1:
                                         qmp('input-send-event',{'events':[{'type':'rel','data':{'axis':'x','value':200-position[0]}},{'type':'rel','data':{'axis':'y','value':720-position[1]}}]})
                                         position[:]=[200,720];time.sleep(.1)
@@ -320,30 +316,30 @@ def main():
                                     wait(b'explorer copy cancelled',1+attempt);capture('copy-cancelled-'+str(attempt))
                                     assert log.read_bytes().count(b'explorer operation completed')==completed
                             if args.cross_folder and reboot:
-                                choose_home('welcome.txt');click(1100,285)
+                                choose_home('welcome.txt');click(980,245)
                                 click(1100,440);capture('copy-destination-picker')
                                 click(200,720);done();capture('cross-folder-copy-completed')
-                                choose_home('welcome.txt');click(1120,235)
+                                choose_home('welcome.txt');click(1100,190)
                                 click(1100,460);capture('move-destination-picker')
                                 click(200,720);done();capture('cross-folder-move-completed')
                             if args.folder_transfers and reboot:
-                                choose_home('Tree');click(1100,285);click(1100,440)
+                                choose_home('Tree');click(980,245);click(1100,440)
                                 capture('folder-copy-picker');started=time.monotonic();click(200,720);done(args.transfer_timeout);elapsed=time.monotonic()-started;capture('folder-copy-complete')
                                 print(f'PASS: native folder copy wall_seconds={elapsed:.3f}, large={args.large_folder}',flush=True)
                                 print('\n'.join(line for line in log.read_text().splitlines()if 'transfer metrics'in line or 'transfer checkpoint'in line),flush=True)
-                                choose_home('Tree');click(1120,235);click(1100,460)
+                                choose_home('Tree');click(1100,190);click(1100,460)
                                 capture('folder-move-picker');click(200,720);done();capture('folder-move-complete')
-                                choose_home('CancelTree');click(1100,285);text('CancelledTree')
+                                choose_home('CancelTree');click(980,245);text('CancelledTree')
                                 click(1100,405);click(1100,460)
                                 advanced=log.read_bytes().count(b'explorer copy advanced')
                                 key('ret');wait(b'explorer copy advanced',advanced+1);capture('folder-copy-progress');key('esc')
                                 wait(b'explorer copy cancelled',3);capture('folder-copy-cancelled')
                                 assert log.read_bytes().count(b'explorer operation completed')==completed
                             assert b'account UI unavailable'not in log.read_bytes()
-                        click(1690,235);wait(b'explorer closed');capture('explorer-closed')
+                        click(1730,140);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
                         if args.launcher or args.lock_session:pass
-                        elif args.usb:click(1750,1040)
+                        elif args.usb:sign_out()
                         else:key('esc')
                         wait(b'account UI logged out',2 if args.account_admin and reboot else 1);capture('logged-out')
                         key('f10');wait(b'graphical account workflow finished and NVMe quiesced')
@@ -376,7 +372,7 @@ def main():
                 run(str(account_binary),str(root),'accounts-test','settings-persisted')
                 print('PASS: password change persists, rejects old password and preserves administrator login',flush=True)
             if args.explorer_operations:
-                home='home/1001/Downloads'if reboot else 'home/1000'
+                home='home/1001/Downloads'if reboot else 'home/1000/Downloads'
                 survivors=[]
                 for name in ('work','renamed','draft','copy'):
                     result=run(str(account_binary),str(root),'stat',home+'/'+name,ok=(0,1))
@@ -384,7 +380,7 @@ def main():
                         assert ('uid=1001'if reboot else 'uid=1000')in result.stdout
                         if 'directory=false'in result.stdout:assert 'size=0 'in result.stdout
                         survivors.append(name)
-                assert len(survivors)==2,survivors
+                assert set(survivors)=={'work','renamed'},survivors
                 for name in ('.sysvoid-copy.part',):
                     run(str(account_binary),str(root),'stat',home+'/'+name,ok=(1,))
                 binhome='home/1001'if reboot else 'home/1000'

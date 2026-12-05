@@ -117,3 +117,5 @@ account-record equality and outside-root preservation passed. The original
 read-only ISO smoke test also passed. The distributable ZIP was extracted to a
 fresh directory and every manifest member verified; it contains no populated
 VM state.
+
+The [modern desktop theme](desktop-theme.md) replaces the old desktop cards with the approved ivory/teal Files window and bottom taskbar. Bundles include Inter font notices, standard private folders, and a firmware-local clock.

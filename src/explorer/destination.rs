@@ -173,7 +173,7 @@ impl Picker {
         None
     }
     pub(super) fn render(&self, c: &mut impl Canvas) {
-        text(c, 1000, 330, b"DESTINATION: HOME", 2, [197, 241, 82]);
+        text(c, 1000, 330, b"Destination: Home", 2, crate::ui::TEAL);
         let relative = &self.path[self.root..self.len];
         text(
             c,
@@ -181,10 +181,10 @@ impl Picker {
             355,
             &relative[..relative.len().min(60)],
             2,
-            [155, 148, 170],
+            crate::ui::MUTED,
         );
         if relative.len() > 60 {
-            text(c, 1720, 355, b"...", 2, [155, 148, 170]);
+            text(c, 1720, 355, b"...", 2, crate::ui::MUTED);
         }
         for (left, label) in [
             (1000, b"HOME" as &[u8]),
@@ -192,13 +192,13 @@ impl Picker {
             (1380, b"PREVIOUS"),
             (1570, b"NEXT"),
         ] {
-            c.rect(left, 390, 170, 32, [80, 42, 105]);
-            text(c, left + 10, 400, label, 2, [237, 235, 243]);
+            c.rect(left, 390, 170, 32, crate::ui::SELECT);
+            text(c, left + 10, 400, label, 2, crate::ui::INK);
         }
         for (index, row) in self.rows[..self.count].iter().enumerate() {
             let y = 430 + index * 20;
             if self.focus && index == self.selected {
-                c.rect(1000, y, 780, 20, [70, 38, 90]);
+                c.rect(1000, y, 780, 20, crate::ui::SELECT);
             }
             text(
                 c,
@@ -206,10 +206,10 @@ impl Picker {
                 y + 3,
                 &row.name[..row.len.min(60)],
                 2,
-                [237, 235, 243],
+                crate::ui::INK,
             );
             if row.len > 60 {
-                text(c, 1730, y + 3, b"...", 2, [155, 148, 170]);
+                text(c, 1730, y + 3, b"...", 2, crate::ui::MUTED);
             }
         }
         if self.count == 0 {
@@ -217,9 +217,9 @@ impl Picker {
                 c,
                 1010,
                 440,
-                b"NO SUBFOLDERS. CONFIRM USES THIS FOLDER.",
+                b"No subfolders. Continue uses this folder.",
                 2,
-                [155, 148, 170],
+                crate::ui::MUTED,
             );
         }
     }

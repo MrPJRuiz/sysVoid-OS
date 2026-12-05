@@ -41,7 +41,10 @@ Paths may contain spaces; paths containing commas are currently refused.
 ## Use
 
 Create your administrator account at first boot (15-128 character password).
-Click desktop cards or use F1 for Applications. F2 locks between foreground
+Click Applications, Files, Settings or Recycle Bin on the bottom taskbar.
+Home includes Documents, Downloads, Pictures, Videos, Music and Projects.
+The taskbar clock uses firmware-local time; timezone configuration is pending.
+F2 locks between foreground
 operations. Explorer and settings use Escape to close; desktop Escape signs out.
 There is no automatic idle locking. This preview has no browser or general app
 installer. The normal diagnostic apps are original native ring-3 programs.
@@ -93,6 +96,8 @@ def source_digest():
 def licenses(destination):
     destination.mkdir()
     shutil.copyfile(ROOT / 'LICENSE', destination / 'sysVoid-LICENSE')
+    shutil.copyfile(ROOT / 'assets/ui/Inter-LICENSE.txt', destination / 'Inter-4.1-LICENSE.txt')
+    shutil.copyfile(ROOT / 'assets/ui/README.md', destination / 'UI-assets-NOTICE.md')
     shutil.copyfile(ROOT / 'Cargo.lock', destination / 'Cargo.lock')
     home = Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo'))
     for package in tomllib.loads((ROOT / 'Cargo.lock').read_text())['package']:

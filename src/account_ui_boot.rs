@@ -71,7 +71,21 @@ pub fn run<D: Device>(
         } else {
             b"sysVoid: account UI login ready\r\n"
         });
+        let mut clock_minute = u64::MAX;
         loop {
+            let seconds = clock.seconds()?;
+            crate::wall_clock::advance(seconds);
+            if clock_minute != seconds {
+                clock_minute = seconds;
+                #[cfg(feature = "desktop-session-self-test")]
+                if form.view().page == Page::Session && locked.is_none() {
+                    #[cfg(feature = "usb-input-self-test")]
+                    pointer.hide(display);
+                    crate::ui::taskbar(display, explorer.is_some());
+                    #[cfg(feature = "usb-input-self-test")]
+                    pointer.show(display);
+                }
+            }
             #[cfg(not(feature = "usb-input-self-test"))]
             let event = keyboard.poll();
             #[cfg(feature = "usb-input-self-test")]
@@ -146,6 +160,17 @@ pub fn run<D: Device>(
                 core::hint::spin_loop();
                 continue;
             };
+            #[cfg(feature = "desktop-session-self-test")]
+            if explorer.is_some()
+                && (key == crate::account_form::Key::Applications
+                    || matches!(key, crate::account_form::Key::Focus(4001 | 4002 | 4004)))
+            {
+                explorer = None;
+                if let crate::account_form::Key::Focus(i) = key {
+                    key = crate::account_form::Key::Focus(i - 4000);
+                }
+                desktop.render(display, form.view().name);
+            }
             #[cfg(feature = "desktop-session-self-test")]
             if let Some(panel) = locked.as_mut() {
                 use crate::account_lock::{Action as LockAction, Message as LockMessage};
@@ -510,13 +535,19 @@ pub fn run<D: Device>(
                         serial::write(b"sysVoid: account settings ready\r\n");
                         continue;
                     }
-                    crate::desktop::Action::Files => {
+                    crate::desktop::Action::Files | crate::desktop::Action::Bin => {
                         let mut browser = crate::explorer::Explorer::new(
                             authority.profile(session.as_ref().unwrap())?.uid,
                         )?;
                         authority.with_access(session.as_ref().unwrap(), |access| {
+                            browser.prepare_folders(access, now)?;
                             browser.load(access)
                         })?;
+                        if key == crate::account_form::Key::Focus(4) {
+                            authority.with_access(session.as_ref().unwrap(), |access| {
+                                browser.perform(access, crate::explorer::Action::Bin)
+                            })?;
+                        }
                         browser.render(display);
                         explorer = Some(browser);
                         #[cfg(feature = "usb-input-self-test")]

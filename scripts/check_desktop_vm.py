@@ -116,7 +116,7 @@ def inspect_root(state, work, manifest):
         source.seek(manifest['disk']['root_start'] * 512)
         target.write(source.read(manifest['disk']['root_sectors'] * 512))
     run('e2fsck', '-fn', str(root))
-    for name, mode in [('saved-folder', '0700'), ('saved-note', '0600')]:
+    for name, mode in [(n, '0700') for n in ('Documents', 'Downloads', 'Pictures', 'Videos', 'Music', 'Projects', 'saved-folder')] + [('saved-note', '0600')]:
         result = run('debugfs', '-R', f'stat /home/1000/{name}', str(root)).stdout
         assert re.search(r'User:\s+1000\b', result), result
         assert re.search(r'Mode:\s+' + mode + r'\b', result), result
@@ -183,9 +183,11 @@ def main():
                     vm.wait(b'account UI account created'); vm.text(PASSWORD); vm.key('ret')
                     vm.wait(b'account UI authenticated'); vm.wait(b'uid=0x00000000000003e8')
                     vm.key('ret'); vm.wait(b'desktop application completed')
-                    vm.key('f1'); vm.text('explorer'); vm.key('ret'); vm.wait(b'explorer directory loaded')
-                    vm.click(490, 285); vm.text('saved-folder'); vm.click(200, 720); vm.wait(b'explorer operation completed', 1)
-                    vm.click(200, 285); vm.text('saved-note'); vm.key('ret'); vm.wait(b'explorer operation completed', 2)
+                    vm.key('f1'); vm.text('explorer'); vm.key('ret'); vm.wait(b'explorer directory loaded'); vm.capture('modern-files-home')
+                    # Sidebar shortcuts open real private folders; return through Home.
+                    vm.click(260, 350); vm.key('home'); vm.capture('modern-files-home-returned')
+                    vm.click(660, 245); vm.text('saved-folder'); vm.click(200, 720); vm.wait(b'explorer operation completed', 1)
+                    vm.click(490, 245); vm.text('saved-note'); vm.key('ret'); vm.wait(b'explorer operation completed', 2)
                     vm.key('esc'); vm.wait(b'explorer closed')
                     vm.key('f1'); vm.text('settings'); vm.key('ret'); vm.wait(b'account settings ready')
                     vm.click(1200, 240); vm.wait(b'account administration ready')
@@ -193,7 +195,7 @@ def main():
                     vm.wait(b'account administration request handled'); vm.click(1200, 880); vm.wait(b'account administration closed'); vm.key('esc'); vm.wait(b'account settings closed')
                     vm.key('f2'); vm.wait(b'desktop locked; capability revoked'); vm.text('wrong password'); vm.key('ret'); vm.wait(b'desktop unlock refused')
                     vm.text(PASSWORD); vm.key('ret'); vm.wait(b'desktop unlocked with fresh session')
-                    vm.capture('desktop-first-user'); vm.key('esc'); vm.wait(b'account UI logged out')
+                    vm.capture('desktop-first-user'); vm.click(120, 1040); vm.capture('modern-applications'); vm.key('esc'); vm.key('esc'); vm.wait(b'account UI logged out')
                     # An interactive-preview ISO must not halt through the self-test F10 exit.
                     vm.key('f10'); vm.text('pj'); vm.click(1150, 500); vm.text(PASSWORD); vm.key('ret'); vm.wait(b'account UI authenticated', 2)
                     vm.key('esc'); vm.wait(b'account UI logged out', 2)

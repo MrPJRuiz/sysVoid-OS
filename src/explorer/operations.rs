@@ -40,7 +40,7 @@ pub(super) fn valid_name(name: &[u8]) -> bool {
             .iter()
             .all(|b| matches!(b, 32..=126) && !matches!(b, b'/' | b'\\'))
 }
-fn child(parent: &[u8], name: &[u8], out: &mut [u8; 1024]) -> Option<usize> {
+pub(super) fn child(parent: &[u8], name: &[u8], out: &mut [u8; 1024]) -> Option<usize> {
     if !valid_name(name)
         || parent.len() + 1 + name.len() > out.len()
         || parent.iter().filter(|&&b| b == b'/').count() >= 15
@@ -442,15 +442,15 @@ impl Dialog {
     }
     pub(super) fn render(&self, c: &mut impl Canvas) {
         let title: &[u8] = match self.operation {
-            Operation::CreateFile => b"CREATE EMPTY FILE",
-            Operation::CreateFolder => b"CREATE FOLDER",
-            Operation::Rename => b"RENAME SELECTED ITEM",
-            Operation::Copy => b"COPY ITEM TO FOLDER",
-            Operation::Move => b"MOVE ITEM TO FOLDER",
+            Operation::CreateFile => b"New file",
+            Operation::CreateFolder => b"New folder",
+            Operation::Rename => b"Rename item",
+            Operation::Copy => b"Copy to folder",
+            Operation::Move => b"Move to folder",
             Operation::Delete => b"DELETE FOREVER? THIS CANNOT BE UNDONE.",
             Operation::Restore => b"RESTORE SELECTED ITEM",
         };
-        text(c, 110, 330, title, 2, [197, 241, 82]);
+        text(c, 110, 330, title, 2, crate::ui::TEAL);
         if self.source.origin_len != 0 {
             text(
                 c,
@@ -458,33 +458,33 @@ impl Dialog {
                 380,
                 b"ORIGINAL LOCATION WITHIN HOME:",
                 2,
-                [155, 148, 170],
+                crate::ui::MUTED,
             );
             for (row, part) in self.source.origin[..self.source.origin_len]
-                .chunks(250)
+                .chunks(160)
                 .enumerate()
             {
-                text(c, 110, 415 + row * 12, part, 1, [237, 235, 243]);
+                text(c, 110, 415 + row * 18, part, 1, crate::ui::INK);
             }
         } else if self.source.len != 0 {
-            text(c, 110, 380, b"SELECTED NAME:", 2, [155, 148, 170]);
+            text(c, 110, 380, b"Selected item", 2, crate::ui::MUTED);
             for (row, part) in self
                 .source
                 .display()
                 .chunks(if self.destination.is_some() { 64 } else { 100 })
                 .enumerate()
             {
-                text(c, 110, 415 + row * 24, part, 2, [237, 235, 243]);
+                text(c, 110, 415 + row * 24, part, 2, crate::ui::INK);
             }
         }
         let prompt: &[u8] = if self.operation == Operation::Delete {
             b"PERMANENTLY REMOVE THIS ITEM? CHOOSE DELETE FOREVER OR CANCEL."
         } else if self.destination.is_some() {
-            b"NAME (BLANK KEEPS ORIGINAL). TAB CHANGES FOCUS."
+            b"Name (leave blank to keep the original)"
         } else {
-            b"NEW NAME (ONE COMPONENT). ENTER SAVES; ESC CANCELS."
+            b"Name"
         };
-        text(c, 110, 525, prompt, 2, [155, 148, 170]);
+        text(c, 110, 525, prompt, 2, crate::ui::MUTED);
         if self.operation != Operation::Delete {
             c.rect(
                 100,
@@ -495,14 +495,14 @@ impl Dialog {
                     1680
                 },
                 120,
-                [31, 24, 42],
+                crate::ui::SIDE,
             );
         }
         for (row, part) in self.name[..self.len]
             .chunks(if self.destination.is_some() { 64 } else { 100 })
             .enumerate()
         {
-            text(c, 110, 575 + row * 24, part, 2, [237, 235, 243]);
+            text(c, 110, 575 + row * 24, part, 2, crate::ui::INK);
         }
         if let Some(picker) = self.destination.as_ref() {
             picker.render(c);
@@ -510,15 +510,15 @@ impl Dialog {
         let confirm: &[u8] = if self.operation == Operation::Delete {
             b"DELETE FOREVER"
         } else if self.operation == Operation::Copy {
-            b"COPY HERE"
+            b"Copy here"
         } else if self.operation == Operation::Move {
-            b"MOVE HERE"
+            b"Move here"
         } else {
-            b"CONFIRM"
+            b"Continue"
         };
-        for (left, label) in [(100, confirm), (390, b"CANCEL")] {
-            c.rect(left, 700, 260, 44, [80, 42, 105]);
-            text(c, left + 12, 715, label, 2, [237, 235, 243]);
+        for (left, label) in [(100, confirm), (390, b"Cancel")] {
+            c.rect(left, 700, 260, 44, crate::ui::SELECT);
+            text(c, left + 12, 715, label, 2, crate::ui::INK);
         }
     }
 }

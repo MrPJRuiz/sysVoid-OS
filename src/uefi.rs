@@ -164,3 +164,46 @@ pub unsafe fn exit_boot_services(
         attempted_exit = true;
     }
 }
+
+// UEFI 2.11, sections 4.5 and 8.3.1. Read only before firmware handoff.
+#[repr(C)]
+#[derive(Default)]
+struct FirmwareTime {
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    pad1: u8,
+    nanosecond: u32,
+    timezone: i16,
+    daylight: u8,
+    pad2: u8,
+}
+#[repr(C)]
+struct RuntimeTime {
+    header: [u64; 3],
+    get_time: extern "efiapi" fn(*mut FirmwareTime, *mut c_void) -> Status,
+}
+pub unsafe fn seed_clock(table: *const SystemTable) {
+    let runtime = unsafe { (*table).runtime_services }.cast::<RuntimeTime>();
+    if runtime.is_null() {
+        return;
+    }
+    let mut time = FirmwareTime::default();
+    if unsafe { ((*runtime).get_time)(&mut time, null_mut()) } == 0 {
+        crate::wall_clock::seed(
+            time.year,
+            time.month,
+            time.day,
+            time.hour,
+            time.minute,
+            time.second,
+        );
+    }
+}
+const _: () = {
+    assert!(core::mem::size_of::<FirmwareTime>() == 16);
+    assert!(core::mem::offset_of!(RuntimeTime, get_time) == 24);
+};

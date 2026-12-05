@@ -557,6 +557,33 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
                 "PASS: explorer mutations, cancellation, no overwrite, confirmation, stale dialogs and permission gates"
             );
         }
+        "explorer-folders" | "explorer-folders-ro" => {
+            use crate::explorer::{Explorer, FOLDERS};
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            let readonly = args[0].ends_with("-ro");
+            for (token, uid) in [(&admin, 1000), (&guest, 1001)] {
+                let mut browser = Explorer::new(uid)?;
+                service.with_access(token, |a| {
+                    browser.prepare_folders(a, now)?;
+                    let epoch = a.namespace_epoch();
+                    browser.prepare_folders(a, now)?;
+                    assert_eq!(a.namespace_epoch(), epoch);
+                    for folder in FOLDERS {
+                        let path = format!("home/{uid}/{}", core::str::from_utf8(folder).unwrap());
+                        if readonly { assert!(a.metadata(path.as_bytes()).is_err()); }
+                        else {
+                            let m = a.metadata(path.as_bytes())?;
+                            assert!(m.directory);
+                            assert_eq!((m.uid, m.gid, m.mode & 0o777), (uid, uid, 0o700));
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            let mut wrong = Explorer::new(1000)?;
+            service.with_access(&guest, |a| { assert!(wrong.prepare_folders(a, now).is_err()); Ok(()) })?;
+        }
         "explorer" | "explorer-stale" => {
             use crate::explorer::{Action, Explorer, Mode};
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;

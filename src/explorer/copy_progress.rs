@@ -54,12 +54,12 @@ fn number(c: &mut impl Canvas, x: usize, y: usize, mut value: u64) {
             break;
         }
     }
-    text(c, x, y, &bytes[at..], 2, [237, 235, 243]);
+    text(c, x, y, &bytes[at..], 2, crate::ui::INK);
 }
 pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: bool) {
     if initial {
-        c.rect(60, 90, 1800, 850, [44, 29, 58]);
-        c.rect(62, 92, 1796, 846, [16, 14, 23]);
+        c.rect(60, 90, 1800, 850, crate::ui::LINE);
+        c.rect(62, 92, 1796, 846, crate::ui::PAPER);
         text(
             c,
             100,
@@ -70,7 +70,7 @@ pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: boo
                 b"COPYING ITEMS"
             },
             3,
-            [237, 235, 243],
+            crate::ui::INK,
         );
         text(
             c,
@@ -82,22 +82,22 @@ pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: boo
                 b"COPIED BYTES"
             },
             2,
-            [155, 148, 170],
+            crate::ui::MUTED,
         );
         text(
             c,
             100,
             875,
-            b"ESC OR CANCEL STOPS THIS TRANSFER. YOUR ORIGINALS ARE KEPT.",
+            b"Cancel stops the transfer and keeps your originals.",
             2,
-            [197, 241, 82],
+            crate::ui::TEAL,
         );
     }
     if progress.cancelling {
-        c.rect(100, 120, 1500, 60, [16, 14, 23]);
-        text(c, 100, 125, b"CANCELLING COPY", 3, [237, 235, 243]);
+        c.rect(100, 120, 1500, 60, crate::ui::PAPER);
+        text(c, 100, 125, b"CANCELLING COPY", 3, crate::ui::INK);
     }
-    c.rect(100, 250, 1000, 30, [16, 14, 23]);
+    c.rect(100, 250, 1000, 30, crate::ui::PAPER);
     number(
         c,
         100,
@@ -109,32 +109,32 @@ pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: boo
         },
     );
     if !progress.scanning {
-        text(c, 360, 250, b"/", 2, [155, 148, 170]);
+        text(c, 360, 250, b"/", 2, crate::ui::MUTED);
         number(c, 400, 250, progress.total);
         if progress.total_items != 0 {
-            c.rect(100, 280, 1000, 24, [16, 14, 23]);
-            text(c, 100, 280, b"ITEMS", 2, [155, 148, 170]);
+            c.rect(100, 280, 1000, 24, crate::ui::PAPER);
+            text(c, 100, 280, b"ITEMS", 2, crate::ui::MUTED);
             number(c, 200, 280, progress.items);
-            text(c, 460, 280, b"/", 2, [155, 148, 170]);
+            text(c, 460, 280, b"/", 2, crate::ui::MUTED);
             number(c, 500, 280, progress.total_items);
         }
     }
-    c.rect(100, 310, 1680, 44, [80, 42, 105]);
+    c.rect(100, 310, 1680, 44, crate::ui::SELECT);
     c.rect(
         102,
         312,
         1676 * progress.percent() / 100,
         40,
-        [197, 241, 82],
+        crate::ui::TEAL,
     );
-    c.rect(100, 390, 200, 30, [16, 14, 23]);
+    c.rect(100, 390, 200, 30, crate::ui::PAPER);
     if progress.scanning {
-        text(c, 100, 390, b"CHECKING...", 2, [155, 148, 170]);
+        text(c, 100, 390, b"CHECKING...", 2, crate::ui::MUTED);
     } else {
         number(c, 100, 390, progress.percent() as u64);
-        text(c, 150, 390, b"%", 2, [155, 148, 170]);
+        text(c, 150, 390, b"%", 2, crate::ui::MUTED);
     }
-    c.rect(100, 700, 260, 44, [80, 42, 105]);
+    c.rect(100, 700, 260, 44, crate::ui::SELECT);
     text(
         c,
         112,
@@ -142,10 +142,10 @@ pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: boo
         if progress.cancelling {
             b"PLEASE WAIT"
         } else {
-            b"CANCEL"
+            b"Cancel"
         },
         2,
-        [237, 235, 243],
+        crate::ui::INK,
     );
 }
 #[cfg(test)]

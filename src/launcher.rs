@@ -1,8 +1,5 @@
 //! Fixed installed application catalog and bounded local launcher state.
-use crate::{
-    account_form::Key,
-    account_screen::{Canvas, text},
-};
+use crate::{account_form::Key, account_screen::Canvas};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
     Files,
@@ -18,17 +15,17 @@ const APPS: [Entry; 3] = [
     Entry {
         app: App::Files,
         name: b"File Explorer",
-        detail: b"BROWSE YOUR PRIVATE FILES",
+        detail: b"Browse your private files",
     },
     Entry {
         app: App::Settings,
         name: b"Account Settings",
-        detail: b"PASSWORDS AND LOCAL ACCOUNTS",
+        detail: b"Passwords and local accounts",
     },
     Entry {
         app: App::Diagnostics,
         name: b"Session Diagnostics",
-        detail: b"CHECK YOUR SESSION AND STORAGE",
+        detail: b"Check your session and storage",
     },
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,93 +177,70 @@ impl Menu {
         Some(Key::Focus(299))
     }
     pub fn render(&self, c: &mut impl Canvas) {
-        let (w, h) = c.size();
-        if w < 1920 || h < 1080 {
-            return;
-        }
+        use crate::ui;
+        let (_, h) = c.size();
         let top = h - 650;
-        c.rect(24, top, 740, 560, [133, 66, 163]);
-        c.rect(26, top + 2, 736, 556, [16, 14, 23]);
-        text(c, 54, top + 25, b"APPLICATIONS", 3, [237, 235, 243]);
-        c.rect(54, top + 75, 680, 55, [61, 48, 75]);
-        text(
+        ui::rounded(c, 24, top + 8, 740, 560, 18, [47, 64, 66]);
+        ui::rounded(c, 24, top, 740, 560, 18, ui::PAPER);
+        ui::label(c, 54, top + 23, b"Applications", 28, ui::INK, 650);
+        ui::rounded(c, 54, top + 75, 680, 55, 10, ui::SIDE);
+        ui::label(
             c,
             74,
-            top + 95,
+            top + 91,
             if self.length == 0 {
-                b"TYPE TO FIND AN APPLICATION"
+                b"Search applications..."
             } else {
                 &self.query[..self.length]
             },
-            2,
-            if self.length == 0 {
-                [155, 148, 170]
-            } else {
-                [237, 235, 243]
-            },
+            20,
+            ui::MUTED,
+            630,
         );
         let (rows, count) = self.matches();
         for (i, index) in rows[..count].iter().enumerate() {
             let entry = &APPS[*index];
             let y = top + 150 + i * 85;
-            c.rect(
+            ui::rounded(
+                c,
                 54,
                 y,
                 680,
                 70,
+                10,
                 if self.focus == Focus::App(i) {
-                    [197, 241, 82]
+                    ui::SELECT
                 } else {
-                    [61, 48, 75]
+                    ui::PAPER
                 },
             );
-            c.rect(56, y + 2, 676, 66, [16, 14, 23]);
-            text(c, 74, y + 12, entry.name, 3, [237, 235, 243]);
-            text(c, 74, y + 47, entry.detail, 2, [155, 148, 170]);
+            if entry.app == App::Files {
+                ui::folder(c, 76, y + 17, 40);
+            } else {
+                ui::document(c, 76, y + 17, 40);
+            }
+            ui::label(c, 135, y + 7, entry.name, 24, ui::INK, 560);
+            ui::label(c, 135, y + 40, entry.detail, 14, ui::MUTED, 560);
         }
         if count == 0 {
-            text(
+            ui::label(
                 c,
-                54,
+                74,
                 top + 175,
-                b"NO MATCHING APPLICATIONS",
-                2,
-                [155, 148, 170],
+                b"No matching applications",
+                20,
+                ui::MUTED,
+                620,
             );
         }
-        c.rect(
-            54,
-            top + 395,
-            680,
-            50,
-            if self.focus == Focus::Lock {
-                [197, 241, 82]
-            } else {
-                [133, 66, 163]
-            },
-        );
-        c.rect(56, top + 397, 676, 46, [16, 14, 23]);
-        text(c, 74, top + 412, b"LOCK", 2, [237, 235, 243]);
-        c.rect(
+        ui::button(c, 54, top + 395, 680, b"Lock", self.focus == Focus::Lock);
+        ui::button(
+            c,
             54,
             top + 470,
             680,
-            50,
-            if self.focus == Focus::SignOut {
-                [197, 241, 82]
-            } else {
-                [133, 66, 163]
-            },
-        );
-        c.rect(56, top + 472, 676, 46, [16, 14, 23]);
-        text(c, 74, top + 487, b"SIGN OUT", 2, [237, 235, 243]);
-        text(
-            c,
-            54,
-            top + 535,
-            b"ENTER TO OPEN. ESC TO CLOSE.",
-            2,
-            [155, 148, 170],
+            b"Sign out",
+            self.focus == Focus::SignOut,
         );
     }
 }

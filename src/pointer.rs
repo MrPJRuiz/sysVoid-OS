@@ -76,9 +76,9 @@ impl Pointer {
                         self.x + col,
                         self.y + row,
                         if col == 0 || col == row / 2 {
-                            [197, 241, 82]
+                            [38, 48, 53]
                         } else {
-                            [245, 243, 250]
+                            [250, 249, 246]
                         },
                     );
                 }
@@ -101,19 +101,7 @@ pub fn hit(page: Page, x: usize, y: usize, w: usize, h: usize) -> Option<Key> {
         return None;
     }
     if page == Page::Session {
-        if inside(x, y, 90, 265, 700, 260) {
-            return Some(Key::Focus(0));
-        }
-        if inside(x, y, 90, 590, 700, 220) {
-            return Some(Key::Focus(1));
-        }
-        if inside(x, y, 90, 850, 700, 100) {
-            return Some(Key::Focus(2));
-        }
-        if inside(x, y, w - 350, h - 80, 350, 80) {
-            return Some(Key::Escape);
-        }
-        return None;
+        return crate::desktop::Desktop::new().hit(x, y, w, h);
     }
     let left = w / 2 + 130;
     let top = (h - 800) / 2;
@@ -146,18 +134,12 @@ mod tests {
         assert_eq!(hit(Page::Setup, 1100, 380, 1920, 1080), Some(Key::Focus(0)));
         assert_eq!(hit(Page::Login, 1100, 620, 1920, 1080), None);
         assert_eq!(hit(Page::Setup, 1100, 800, 1920, 1080), Some(Key::Enter));
+        assert_eq!(hit(Page::Session, 150, 300, 1920, 1080), None);
         assert_eq!(
-            hit(Page::Session, 150, 300, 1920, 1080),
-            Some(Key::Focus(0))
-        );
-        assert_eq!(
-            hit(Page::Session, 150, 650, 1920, 1080),
+            hit(Page::Session, 300, 1040, 1920, 1080),
             Some(Key::Focus(1))
         );
-        assert_eq!(
-            hit(Page::Session, 1800, 1040, 1920, 1080),
-            Some(Key::Escape)
-        );
+        assert_eq!(hit(Page::Session, 1800, 1040, 1920, 1080), None);
         assert_eq!(hit(Page::Setup, usize::MAX, 0, 1920, 1080), None);
     }
 }
