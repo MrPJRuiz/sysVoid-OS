@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ESP_BYTES = 8 * 1024 * 1024
 
 
-def build_iso(efi: Path, program: Path, output: Path) -> None:
+def build_iso(efi: Path, program: Path, output: Path, *, readme: str | None = None) -> None:
     if not efi.is_file() or not program.is_file():
         raise SystemExit("Build the kernel and boot-check ELF first. See README.md.")
     for executable in ("mformat", "mmd", "mcopy", "xorriso"):
@@ -42,7 +42,7 @@ def build_iso(efi: Path, program: Path, output: Path) -> None:
         shutil.copyfile(efi, media / "EFI" / "BOOT" / "BOOTX64.EFI")
         shutil.copyfile(program, media / "EFI" / "SYSVOID" / "BOOTCHK.ELF")
         (media / "README.TXT").write_text(
-            "sysVoid OS x86-64 UEFI developer preview\n"
+            readme if readme is not None else "sysVoid OS x86-64 UEFI developer preview\n"
             "Boot this image in a VM to run the kernel and userspace diagnostics.\n"
             "This image makes no changes to host disks.\n"
             "Project: https://github.com/MrPJRuiz/sysVoid-OS\n",
