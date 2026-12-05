@@ -11,6 +11,17 @@ use crate::{
     serial,
 };
 
+#[cfg(feature = "account-ui-self-test")]
+static READ_COMMANDS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "account-ui-self-test")]
+static READ_SECTORS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "account-ui-self-test")]
+pub fn read_metrics() -> (u64, u64) {
+    (
+        READ_COMMANDS.load(Ordering::Relaxed),
+        READ_SECTORS.load(Ordering::Relaxed),
+    )
+}
 const CAP: usize = 0x00;
 const INTMS: usize = 0x0c;
 const CC: usize = 0x14;
@@ -110,6 +121,11 @@ impl Queue {
                 if status as u16 != id || status >> 17 != 0 {
                     return Err(b"command completion reported an error");
                 }
+                #[cfg(feature = "account-ui-self-test")]
+                if self.id == 1 && cmd[0] & 0xff == 0x02 {
+                    READ_COMMANDS.fetch_add(1, Ordering::Relaxed);
+                    READ_SECTORS.fetch_add(u64::from(cmd[12] & 0xffff) + 1, Ordering::Relaxed);
+                }
                 return Ok(());
             }
             if registers.read(CSTS) & 2 != 0 {
@@ -156,6 +172,27 @@ impl BlockIo<'_> {
     fn read(&mut self, lba: u64, block: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static [u8]> {
         self.transfer(0x02, lba)?; // NVM Read.
         for (index, byte) in block.iter_mut().enumerate() {
+            *byte = read_byte(self.data, index);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "ext4-mutation-self-test")]
+    fn read_page(&mut self, lba: u64, page: &mut [u8; PAGE_SIZE]) -> Result<(), &'static [u8]> {
+        const SECTORS: u64 = (PAGE_SIZE / BLOCK_SIZE) as u64;
+        if lba.checked_add(SECTORS).is_none_or(|end| end > self.blocks) {
+            return Err(b"NVMe page read exceeds namespace");
+        }
+        let mut payload = command(
+            0x02,
+            NAMESPACE,
+            self.data.address(),
+            lba as u32,
+            (lba >> 32) as u32,
+        );
+        payload[12] = (SECTORS - 1) as u32;
+        self.queue.submit(self.registers, payload)?;
+        for (index, byte) in page.iter_mut().enumerate() {
             *byte = read_byte(self.data, index);
         }
         Ok(())
@@ -938,6 +975,16 @@ impl ext4::write::Device for MountedNvme<'_, '_> {
         }
         self.io.read(self.partition.first + lba, out)
     }
+    fn read_page(&mut self, block: u64, out: &mut [u8; 4096]) -> Result<(), &'static [u8]> {
+        if block
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(8))
+            .is_none_or(|end| end > self.sectors())
+        {
+            return Err(b"filesystem page read exceeds partition");
+        }
+        self.io.read_page(self.partition.first + block * 8, out)
+    }
     fn write_page(&mut self, block: u64, data: &[u8; 4096]) -> Result<(), &'static [u8]> {
         if block
             .checked_add(1)
@@ -1001,7 +1048,8 @@ fn verify_mutations(
         partition: root,
         trim_limit,
     };
-    let mut fs = ext4::write::Filesystem::open(&mut mounted)?;
+    let mut cached = crate::block_cache::Cached::new(&mut mounted);
+    let mut fs = ext4::write::Filesystem::open(&mut cached)?;
     const NOW: u32 = 1_796_342_400;
     {
         let mut mount = crate::access::Mount::new(&mut fs, false);
@@ -1265,7 +1313,7 @@ fn verify_mutations(
     fs.sync()?;
     drop(fs);
     {
-        let mut readonly = ext4::write::Filesystem::open_read_only(&mut mounted)?;
+        let mut readonly = ext4::write::Filesystem::open_read_only(&mut cached)?;
         if !readonly.is_read_only() || readonly.len(b"SYSVOID.TXT")? != 8193 {
             return Err(b"native read-only remount failed");
         }
@@ -1276,6 +1324,7 @@ fn verify_mutations(
             return Err(b"native session weakened a read-only filesystem");
         }
     }
+    drop(cached);
     check_scratch(io, scratch, &[0x69; 512])?;
     serial::write(
         b"sysVoid: journaled create mkdir grow rename read truncate unlink rmdir passed\r\n",
@@ -1352,7 +1401,8 @@ fn verify_file_calls(
         partition: root,
         trim_limit,
     };
-    let mut fs = ext4::write::Filesystem::open(&mut device)?;
+    let mut cached = crate::block_cache::Cached::new(&mut device);
+    let mut fs = ext4::write::Filesystem::open(&mut cached)?;
     const NOW: u32 = 1_796_342_400;
     {
         let mut mount = crate::access::Mount::new(&mut fs, false);
@@ -1439,7 +1489,8 @@ fn verify_file_calls(
         fs.remove(b"system/accounts/storage-probe", NOW)?;
         fs.sync()?;
         drop(fs);
-        ext4::write::Filesystem::open_read_only(&mut device)?;
+        ext4::write::Filesystem::open_read_only(&mut cached)?;
+        drop(cached);
         check_scratch(io, scratch, &[0x69; 512])?;
         Ok(())
     }

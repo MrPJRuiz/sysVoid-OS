@@ -23,6 +23,8 @@ mod account_ui_boot;
 #[cfg(feature = "ext4-mutation")]
 #[allow(dead_code)]
 mod accounts;
+#[cfg(feature = "ext4-mutation-self-test")]
+mod block_cache;
 #[cfg(not(feature = "exception-self-test"))]
 mod boot_file;
 #[cfg(all(

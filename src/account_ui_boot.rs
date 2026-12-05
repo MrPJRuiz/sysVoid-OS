@@ -118,6 +118,10 @@ pub fn run<D: Device>(
                             action,
                             crate::explorer::Action::None | crate::explorer::Action::Redraw
                         ) {
+                            let mut io_start = None;
+                            let mut transfer_started = 0;
+                            let mut transfer_bytes = 0;
+                            let mut checkpoint = 0;
                             let mut last_progress = None;
                             let mut last_paint = 0;
                             let mut advanced = false;
@@ -126,6 +130,13 @@ pub fn run<D: Device>(
                                 |access| browser.perform_with_progress(access, action, now, |progress| {
                                     let state = (progress.completed, progress.cancelling, progress.scanning);
                                     let stamp = clock.milliseconds()?;
+                                    if io_start.is_none() { io_start=Some(crate::nvme::read_metrics()); transfer_started=stamp; }
+                                    transfer_bytes=transfer_bytes.max(progress.total);
+                                    if !progress.scanning && !progress.cancelling && progress.percent()/25 > checkpoint {
+                                        checkpoint=progress.percent()/25;
+                                        serial::write(b"sysVoid: transfer checkpoint bytes="); serial::write_hex(progress.completed);
+                                        serial::write(b" elapsed_ms="); serial::write_hex(stamp-transfer_started); serial::write(b"\r\n");
+                                    }
                                     if last_progress.is_none()
                                         || last_progress.is_some_and(|p: (u64,bool,bool)| p.1 != progress.cancelling || p.2 != progress.scanning)
                                         || !progress.scanning && !progress.cancelling && progress.percent() == 100
@@ -163,6 +174,20 @@ pub fn run<D: Device>(
                                     Ok(true)
                                 }),
                             )?;
+                            if let Some((reads, sectors)) = io_start {
+                                let end = crate::nvme::read_metrics();
+                                serial::write(b"sysVoid: transfer metrics bytes=");
+                                serial::write_hex(transfer_bytes);
+                                serial::write(b" elapsed_ms=");
+                                serial::write_hex(
+                                    clock.milliseconds()?.saturating_sub(transfer_started),
+                                );
+                                serial::write(b" reads=");
+                                serial::write_hex(end.0 - reads);
+                                serial::write(b" sectors=");
+                                serial::write_hex(end.1 - sectors);
+                                serial::write(b"\r\n");
+                            }
                             serial::write(if browser.operation_cancelled() {
                                 b"sysVoid: explorer copy cancelled\r\n"
                             } else if browser.operation_completed() {

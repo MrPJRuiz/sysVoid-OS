@@ -298,16 +298,22 @@ copy staging may contain only original directory names and correct file prefixes
 
 The --folder-transfers native harness extends --cross-folder with successful
 small nested-folder copies/moves, empty-directory checks, and cancellation of a
-folder containing a 4 MiB binary through actual USB input. Whole-file content is
-checked independently after shutdown. A prior full 4 MiB folder-copy run exceeded
-the harness's 60-second completion wait under QEMU TCG; full large-folder native
-completion throughput remains unqualified. Hosted 4 MiB completion and native
-large-folder cancellation pass; these results are not physical-hardware performance
-qualification.
+folder containing a 4 MiB binary through actual USB input. Add --large-folder to
+copy a tree containing a 4 MiB + 123 byte binary to Documents and move the
+original to Downloads. Whole-file content in both trees is independently checked
+after shutdown. The original 60-second completion deadline remains the default;
+--transfer-timeout permits diagnostic observations without changing that default.
 
-Whole-folder qualification passed 38 shared Rust tests, the focused folder suite
-with its complete 4 MiB hosted copy and 36 interrupted transfer/cleanup cases,
-file-copy/cancellation regressions, read-only preservation, and the native USB
-small-tree copy/move plus large-tree cancellation workflow across two account boots.
-The large native completion timeout described above remains an open performance
-qualification item.
+A prior full large-tree run exceeded that deadline. Investigation showed repeated
+sector-sized metadata reads rather than a stalled transfer. Native page reads and
+a bounded 16-page read cache reduced the measured full-copy wall time to 8.939
+seconds under QEMU TCG. The uncached diagnostic run reached roughly half the
+bytes after 165 seconds and did not complete within 180 seconds. These emulator
+observations qualify this fixture's completion, not physical-hardware throughput.
+See [read performance and cache invariants](storage-read-performance.md).
+
+The read-cache qualification passed 43 shared Rust tests, all 19 quick hosted
+storage suites (including the 100 MB streaming copy and 36 interrupted folder
+transfer/cleanup cases), three native storage cases, and the native USB workflow
+across two account boots. Native verification includes the complete large tree,
+small transfers, cancellation, moves, outside-partition preservation and e2fsck.

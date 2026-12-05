@@ -1,7 +1,7 @@
 //! Trusted host-only scenario driver; task IDs/credentials are not a syscall ABI.
 use super::*;
 use access::{Access, Credentials, Mount, OpenMode, Seek};
-pub fn run(fs: &mut Filesystem<'_, Disk>, script: &str, read_only: bool) -> Result<()> {
+pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, script: &str, read_only: bool) -> Result<()> {
     let script = std::fs::read_to_string(script).map_err(|_| &b"test script read failed"[..])?;
     let mut mount = Mount::new(fs, read_only);
     let mut descriptors = BTreeMap::new();
@@ -41,8 +41,8 @@ pub fn run(fs: &mut Filesystem<'_, Disk>, script: &str, read_only: bool) -> Resu
     }
     Ok(())
 }
-fn command(
-    fs: &mut Access<'_, '_, '_, Disk>,
+fn command<D: Device>(
+    fs: &mut Access<'_, '_, '_, D>,
     names: &mut BTreeMap<String, u64>,
     args: &[&str],
 ) -> Result<()> {

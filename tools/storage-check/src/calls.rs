@@ -70,7 +70,7 @@ fn call(
 ) -> Reply {
     service.call(task, memory, Request { operation, args })
 }
-pub fn run(fs: &mut Filesystem<'_, Disk>) -> Result<()> {
+pub fn run<D: Device>(fs: &mut Filesystem<'_, D>) -> Result<()> {
     let mut memory = Memory::new();
     let mut mount = access::Mount::new(fs, false);
     crate::storage_setup::prepare(&mut mount, 1_796_342_400)?;

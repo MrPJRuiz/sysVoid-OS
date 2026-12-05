@@ -22,11 +22,14 @@ def main():
     p.add_argument('--copy-cancel',action='store_true')
     p.add_argument('--cross-folder',action='store_true')
     p.add_argument('--folder-transfers',action='store_true')
+    p.add_argument('--large-folder',action='store_true')
+    p.add_argument('--transfer-timeout',type=float,default=60)
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
+    if args.large_folder:args.folder_transfers=True
     if args.folder_transfers:args.cross_folder=True
     if args.cross_folder:args.copy_cancel=True
     if args.copy_cancel:args.stream_copy=True
@@ -77,13 +80,14 @@ def main():
                                 if 'error'in result:raise RuntimeError(result)
                                 return result
                     qmp('qmp_capabilities')
-                    def wait(marker,count=1):
-                        deadline=time.monotonic()+60
+                    def wait(marker,count=1,timeout=60):
+                        deadline=time.monotonic()+timeout
                         while time.monotonic()<deadline:
                             data=log.read_bytes()if log.exists()else b''
                             if data.count(marker)>=count:return
                             if b'CPU exception vector='in data or b'file syscall test failed:'in data:raise RuntimeError(data.decode())
                             time.sleep(.05)
+                        qmp('screendump',{'filename':str(captures/'timeout.ppm')})
                         raise RuntimeError('Timed out waiting for '+repr(marker)+'\n'+data.decode())
                     def key(name):
                         qmp('send-key',{'keys':[{'type':'qcode','data':part} for part in name.split('+')],'hold-time':15});time.sleep(.09)
@@ -168,9 +172,9 @@ def main():
                                 # Return from binary preview to home, then Downloads.
                                 key('home');time.sleep(.25);key('down');key('ret');time.sleep(.25)
                             completed=0
-                            def done():
+                            def done(timeout=60):
                                 nonlocal completed
-                                completed+=1;wait(b'explorer operation completed',completed)
+                                completed+=1;wait(b'explorer operation completed',completed,timeout)
                             # Creation and copy through real USB pointer buttons.
                             click(490,285);text('work');click(200,720);done();capture('explorer-created-folder')
                             click(200,285);text('draft');key('ret');done()
@@ -216,7 +220,9 @@ def main():
                                 click(200,720);done();capture('cross-folder-move-completed')
                             if args.folder_transfers and reboot:
                                 choose_home('Tree');click(1100,285);click(1100,440)
-                                capture('folder-copy-picker');click(200,720);done();capture('folder-copy-complete')
+                                capture('folder-copy-picker');started=time.monotonic();click(200,720);done(args.transfer_timeout);elapsed=time.monotonic()-started;capture('folder-copy-complete')
+                                print(f'PASS: native folder copy wall_seconds={elapsed:.3f}, large={args.large_folder}',flush=True)
+                                print('\n'.join(line for line in log.read_text().splitlines()if 'transfer metrics'in line or 'transfer checkpoint'in line),flush=True)
                                 choose_home('Tree');click(1120,235);click(1100,460)
                                 capture('folder-move-picker');click(200,720);done();capture('folder-move-complete')
                                 choose_home('CancelTree');click(1100,285);text('CancelledTree')
@@ -279,7 +285,7 @@ def main():
                 run(str(account_binary),str(root),'stat','home/1001/welcome.txt',ok=(1,))
             if args.folder_transfers and reboot:
                 for folder in ('Documents','Downloads'):
-                    for suffix,size in [('note.txt',31),('Nested/data.bin',8209),('Nested/empty',0)]:
+                    for suffix,size in [('note.txt',31),('Nested/data.bin',8209),('Nested/empty',0)]+([('Nested/progress.bin',4*1024*1024+123)]if args.large_folder else []):
                         transferred=work/'folder-member.bin'
                         run('debugfs','-R',f'dump /home/1001/{folder}/Tree/{suffix} {transferred}',str(root))
                         seed=11 if suffix.endswith('progress.bin')else 1001
@@ -297,6 +303,7 @@ def main():
                 if args.copy_cancel:run(str(account_binary),str(root),'copy-ui-fixture')
                 if args.folder_transfers:
                     run(str(account_binary),str(root),'tree-transfer-fixture');run(str(account_binary),str(root),'tree-ui-fixture')
+                    if args.large_folder:run(str(account_binary),str(root),'tree-ui-large-fixture')
                 with disk.open('r+b')as target:
                     target.seek(EXT4_START*512);target.write(root.read_bytes())
             if args.desktop:

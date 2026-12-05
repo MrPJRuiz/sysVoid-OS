@@ -10,6 +10,8 @@ mod account_form;
 mod account_screen;
 #[path = "../../../src/accounts.rs"]
 mod accounts;
+#[path = "../../../src/block_cache.rs"]
+mod block_cache;
 #[path = "calls.rs"]
 mod calls;
 mod cross_folder;
@@ -135,12 +137,13 @@ impl Device for Disk {
     }
 }
 fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
+    let mut cached = block_cache::Cached::new(disk);
     let read_only = args.first().is_some_and(|s| s.ends_with("-ro"))
         || (args.first().is_some_and(|s| s == "as") && args.get(5).is_some_and(|s| s == "ro"));
     let mut fs = if read_only {
-        Filesystem::open_read_only(disk)?
+        Filesystem::open_read_only(&mut cached)?
     } else {
-        Filesystem::open(disk)?
+        Filesystem::open(&mut cached)?
     };
     if args.first().is_some_and(|s| s == "as") {
         return access_operation(&mut fs, &args[1..]);
@@ -197,11 +200,13 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
                 }
             }
         }
-        "tree-ui-fixture" | "tree-big-fixture" => {
+        "tree-ui-fixture" | "tree-big-fixture" | "tree-ui-large-fixture" => {
             let (path, uid): (&[u8], u32) = if args[0] == "tree-ui-fixture" {
                 fs.create(b"home/1001/CancelTree", true, 1001, 1001, 0o700, now)?;
                 fs.create(b"home/1001/CancelTree/Nested", true, 1001, 1001, 0o700, now)?;
                 (b"home/1001/CancelTree/Nested/progress.bin", 1001)
+            } else if args[0] == "tree-ui-large-fixture" {
+                (b"home/1001/Tree/Nested/progress.bin", 1001)
             } else {
                 (b"home/1000/Tree/Nested/progress.bin", 1000)
             };
@@ -539,7 +544,7 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
     }
     Ok(())
 }
-fn access_operation(fs: &mut Filesystem<'_, Disk>, args: &[String]) -> Result<()> {
+fn access_operation<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()> {
     let parse = |s: &str| s.parse::<u32>().map_err(|_| &b"invalid test identity"[..]);
     let uid = parse(&args[0])?;
     let gid = parse(&args[1])?;
