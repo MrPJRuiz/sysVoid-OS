@@ -32,13 +32,15 @@ and 0700 for directories, owned by the live account. Existing destination names
 are always refused, including rename targets.
 
 Rename stays in the current directory. Copy streams regular files, including
-binary files, into the current directory with a fixed 4096-byte data buffer.
+binary files, into the selected destination with a fixed 4096-byte data buffer.
 There is no 64 KiB Explorer size cap. File size and free space remain subject to
 the underlying filesystem. Copy and Move use a home-confined destination-folder
-picker. Recursive folder transfers and cross-filesystem transfers are not implemented.
-The first chunk is read before creating staging, so unreadable sources leave no
-artifact. Subsequent chunks are read and written through the authenticated access
-gate into private mode-0600 .sysvoid-copy.part. After all journaled writes are
+picker. Recursive folder copies and whole-folder moves are supported within this filesystem;
+cross-filesystem transfers are not implemented.
+Individual-file copies read the first chunk before creating staging; folder
+copies preflight the complete tree first. Unreadable sources therefore leave no
+artifact. Subsequent chunks pass through the authenticated access gate into
+private .sysvoid-copy.part staging: a mode-0600 file or mode-0700 folder tree. After all journaled writes are
 durable, staging is atomically renamed to the requested destination. The final name is never published
 with partial contents. A power loss or write failure may leave the staging file;
 a subsequent copy refuses to overwrite it. The user can inspect, rename or
@@ -181,7 +183,7 @@ The original is unchanged, the final name is absent and successful cancellation
 leaves no partial file. Cleanup shows a cancelling state. A cleanup I/O failure or
 controller/input error propagates and poisons the authority for recovery; an
 uncertain failure does not trigger a blind rollback or claim successful cancel.
-Automatic partial-copy resumption and recursive folder transfers remain
+Automatic partial-copy resumption and cross-filesystem transfers remain
 subsequent work.
 
     python scripts/check_copy_control.py --quick
@@ -224,12 +226,12 @@ chosen destination directory. Completed bytes are published only by the final
 atomic rename. Successful cancellation removes destination staging; source data
 is unchanged. Existing destination names are refused.
 
-Move currently handles regular files within this one filesystem. It uses one
+Move handles regular files and qualified directory trees within this one filesystem. It uses one
 journaled rename, preserving file bytes, owner, mode and size without a copy or
 unlink sequence. Permission checks apply to both parents; a read-only mount,
 collision or same-path destination leaves the source in place. It cannot move
-files outside the account home. Whole-directory moves and recursive copies need
-additional subtree path/depth qualification and remain unavailable in this UI.
+files outside the account home. Directory transfers additionally qualify every
+nested source and resulting destination path before performing mutations.
 
     python scripts/check_cross_folder.py --quick
 
@@ -248,3 +250,64 @@ suite with 24 sampled interruptions, read-only byte preservation, copy/progress
 regressions and the complete native USB workflow across two account boots.
 Native checks independently verify the new Documents copy and Downloads move
 and the absence of the moved original after shutdown.
+
+## Whole-folder transfer qualification
+
+Folder Copy To and Move use the same destination picker as files. Preflight walks
+the complete source tree, checks all resulting final and staging paths against
+the existing 1024-byte/16-component filesystem limits, and rejects self/descendant
+destinations. Copies check read access to every file before creating staging.
+Both operations require read/search access to directories for qualification.
+Symlinks and special entry types are refused. Preflight is cancellable and makes
+no writes. File sizes remain subject to the underlying writer; the Explorer has
+no small-file or item-count cap. Byte/item totals use checked arithmetic.
+
+Folder copies build a complete private mode-0700 staging tree in the destination
+parent, streaming one file at a time through a fixed 4096-byte data buffer. Files
+are created mode 0600 under the signed-in identity. Empty files and directories
+are preserved; hard-linked files become independent copies. Sparse data is
+materialized, and extended metadata is not cloned. Only the final journaled
+rename publishes the finished tree. No source node is removed or changed.
+A failure leaves private staging for recovery and explicit cleanup; it does not
+publish a partial folder or blindly roll back uncertain I/O.
+
+Explicit cancellation after successful I/O removes the staged subtree in
+postorder, with depth and cleanup work bounded by the preflight result. Progress
+shows a scanning phase, copied byte and item counts, and a cancelling phase.
+The percentage combines byte work with per-item work so empty trees still
+advance. Directory traversal uses fixed-size depth/cursor state rather than a
+manifest that grows with file count. Cleanup continues polling input for pointer
+movement but cannot itself be cancelled midway; an input/device or filesystem
+error stops it and poisons the authority for recovery.
+
+Folder moves retain a single atomic rename after qualification, preserving the
+whole tree and its metadata. There is no copy/delete sequence. Deepening or
+lengthening a path past the filesystem profile is refused before the move.
+Existing destinations are never merged or replaced.
+
+    python scripts/check_tree_transfers.py --quick
+
+The hosted suite checks two identities, empty nodes, nested binary bytes,
+permissions, cycles, destination depth overflow, collisions, monotonic progress,
+and cancellation during scanning, after mkdir, during file data and at final
+publication. It independently verifies a complete tree copy containing a 4 MiB
+binary. Its quick mode samples 36 interrupted copy/move/cancellation cases across
+cached and write-through media, comparing native recovery to e2fsck. An interrupted
+move must retain exactly one complete tree at the old or new path. Incomplete
+copy staging may contain only original directory names and correct file prefixes.
+
+The --folder-transfers native harness extends --cross-folder with successful
+small nested-folder copies/moves, empty-directory checks, and cancellation of a
+folder containing a 4 MiB binary through actual USB input. Whole-file content is
+checked independently after shutdown. A prior full 4 MiB folder-copy run exceeded
+the harness's 60-second completion wait under QEMU TCG; full large-folder native
+completion throughput remains unqualified. Hosted 4 MiB completion and native
+large-folder cancellation pass; these results are not physical-hardware performance
+qualification.
+
+Whole-folder qualification passed 38 shared Rust tests, the focused folder suite
+with its complete 4 MiB hosted copy and 36 interrupted transfer/cleanup cases,
+file-copy/cancellation regressions, read-only preservation, and the native USB
+small-tree copy/move plus large-tree cancellation workflow across two account boots.
+The large native completion timeout described above remains an open performance
+qualification item.

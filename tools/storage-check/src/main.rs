@@ -37,6 +37,7 @@ mod recycle_checks;
 mod splash;
 #[path = "../../../src/storage_setup.rs"]
 mod storage_setup;
+mod tree_transfers;
 #[path = "../../../src/usb/hid.rs"]
 mod usb_hid;
 #[path = "../../../src/usb/ring.rs"]
@@ -194,6 +195,68 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
                         now,
                     )?;
                 }
+            }
+        }
+        "tree-ui-fixture" | "tree-big-fixture" => {
+            let (path, uid): (&[u8], u32) = if args[0] == "tree-ui-fixture" {
+                fs.create(b"home/1001/CancelTree", true, 1001, 1001, 0o700, now)?;
+                fs.create(b"home/1001/CancelTree/Nested", true, 1001, 1001, 0o700, now)?;
+                (b"home/1001/CancelTree/Nested/progress.bin", 1001)
+            } else {
+                (b"home/1000/Tree/Nested/progress.bin", 1000)
+            };
+            fs.create(path, false, uid, uid, 0o600, now)?;
+            let data: Vec<u8> = (0..4096).map(|i| ((i * 37 + 11) % 256) as u8).collect();
+            for index in 0..1025 {
+                let chunk = if index == 1024 {
+                    &data[..123]
+                } else {
+                    &data[..]
+                };
+                fs.write_at(path, (index * 4096) as u64, chunk, now)?;
+            }
+        }
+        "tree-transfer-fixture" => {
+            for uid in [1000, 1001] {
+                let home = format!("home/{uid}");
+                for name in ["Tree", "Tree/Nested", "Tree/EmptyDir", "Unreadable", "Deep"] {
+                    fs.create(
+                        format!("{home}/{name}").as_bytes(),
+                        true,
+                        uid,
+                        uid,
+                        0o700,
+                        now,
+                    )?;
+                }
+                for (name, size, owner) in [
+                    ("Tree/note.txt", 31, uid),
+                    ("Tree/Nested/data.bin", 8209, uid),
+                    ("Tree/Nested/empty", 0, uid),
+                    ("Unreadable/private", 17, 0),
+                ] {
+                    let path = format!("{home}/{name}");
+                    fs.create(path.as_bytes(), false, owner, owner, 0o600, now)?;
+                    let data: Vec<u8> = (0..size)
+                        .map(|i| ((i * 37 + uid as usize) % 256) as u8)
+                        .collect();
+                    for (index, chunk) in data.chunks(4096).enumerate() {
+                        fs.write_at(path.as_bytes(), (index * 4096) as u64, chunk, now)?;
+                    }
+                }
+                let mut deep = format!("{home}/Deep");
+                for _ in 0..12 {
+                    deep.push_str("/d");
+                    fs.create(deep.as_bytes(), true, uid, uid, 0o700, now)?;
+                }
+                fs.create(
+                    format!("{deep}/last").as_bytes(),
+                    false,
+                    uid,
+                    uid,
+                    0o600,
+                    now,
+                )?;
             }
         }
         "cross-folder-fixture" => {

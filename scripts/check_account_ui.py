@@ -21,11 +21,13 @@ def main():
     p.add_argument('--stream-copy',action='store_true')
     p.add_argument('--copy-cancel',action='store_true')
     p.add_argument('--cross-folder',action='store_true')
+    p.add_argument('--folder-transfers',action='store_true')
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
+    if args.folder_transfers:args.cross_folder=True
     if args.cross_folder:args.copy_cancel=True
     if args.copy_cancel:args.stream_copy=True
     if args.stream_copy:args.recycle=True
@@ -95,14 +97,15 @@ def main():
                         qmp('input-send-event',{'events':[{'type':'btn','data':{'down':False,'button':'left'}}]});time.sleep(.12)
                     def open_row(x,y):
                         click(x,y);click(810,235)
-                    def choose_home(name):
-                        key('home');time.sleep(.25)
+                    def choose_home(name,parent=None):
+                        if parent is None:key('home');time.sleep(.25)
+                        else:choose_home(parent);key('ret');time.sleep(.25)
                         qmp('stop')
                         try:
                             snapshot=work/'selection.img'
                             with disk.open('rb')as source,snapshot.open('wb')as output:
                                 source.seek(EXT4_START*512);output.write(source.read(EXT4_SECTORS*512))
-                            names=[line.split(' ',2)[2]for line in run(str(account_binary),str(snapshot),'list','home/1001').stdout.splitlines()]
+                            names=[line.split(' ',2)[2]for line in run(str(account_binary),str(snapshot),'list','home/1001'+('/'+parent if parent else '')).stdout.splitlines()]
                             names=[item for item in names if item not in ('.','..','.recycle')]
                             index=names.index(name)
                         finally:qmp('cont')
@@ -189,8 +192,7 @@ def main():
                             click(1400,285);click(200,720);done();capture('recycle-permanently-deleted')
                             if args.stream_copy and reboot:
                                 # Real 65,537-byte copy through native NVMe and USB.
-                                key('home');time.sleep(.25);click(650,235)
-                                click(200,640);click(1100,285);text('streamed');key('ret');done();capture('stream-copy-completed')
+                                choose_home('large.bin');click(1100,285);text('streamed');key('ret');done();capture('stream-copy-completed')
                             if args.copy_cancel and reboot:
                                 for attempt in range(2):
                                     choose_home('progress.bin');click(1100,285);text('cancelledkey'if attempt==0 else 'cancelledmouse')
@@ -212,6 +214,17 @@ def main():
                                 choose_home('welcome.txt');click(1120,235)
                                 click(1100,460);capture('move-destination-picker')
                                 click(200,720);done();capture('cross-folder-move-completed')
+                            if args.folder_transfers and reboot:
+                                choose_home('Tree');click(1100,285);click(1100,440)
+                                capture('folder-copy-picker');click(200,720);done();capture('folder-copy-complete')
+                                choose_home('Tree');click(1120,235);click(1100,460)
+                                capture('folder-move-picker');click(200,720);done();capture('folder-move-complete')
+                                choose_home('CancelTree');click(1100,285);text('CancelledTree')
+                                click(1100,405);click(1100,460)
+                                advanced=log.read_bytes().count(b'explorer copy advanced')
+                                key('ret');wait(b'explorer copy advanced',advanced+1);capture('folder-copy-progress');key('esc')
+                                wait(b'explorer copy cancelled',3);capture('folder-copy-cancelled')
+                                assert log.read_bytes().count(b'explorer operation completed')==completed
                             assert b'account UI unavailable'not in log.read_bytes()
                         click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
@@ -264,11 +277,26 @@ def main():
                     run('debugfs','-R',f'dump /home/1001/{folder}/welcome.txt {transferred}',str(root))
                     assert transferred.read_bytes()==b'Private welcome for user 1001.\n'
                 run(str(account_binary),str(root),'stat','home/1001/welcome.txt',ok=(1,))
+            if args.folder_transfers and reboot:
+                for folder in ('Documents','Downloads'):
+                    for suffix,size in [('note.txt',31),('Nested/data.bin',8209),('Nested/empty',0)]:
+                        transferred=work/'folder-member.bin'
+                        run('debugfs','-R',f'dump /home/1001/{folder}/Tree/{suffix} {transferred}',str(root))
+                        seed=11 if suffix.endswith('progress.bin')else 1001
+                        assert transferred.read_bytes()==bytes((i*37+seed)%256 for i in range(size))
+                    run(str(account_binary),str(root),'stat',f'home/1001/{folder}/Tree/EmptyDir')
+                original=work/'cancel-tree-original.bin'
+                run('debugfs','-R',f'dump /home/1001/CancelTree/Nested/progress.bin {original}',str(root))
+                assert original.read_bytes()==bytes((i*37+11)%256 for i in range(4*1024*1024+123))
+                for name in ('Tree','Downloads/CancelledTree','Downloads/.sysvoid-copy.part','Documents/.sysvoid-copy.part'):
+                    run(str(account_binary),str(root),'stat','home/1001/'+name,ok=(1,))
             if not reboot and not args.desktop_abort and not args.usb_disconnect:
                 run(str(account_binary),str(root),'accounts-test','create')
                 if args.explorer:run(str(account_binary),str(root),'explorer-fixture')
                 if args.stream_copy:run(str(account_binary),str(root),'explorer-mutation-fixture')
                 if args.copy_cancel:run(str(account_binary),str(root),'copy-ui-fixture')
+                if args.folder_transfers:
+                    run(str(account_binary),str(root),'tree-transfer-fixture');run(str(account_binary),str(root),'tree-ui-fixture')
                 with disk.open('r+b')as target:
                     target.seek(EXT4_START*512);target.write(root.read_bytes())
             if args.desktop:

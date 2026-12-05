@@ -124,38 +124,37 @@ pub fn run<D: Device>(
                             authority.with_access(
                                 session.as_ref().ok_or(&b"explorer session missing"[..])?,
                                 |access| browser.perform_with_progress(access, action, now, |progress| {
-                                    let state = (progress.completed, progress.cancelling);
+                                    let state = (progress.completed, progress.cancelling, progress.scanning);
                                     let stamp = clock.milliseconds()?;
                                     if last_progress.is_none()
-                                        || progress.cancelling
-                                        || progress.completed == progress.total
-                                        || last_progress == Some((0, false)) && progress.completed > 0
+                                        || last_progress.is_some_and(|p: (u64,bool,bool)| p.1 != progress.cancelling || p.2 != progress.scanning)
+                                        || !progress.scanning && !progress.cancelling && progress.percent() == 100
+                                        || last_progress == Some((0, false, false)) && progress.completed > 0
                                         || stamp.saturating_sub(last_paint) >= 100 {
                                         last_paint = stamp;
                                         #[cfg(feature = "usb-input-self-test")]
                                         pointer.hide(display);
-                                        crate::explorer::render_progress(display, progress, last_progress.is_none());
+                                        crate::explorer::render_progress(display, progress, last_progress.is_none() || last_progress.is_some_and(|p| p.2 != progress.scanning));
                                         if last_progress.is_none() { serial::write(b"sysVoid: explorer copy started\r\n"); }
                                         last_progress = Some(state);
                                         #[cfg(feature = "usb-input-self-test")]
                                         pointer.show(display);
                                     }
-                                    if progress.completed > 0 && !advanced {
+                                    if !progress.scanning && progress.completed > 0 && !advanced {
                                         serial::write(b"sysVoid: explorer copy advanced\r\n"); advanced = true;
                                     }
-                                    if progress.cancelling { return Ok(true); }
                                     #[cfg(not(feature = "usb-input-self-test"))]
-                                    if keyboard.poll() == Some(crate::account_form::Key::Escape) { return Ok(false); }
+                                    if keyboard.poll() == Some(crate::account_form::Key::Escape) && !progress.cancelling { return Ok(false); }
                                     #[cfg(feature = "usb-input-self-test")]
                                     for _ in 0..32 {
                                         match input.poll()? {
-                                            Some(crate::usb::hid::Event::Key(crate::account_form::Key::Escape)) => return Ok(false),
+                                            Some(crate::usb::hid::Event::Key(crate::account_form::Key::Escape)) => { if !progress.cancelling { return Ok(false); } },
                                             Some(crate::usb::hid::Event::Pointer { dx, dy, buttons }) => {
                                                 pointer.hide(display);
                                                 let pressed = pointer.motion(dx, dy, buttons);
                                                 let (x, y) = pointer.coordinates();
                                                 pointer.show(display);
-                                                if pressed && crate::explorer::CopyProgress::cancel_hit(x, y) { return Ok(false); }
+                                                if !progress.cancelling && pressed && crate::explorer::CopyProgress::cancel_hit(x, y) { return Ok(false); }
                                             }
                                             Some(_) => {},
                                             None => break,

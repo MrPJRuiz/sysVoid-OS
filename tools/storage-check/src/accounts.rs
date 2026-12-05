@@ -69,6 +69,28 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
                 now,
             )?;
         }
+        "tree-transfer" | "tree-transfer-ro" | "tree-copy-fault" | "tree-move-fault"
+        | "tree-cancel-fault" => {
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            if args[0].ends_with("fault") {
+                let result =
+                    service.with_access(&admin, |a| crate::tree_transfers::fault(a, &args[0], now));
+                if result.is_err() {
+                    assert!(service.profile(&admin).is_err());
+                }
+                return result;
+            }
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            for (s, uid) in [(&admin, 1000), (&guest, 1001)] {
+                service.with_access(s, |a| {
+                    crate::tree_transfers::run(a, uid, now, args[0].ends_with("-ro"))
+                })?;
+                service.profile(s)?;
+            }
+            println!(
+                "PASS: folder copy/move, whole-tree qualification, progress, cancellation, collisions, cycles and private accounts"
+            );
+        }
         "cross-folder" | "cross-folder-ro" | "cross-copy-fault" | "cross-move-fault" => {
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
             if args[0].ends_with("fault") {

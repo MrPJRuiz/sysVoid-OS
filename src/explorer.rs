@@ -15,6 +15,8 @@ mod destination;
 mod operations;
 #[path = "explorer/recycle.rs"]
 mod recycle;
+#[path = "explorer/tree_transfer.rs"]
+mod tree_transfer;
 pub use copy_progress::{CopyProgress, render_progress};
 use operations::Dialog;
 pub use operations::Operation;
@@ -712,14 +714,14 @@ impl Explorer {
                 Message::ReadOnly => b"THIS FILESYSTEM IS READ-ONLY.",
                 Message::NotEmpty => b"ONLY EMPTY FOLDERS CAN BE DELETED.",
                 Message::UnsupportedOperation => {
-                    b"THIS ITEM DOES NOT SUPPORT THAT ACTION. FOLDER TRANSFERS ARE NOT AVAILABLE."
+                    b"THIS ITEM OR ONE OF ITS CONTENTS DOES NOT SUPPORT THAT ACTION."
                 }
                 Message::InvalidDestination => {
                     b"CHOOSE A DIFFERENT DESTINATION OR A DIFFERENT NAME."
                 }
                 Message::Done => b"OPERATION COMPLETED.",
                 Message::CopyCancelled => {
-                    b"COPY CANCELLED. THE ORIGINAL IS UNCHANGED; NO PARTIAL COPY REMAINS."
+                    b"TRANSFER CANCELLED. ORIGINALS ARE UNCHANGED; NO PARTIAL TRANSFER REMAINS."
                 }
                 Message::CopyPending => {
                     b"REMOVE OR RENAME THE EXISTING .sysvoid-copy.part BEFORE COPYING."

@@ -5,6 +5,9 @@ pub struct CopyProgress {
     pub completed: u64,
     pub total: u64,
     pub cancelling: bool,
+    pub scanning: bool,
+    pub items: u64,
+    pub total_items: u64,
 }
 impl CopyProgress {
     pub const fn new(completed: u64, total: u64) -> Self {
@@ -12,13 +15,28 @@ impl CopyProgress {
             completed,
             total,
             cancelling: false,
+            scanning: false,
+            items: 0,
+            total_items: 0,
+        }
+    }
+    pub fn scan(items: u64) -> Self {
+        Self {
+            scanning: true,
+            items,
+            ..Self::new(0, 0)
         }
     }
     pub fn percent(self) -> usize {
-        if self.total == 0 {
+        if self.scanning {
+            return 0;
+        }
+        let total = u128::from(self.total) + u128::from(self.total_items) * 4096;
+        let completed = u128::from(self.completed) + u128::from(self.items) * 4096;
+        if total == 0 {
             100
         } else {
-            ((u128::from(self.completed) * 100 / u128::from(self.total)).min(100)) as usize
+            (completed * 100 / total).min(100) as usize
         }
     }
     pub fn cancel_hit(x: usize, y: usize) -> bool {
@@ -42,13 +60,35 @@ pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: boo
     if initial {
         c.rect(60, 90, 1800, 850, [44, 29, 58]);
         c.rect(62, 92, 1796, 846, [16, 14, 23]);
-        text(c, 100, 125, b"COPYING FILE", 3, [237, 235, 243]);
-        text(c, 100, 215, b"COPIED BYTES", 2, [155, 148, 170]);
+        text(
+            c,
+            100,
+            125,
+            if progress.scanning {
+                b"CHECKING FOLDER"
+            } else {
+                b"COPYING ITEMS"
+            },
+            3,
+            [237, 235, 243],
+        );
+        text(
+            c,
+            100,
+            215,
+            if progress.scanning {
+                b"ITEMS CHECKED"
+            } else {
+                b"COPIED BYTES"
+            },
+            2,
+            [155, 148, 170],
+        );
         text(
             c,
             100,
             875,
-            b"ESC OR CANCEL STOPS THE COPY AND REMOVES THE INCOMPLETE FILE.",
+            b"ESC OR CANCEL STOPS THIS TRANSFER. YOUR ORIGINALS ARE KEPT.",
             2,
             [197, 241, 82],
         );
@@ -58,9 +98,27 @@ pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: boo
         text(c, 100, 125, b"CANCELLING COPY", 3, [237, 235, 243]);
     }
     c.rect(100, 250, 1000, 30, [16, 14, 23]);
-    number(c, 100, 250, progress.completed);
-    text(c, 360, 250, b"/", 2, [155, 148, 170]);
-    number(c, 400, 250, progress.total);
+    number(
+        c,
+        100,
+        250,
+        if progress.scanning {
+            progress.items
+        } else {
+            progress.completed
+        },
+    );
+    if !progress.scanning {
+        text(c, 360, 250, b"/", 2, [155, 148, 170]);
+        number(c, 400, 250, progress.total);
+        if progress.total_items != 0 {
+            c.rect(100, 280, 1000, 24, [16, 14, 23]);
+            text(c, 100, 280, b"ITEMS", 2, [155, 148, 170]);
+            number(c, 200, 280, progress.items);
+            text(c, 460, 280, b"/", 2, [155, 148, 170]);
+            number(c, 500, 280, progress.total_items);
+        }
+    }
     c.rect(100, 310, 1680, 44, [80, 42, 105]);
     c.rect(
         102,
@@ -70,8 +128,12 @@ pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: boo
         [197, 241, 82],
     );
     c.rect(100, 390, 200, 30, [16, 14, 23]);
-    number(c, 100, 390, progress.percent() as u64);
-    text(c, 150, 390, b"%", 2, [155, 148, 170]);
+    if progress.scanning {
+        text(c, 100, 390, b"CHECKING...", 2, [155, 148, 170]);
+    } else {
+        number(c, 100, 390, progress.percent() as u64);
+        text(c, 150, 390, b"%", 2, [155, 148, 170]);
+    }
     c.rect(100, 700, 260, 44, [80, 42, 105]);
     text(
         c,
@@ -89,6 +151,24 @@ pub fn render_progress(c: &mut impl Canvas, progress: CopyProgress, initial: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_progress_handles_scanning_and_empty_items() {
+        assert_eq!(CopyProgress::scan(100).percent(), 0);
+        let mut p = CopyProgress {
+            items: 1,
+            total_items: 2,
+            ..CopyProgress::new(0, 0)
+        };
+        assert_eq!(p.percent(), 50);
+        p.items = 2;
+        assert_eq!(p.percent(), 100);
+        let p = CopyProgress {
+            items: u64::MAX,
+            total_items: u64::MAX,
+            ..CopyProgress::new(u64::MAX, u64::MAX)
+        };
+        assert_eq!(p.percent(), 100);
+    }
     #[test]
     fn percentage_handles_large_sizes_and_empty_files() {
         assert_eq!(CopyProgress::new(u64::MAX, u64::MAX).percent(), 100);

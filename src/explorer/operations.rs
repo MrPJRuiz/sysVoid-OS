@@ -76,7 +76,7 @@ impl Explorer {
             if !(matches!(source.kind, 1 | 2) || self.bin && source.kind == 0)
                 || !valid_name(&source.name[..source.len])
                 || matches!(operation, Operation::Copy | Operation::Move)
-                    && (source.kind != 1 || &source.name[..source.len] == COPY_STAGE)
+                    && &source.name[..source.len] == COPY_STAGE
             {
                 self.message = Message::UnsupportedOperation;
                 return Ok(());
@@ -253,7 +253,7 @@ impl Explorer {
                 return Ok(());
             }
         };
-        if operation == Operation::Move
+        if (operation == Operation::Move || operation == Operation::Copy && dialog.source.kind == 2)
             && (target[..target_len] == source[..source_len]
                 || target[..target_len].starts_with(&source[..source_len])
                     && target.get(source_len) == Some(&b'/'))
@@ -287,6 +287,17 @@ impl Explorer {
                 now,
             ),
             Operation::Rename | Operation::Move => {
+                if operation == Operation::Move && access.metadata(&source[..source_len])?.directory
+                {
+                    return self.transfer_directory(
+                        access,
+                        &source[..source_len],
+                        &target[..target_len],
+                        None,
+                        now,
+                        progress,
+                    );
+                }
                 access.rename(&source[..source_len], &target[..target_len], now)
             }
             Operation::Delete | Operation::Restore => unreachable!(),
@@ -309,8 +320,14 @@ impl Explorer {
                     Err(e) => return self.mutation_error(e),
                 };
                 if metadata.directory {
-                    self.message = Message::UnsupportedOperation;
-                    return Ok(());
+                    return self.transfer_directory(
+                        access,
+                        &source[..source_len],
+                        &target[..target_len],
+                        Some(&stage[..stage_len]),
+                        now,
+                        progress,
+                    );
                 }
                 if !progress(CopyProgress::new(0, metadata.size))? {
                     return self.cancel_copy(access, None, now);
@@ -343,6 +360,7 @@ impl Explorer {
                             completed: offset,
                             total: metadata.size,
                             cancelling: true,
+                            ..CopyProgress::new(offset, metadata.size)
                         })?;
                         return self.cancel_copy(access, Some(&stage[..stage_len]), now);
                     }
@@ -370,7 +388,7 @@ impl Explorer {
         self.message = Message::Done;
         Ok(())
     }
-    fn cancel_copy<D: Device>(
+    pub(super) fn cancel_copy<D: Device>(
         &mut self,
         access: &mut Access<'_, '_, '_, D>,
         stage: Option<&[u8]>,
@@ -427,7 +445,7 @@ impl Dialog {
             Operation::CreateFile => b"CREATE EMPTY FILE",
             Operation::CreateFolder => b"CREATE FOLDER",
             Operation::Rename => b"RENAME SELECTED ITEM",
-            Operation::Copy => b"COPY FILE TO FOLDER",
+            Operation::Copy => b"COPY ITEM TO FOLDER",
             Operation::Move => b"MOVE ITEM TO FOLDER",
             Operation::Delete => b"DELETE FOREVER? THIS CANNOT BE UNDONE.",
             Operation::Restore => b"RESTORE SELECTED ITEM",

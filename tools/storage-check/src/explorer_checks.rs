@@ -175,7 +175,8 @@ pub fn run<D: Device>(
     }
     select(&mut e, a, b"Documents")?;
     e.perform_at(a, Action::Begin(Operation::Copy), now)?;
-    assert_eq!(e.input(Key::Enter), Action::Open(0)); // no dialog was opened
+    assert!(e.dialog_open());
+    e.perform(a, Action::Cancel)?; // folder copying is now supported by its own suite
     // A namespace change while entering a rename invalidates the dialog.
     select(&mut e, a, b"Renamed.txt")?;
     e.perform_at(a, Action::Begin(Operation::Rename), now)?;
