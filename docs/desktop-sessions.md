@@ -9,7 +9,7 @@ The desktop contains **Session diagnostics**, an installed developer application
 and a [File Explorer](file-explorer.md), currently a trusted kernel UI
 service. Tab or arrows select a card; Enter launches it. Mouse clicks also launch
 cards in the USB build. Escape cancels an explorer dialog, closes the explorer, or signs out from the desktop.
-Diagnostics can run repeatedly after completion. A complete window manager,
+Diagnostics can run repeatedly after completion. The taskbar now opens a [searchable local application launcher](application-launcher.md), also available through F1, for the three implemented desktop entries. A complete window manager,
 browser, application installer and general process manager remain future work.
 
 ## Authentication and task ownership

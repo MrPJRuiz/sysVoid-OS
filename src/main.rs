@@ -72,6 +72,11 @@ mod kernel_stack;
 #[cfg(all(feature = "account-ui-self-test", not(feature = "usb-input-self-test")))]
 #[cfg_attr(feature = "exception-self-test", allow(dead_code, unused_imports))]
 mod keyboard;
+#[cfg(all(
+    feature = "desktop-session-self-test",
+    not(feature = "exception-self-test")
+))]
+mod launcher;
 mod memory;
 #[cfg(feature = "nvme-self-test")]
 mod nvme;

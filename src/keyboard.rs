@@ -9,6 +9,7 @@ pub struct Decoder {
     extended: bool,
     pause: u8,
     control: bool,
+    applications_down: bool,
 }
 impl Decoder {
     pub fn feed(&mut self, b: u8) -> Option<Key> {
@@ -52,6 +53,15 @@ impl Decoder {
             0x1d => {
                 self.control = !release;
                 return None;
+            }
+            0x3b => {
+                let pressed = !release && !self.applications_down;
+                self.applications_down = !release;
+                return if pressed {
+                    Some(Key::Applications)
+                } else {
+                    None
+                };
             }
             0x3a => {
                 if !release && !self.caps_down {
@@ -258,5 +268,18 @@ mod tests {
         d.feed(0xaa);
         d.feed(0x1d);
         assert_eq!(d.feed(0x16), Some(Key::Clear));
+    }
+}
+
+#[cfg(test)]
+mod launcher_key_tests {
+    use super::*;
+    #[test]
+    fn f1_make_and_break() {
+        let mut d = Decoder::default();
+        assert_eq!(d.feed(0x3b), Some(Key::Applications));
+        assert_eq!(d.feed(0x3b), None);
+        assert_eq!(d.feed(0xbb), None);
+        assert_eq!(d.feed(0x3b), Some(Key::Applications));
     }
 }

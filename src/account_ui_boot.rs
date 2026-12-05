@@ -103,6 +103,11 @@ pub fn run<D: Device>(
                             let (x, y) = pointer.coordinates();
                             let (w, h) = display.size();
                             browser.hit(x, y, w, h)
+                        } else if form.view().page == Page::Session {
+                            use crate::account_screen::Canvas;
+                            let (x, y) = pointer.coordinates();
+                            let (w, h) = display.size();
+                            desktop.hit(x, y, w, h)
                         } else {
                             let (x, y) = pointer.coordinates();
                             use crate::account_screen::Canvas;
@@ -130,7 +135,7 @@ pub fn run<D: Device>(
                 }
                 None => None,
             };
-            let Some(key) = event else {
+            let Some(mut key) = event else {
                 core::hint::spin_loop();
                 continue;
             };
@@ -230,12 +235,7 @@ pub fn run<D: Device>(
                         }
                         SettingsAction::Close => {
                             settings = None;
-                            crate::desktop::render(
-                                display,
-                                form.view().name,
-                                desktop.state,
-                                desktop.selected,
-                            );
+                            desktop.render(display, form.view().name);
                             serial::write(b"sysVoid: account settings closed\r\n");
                         }
                         SettingsAction::Submit => {
@@ -313,12 +313,7 @@ pub fn run<D: Device>(
                     let action = browser.input(key);
                     if action == crate::explorer::Action::Close {
                         explorer = None;
-                        crate::desktop::render(
-                            display,
-                            form.view().name,
-                            desktop.state,
-                            desktop.selected,
-                        );
+                        desktop.render(display, form.view().name);
                         serial::write(b"sysVoid: explorer closed\r\n");
                     } else {
                         if !matches!(
@@ -419,6 +414,7 @@ pub fn run<D: Device>(
                     pointer.show(display);
                     continue;
                 }
+                let menu_was_open = desktop.menu_open();
                 match desktop.input(key) {
                     crate::desktop::Action::Settings => {
                         authority.credentials(
@@ -449,23 +445,20 @@ pub fn run<D: Device>(
                         continue;
                     }
                     crate::desktop::Action::Repaint => {
-                        crate::desktop::render(
-                            display,
-                            form.view().name,
-                            desktop.state,
-                            desktop.selected,
-                        );
+                        serial::write(if desktop.menu_open() {
+                            b"sysVoid: application launcher open or updated\r\n"
+                        } else if menu_was_open {
+                            b"sysVoid: application launcher closed\r\n"
+                        } else {
+                            b"sysVoid: desktop selection updated\r\n"
+                        });
+                        desktop.render(display, form.view().name);
                         #[cfg(feature = "usb-input-self-test")]
                         pointer.show(display);
                         continue;
                     }
                     crate::desktop::Action::Launch => {
-                        crate::desktop::render(
-                            display,
-                            form.view().name,
-                            desktop.state,
-                            desktop.selected,
-                        );
+                        desktop.render(display, form.view().name);
                         crate::desktop::launch(
                             &mut authority,
                             session.as_ref().ok_or(&b"desktop session missing"[..])?,
@@ -476,12 +469,7 @@ pub fn run<D: Device>(
                             &mut next_task,
                         )?;
                         desktop.state = crate::desktop::State::Complete;
-                        crate::desktop::render(
-                            display,
-                            form.view().name,
-                            desktop.state,
-                            desktop.selected,
-                        );
+                        desktop.render(display, form.view().name);
                         #[cfg(feature = "usb-input-self-test")]
                         pointer.show(display);
                         serial::write(b"sysVoid: desktop application completed and task resources released\r\n");
@@ -492,7 +480,9 @@ pub fn run<D: Device>(
                         pointer.show(display);
                         continue;
                     }
-                    crate::desktop::Action::Logout => {}
+                    crate::desktop::Action::Logout => {
+                        key = crate::account_form::Key::Escape;
+                    }
                 }
             }
             let old = form.view().page;
@@ -579,7 +569,7 @@ pub fn run<D: Device>(
             }
             #[cfg(feature = "desktop-session-self-test")]
             if form.view().page == Page::Session {
-                crate::desktop::render(display, form.view().name, desktop.state, desktop.selected);
+                desktop.render(display, form.view().name);
                 #[cfg(feature = "usb-input-self-test")]
                 pointer.show(display);
                 continue;

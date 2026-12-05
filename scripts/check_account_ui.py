@@ -29,6 +29,7 @@ def main():
     p.add_argument('--account-settings',action='store_true')
     p.add_argument('--account-admin',action='store_true')
     p.add_argument('--account-picker',action='store_true')
+    p.add_argument('--launcher',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
@@ -39,9 +40,10 @@ def main():
     if args.stream_copy:args.recycle=True
     if args.recycle:args.explorer_operations=True
     if args.explorer_operations:args.explorer=True
+    if args.launcher and (args.account_picker or args.account_admin or args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--launcher uses its own session workflow')
     if args.account_picker and (args.account_admin or args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--account-picker uses its own enabled-account fixture')
     if args.account_admin and (args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--account-admin uses its own account lifecycle fixture')
-    if args.usb_disconnect or args.explorer or args.account_settings or args.account_admin or args.account_picker:args.usb=True
+    if args.usb_disconnect or args.explorer or args.account_settings or args.account_admin or args.account_picker or args.launcher:args.usb=True
     if args.desktop_abort or args.usb:args.desktop=True
     feature='usb-input-self-test'if args.usb else ('desktop-session-self-test'if args.desktop else 'account-ui-self-test')
     application='session-check'if args.desktop else 'boot-check'
@@ -165,6 +167,24 @@ def main():
                             wait(b'desktop application completed',2);capture('desktop-repeated')
                             assert b'task 0x0000000000000003'in log.read_bytes()
                             assert b'task 0x0000000000000004'in log.read_bytes()
+                    if args.launcher:
+                        def launcher(mouse=False):
+                            count=log.read_bytes().count(b'application launcher open or updated')
+                            if mouse:click(120,1040)
+                            else:key('f1')
+                            wait(b'application launcher open or updated',count+1)
+                        launcher(True);text('missing application');capture('launcher-no-results');key('ret')
+                        assert b'account UI logged out'not in log.read_bytes()
+                        key('esc');wait(b'application launcher closed',1)
+                        launcher();text('explorer');capture('launcher-search');key('ret');wait(b'explorer directory loaded');capture('launcher-files')
+                        key('esc');wait(b'explorer closed')
+                        launcher();text('settings');key('ret');wait(b'account settings ready');capture('launcher-settings')
+                        key('esc');wait(b'account settings closed')
+                        launcher();text('diagnostics');key('ret');wait(b'desktop application completed',3)
+                        assert b'task 0x0000000000000005'in log.read_bytes() and b'task 0x0000000000000006'in log.read_bytes()
+                        launcher(True);capture('launcher-open');click(1800,500);wait(b'application launcher closed',2)
+                        assert b'account UI logged out'not in log.read_bytes()
+                        launcher();click(150,925);wait(b'account UI logged out');capture('launcher-signed-out')
                     if args.account_admin:
                         click(300,890);wait(b'account settings ready');click(1200,240);wait(b'account administration ready');capture('account-admin-list')
                         requests=0
@@ -300,7 +320,8 @@ def main():
                             assert b'account UI unavailable'not in log.read_bytes()
                         click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
-                        if args.usb:click(1750,1040)
+                        if args.launcher:pass
+                        elif args.usb:click(1750,1040)
                         else:key('esc')
                         wait(b'account UI logged out',2 if args.account_admin and reboot else 1);capture('logged-out')
                         key('f10');wait(b'graphical account workflow finished and NVMe quiesced')

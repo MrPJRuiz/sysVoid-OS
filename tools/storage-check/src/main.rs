@@ -39,6 +39,8 @@ mod handles;
 mod jbd2;
 #[path = "../../../src/keyboard.rs"]
 mod keyboard;
+#[path = "../../../src/launcher.rs"]
+mod launcher;
 #[path = "../../../src/pointer.rs"]
 mod pointer;
 mod recycle_checks;

@@ -21,17 +21,54 @@ pub enum Action {
 pub struct Desktop {
     pub state: State,
     pub selected: usize,
+    menu: Option<crate::launcher::Menu>,
 }
 impl Desktop {
     pub fn new() -> Self {
         Self {
             state: State::Ready,
             selected: 0,
+            menu: None,
         }
     }
     pub fn input(&mut self, key: Key) -> Action {
         if self.state == State::Running {
             return Action::None;
+        }
+        if let Some(menu) = self.menu.as_mut() {
+            use crate::launcher::{Action as MenuAction, App};
+            return match menu.input(key) {
+                MenuAction::None => Action::None,
+                MenuAction::Redraw => Action::Repaint,
+                MenuAction::Close => {
+                    self.menu = None;
+                    Action::Repaint
+                }
+                MenuAction::SignOut => {
+                    self.menu = None;
+                    Action::Logout
+                }
+                MenuAction::Launch(app) => {
+                    self.menu = None;
+                    self.selected = match app {
+                        App::Diagnostics => 0,
+                        App::Files => 1,
+                        App::Settings => 2,
+                    };
+                    match app {
+                        App::Diagnostics => {
+                            self.state = State::Running;
+                            Action::Launch
+                        }
+                        App::Files => Action::Files,
+                        App::Settings => Action::Settings,
+                    }
+                }
+            };
+        }
+        if key == Key::Applications {
+            self.menu = Some(crate::launcher::Menu::new());
+            return Action::Repaint;
         }
         match key {
             Key::Tab(back) => {
@@ -66,6 +103,35 @@ impl Desktop {
             Key::Escape => Action::Logout,
             _ => Action::None,
         }
+    }
+    pub fn render(&self, c: &mut impl Canvas, name: &[u8]) {
+        render(c, name, self.state, self.selected);
+        if let Some(menu) = self.menu.as_ref() {
+            menu.render(c);
+        }
+    }
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+    pub fn hit(&self, x: usize, y: usize, w: usize, h: usize) -> Option<Key> {
+        if let Some(menu) = self.menu.as_ref() {
+            return menu.hit(x, y, w, h);
+        }
+        if w >= 1920 && h >= 1080 && (0..320).contains(&x) && (h - 80..h).contains(&y) {
+            return Some(Key::Applications);
+        }
+        if w < 1920 || h < 1080 {
+            return None;
+        }
+        for (i, top, height) in [(0, 265, 260), (1, 590, 220), (2, 850, 100)] {
+            if (90..790).contains(&x) && (top..top + height).contains(&y) {
+                return Some(Key::Focus(i));
+            }
+        }
+        if (w - 350..w).contains(&x) && (h - 80..h).contains(&y) {
+            return Some(Key::Escape);
+        }
+        None
     }
 }
 pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
@@ -182,7 +248,7 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
     c.rect(92, 852, 696, 96, [16, 14, 23]);
     text(c, 125, 885, b"ACCOUNT SETTINGS", 3, [237, 235, 243]);
     c.rect(0, h - 80, w, 80, [16, 14, 23]);
-    text(c, 32, h - 49, b"APPLICATIONS", 2, [197, 241, 82]);
+    text(c, 32, h - 49, b"F1 APPLICATIONS", 2, [197, 241, 82]);
     text(c, w - 350, h - 49, b"ESC TO SIGN OUT", 2, [155, 148, 170]);
 }
 #[cfg(target_os = "uefi")]
@@ -220,6 +286,31 @@ pub fn launch<D: crate::ext4::write::Device>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launcher_dispatch_dismissal_and_signout() {
+        let mut d = Desktop::new();
+        assert_eq!(d.hit(100, 1040, 1920, 1080), Some(Key::Applications));
+        assert_eq!(d.input(Key::Applications), Action::Repaint);
+        assert!(d.menu_open());
+        assert_eq!(d.input(Key::Escape), Action::Repaint);
+        assert!(!d.menu_open());
+        d.input(Key::Applications);
+        for b in b"explorer" {
+            d.input(Key::Text(*b));
+        }
+        assert_eq!(d.input(Key::Enter), Action::Files);
+        assert!(!d.menu_open());
+        assert_eq!(d.selected, 1);
+        d.input(Key::Applications);
+        assert_eq!(d.input(Key::Focus(201)), Action::Settings);
+        d.input(Key::Applications);
+        assert_eq!(d.input(Key::Focus(202)), Action::Launch);
+        assert_eq!(d.state, State::Running);
+        assert_eq!(d.input(Key::Applications), Action::None);
+        d.state = State::Complete;
+        d.input(Key::Applications);
+        assert_eq!(d.input(Key::Focus(203)), Action::Logout);
+    }
     #[test]
     fn account_settings_focus_and_keyboard_navigation() {
         let mut d = Desktop::new();

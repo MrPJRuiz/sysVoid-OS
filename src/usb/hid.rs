@@ -124,6 +124,7 @@ impl Keyboard {
                 0x2a => Some(Key::Backspace),
                 0x2b => Some(Key::Tab(shift)),
                 0x43 => Some(Key::FinishTest),
+                0x3a => Some(Key::Applications),
                 0x04..=0x1d => {
                     let c = b'a' + k - 4;
                     if control {
@@ -263,5 +264,25 @@ mod hostile_tests {
         r[0] = 4;
         r[2] = 4;
         assert!(keys.report(&r).unwrap().iter().all(Option::is_none));
+    }
+}
+
+#[cfg(test)]
+mod launcher_key_tests {
+    use super::*;
+    #[test]
+    fn f1_is_edge_triggered() {
+        let mut k = Keyboard::default();
+        let report = [0, 0, 0x3a, 0, 0, 0, 0, 0];
+        assert_eq!(
+            k.report(&report).unwrap()[0],
+            Some(Event::Key(Key::Applications))
+        );
+        assert!(k.report(&report).unwrap().iter().all(Option::is_none));
+        k.report(&[0; 8]).unwrap();
+        assert_eq!(
+            k.report(&report).unwrap()[0],
+            Some(Event::Key(Key::Applications))
+        );
     }
 }
