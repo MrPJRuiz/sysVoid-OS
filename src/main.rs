@@ -89,6 +89,10 @@ mod nvme;
 mod paging;
 #[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
 mod password_memory;
+#[cfg(feature = "pe-self-test")]
+mod pe;
+#[cfg(feature = "pe-self-test")]
+mod pe_boot;
 #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
 mod pointer;
 mod serial;
@@ -201,6 +205,8 @@ fn kernel_main(
         halt();
     }
     serial::write(b"sysVoid: verified 4096-byte physical frame\r\n");
+    #[cfg(feature = "pe-self-test")]
+    pe_boot::verify();
     if let Some(ref framebuffer) = framebuffer {
         framebuffer.paint();
         serial::write(b"sysVoid: painted GOP framebuffer\r\n");

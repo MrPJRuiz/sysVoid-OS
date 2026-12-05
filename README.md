@@ -22,6 +22,8 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 
 ## Status
 
+The first [Windows-format executable foundation](docs/pe-foundation.md) now validates and stages a bounded subset of x64 PE32+ images as data, with hosted malformed-file tests and opt-in kernel verification. It does not execute Windows applications yet.
+
 The [modern desktop theme](docs/desktop-theme.md) implements the approved ivory/teal Files window, local setup/sign-in, Settings and account management, standard personal folders, a bottom taskbar with a firmware-local clock, and a clickable application launcher. The existing account and private-storage workflows remain connected to the native UI.
 
 The x86-64 UEFI prototype uses Rust 1.100.1. After the firmware handoff, it installs CPU exception diagnostics, verifies a 4 KiB physical memory frame, draws the mascot splash, and receives interrupts from the local APIC timer. It loads a standalone ring-3 ELF from the EFI boot volume and runs two instances in separate address spaces. Tasks can yield or be preempted by the local APIC timer. They verify their saved state on resume, and exit before the kernel reclaims their pages and halts. The 1080p splash is embedded in the EFI image and centered on larger modes. Without a suitable display mode, diagnostics are available over serial where the hardware provides COM1. See the [platform notes](docs/platform.md) for hardware status and test builds.

@@ -1,0 +1,56 @@
+#[path = "../../../src/pe.rs"]
+mod pe;
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("PE inspection refused: {error}");
+        std::process::exit(1);
+    }
+}
+fn run() -> Result<(), String> {
+    use std::io::Read;
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.len() != 1 {
+        return Err("usage: sysvoid-pe-check FILE (data-only; never executes a program)".into());
+    }
+    let file = std::fs::File::open(&args[0]).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("regular file required".into());
+    }
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    let mut data = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > LIMIT {
+        return Err("inspector file limit exceeded".into());
+    }
+    let image = pe::Image::parse(&data).map_err(|e| format!("{e:?}"))?;
+    let mut staged = vec![0xa5; image.image_size()];
+    image
+        .stage_into(&mut staged)
+        .map_err(|e| format!("{e:?}"))?;
+    println!(
+        "PE32+ x64 {:?}: base={:#x} entry_rva={:#x} image_bytes={} sections={}",
+        image.subsystem(),
+        image.preferred_base(),
+        image.entry_rva(),
+        image.image_size(),
+        image.sections().count()
+    );
+    for section in image.sections() {
+        println!(
+            "section={:?} rva={:#x} read={} write={} execute={}",
+            core::str::from_utf8(&section.name).unwrap_or("<non-UTF8>"),
+            section.rva,
+            section.readable(),
+            section.writable(),
+            section.executable()
+        );
+    }
+    println!(
+        "import_directory_present={}",
+        image.directory(1).is_some_and(|d| d.size != 0)
+    );
+    println!("Image staged as data; Windows execution is unavailable.");
+    Ok(())
+}

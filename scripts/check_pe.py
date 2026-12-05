@@ -1,0 +1,47 @@
+"""Qualify original PE32+ inspection/staging; never executes Windows code."""
+from pathlib import Path
+import hashlib
+import subprocess
+import sys
+import tempfile
+ROOT = Path(__file__).resolve().parents[1]
+
+def run(*args, ok=0):
+    r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != ok:
+        raise RuntimeError(f'{args}: {r.returncode}\n{r.stdout}\n{r.stderr}')
+    return r.stdout + r.stderr
+
+def main():
+    run(sys.executable, 'scripts/build_pe_fixture.py')
+    fixture = ROOT / 'assets/pe/return42.exe'
+    original = fixture.read_bytes()
+    run(sys.executable, 'scripts/build_pe_fixture.py')
+    assert fixture.read_bytes() == original, 'Fixture build changed across repeated builds'
+    target = ROOT / 'target/pe-host'
+    cargo = ['cargo', '--manifest-path', 'tools/pe-check/Cargo.toml', '--target', 'x86_64-unknown-linux-gnu', '--target-dir', str(target), '--locked', '--offline']
+    # Cargo's subcommand precedes the common options.
+    run(cargo[0], 'test', *cargo[1:])
+    run(cargo[0], 'build', '--release', *cargo[1:])
+    binary = target / 'x86_64-unknown-linux-gnu/release/sysvoid-pe-check'
+    result = run(str(binary), str(fixture))
+    assert 'PE32+ x64 Console' in result and 'Windows execution is unavailable' in result
+    pe = int.from_bytes(original[0x3c:0x40], 'little')
+    opt = pe + 24
+    with tempfile.TemporaryDirectory(prefix='sysvoid-pe-') as directory:
+        path = Path(directory) / 'candidate.exe'
+        cases = [original[:128], b'not a PE image']
+        for offset, value in [(pe+4, 0xaa64), (opt, 0x10b), (opt+68, 10), (pe+22, 0x2022)]:
+            b = bytearray(original); b[offset:offset+2] = value.to_bytes(2, 'little'); cases.append(b)
+        for data in cases:
+            path.write_bytes(data); before = path.read_bytes()
+            run(str(binary), str(path), ok=1)
+            assert path.read_bytes() == before
+    efi = ROOT / 'target/pe-self-test/x86_64-unknown-uefi/release/sysvoid.efi'
+    if efi.exists():
+        assert 'Subsystem' in run(str(binary), str(efi), ok=1)
+    assert fixture.read_bytes() == original
+    print('PASS: reproducible linker-produced PE fixture, shared parser tests, staging and unsupported-format refusal')
+    print('Fixture SHA256:', hashlib.sha256(original).hexdigest())
+
+if __name__ == '__main__': main()

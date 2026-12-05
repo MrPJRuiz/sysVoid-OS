@@ -108,3 +108,5 @@ filesystem format, hardware support claims or running application compatibility.
 See [Windows compatibility research](windows-compatibility.md) for the current
 DirectX SDK checkpoint and [cryptography direction](cryptography-direction.md)
 for the post-quantum plan.
+
+The first [implemented PE32+ inspection/staging foundation](pe-foundation.md) is now qualified on host and in an opt-in kernel build. Execution and Windows services remain subsequent gates.

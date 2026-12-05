@@ -5,3 +5,5 @@
 /tools/storage-check/target/
 
 /.test-tools/
+
+/tools/pe-check/target/

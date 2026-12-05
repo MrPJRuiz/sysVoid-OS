@@ -98,6 +98,7 @@ USER_PAGE_FAULT = re.compile(
     rb"rip=0x([0-9a-f]{16}) cr2=0x([0-9a-f]{16})\r\n"
 )
 GRAPHICS = b"sysVoid: painted GOP framebuffer"
+PE_STAGED = b"sysVoid: PE32+ x64 inspected and staged as data; execution disabled"
 
 
 def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
@@ -196,7 +197,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode == "preemption":
+            if mode == "pe-staging":
+                if PE_STAGED in output:
+                    return "PE32+ fixture inspected/staged as data after firmware exit; native ELF tasks unchanged"
+            elif mode == "preemption":
                 forced = (b"1", b"preempted")
                 if forced in events and events.index(forced) < events.index((b"2", b"yielded")) < events.index((b"1", b"yielded")):
                     return "timer preempted a busy ring-3 task and another task ran before it yielded"
@@ -765,6 +769,8 @@ def main() -> None:
                              const="rejected", help="Verify that the supplied ELF is rejected")
     expectation.add_argument("--expect-missing-elf", dest="mode", action="store_const",
                              const="missing", help="Verify boot behavior without an ELF")
+    expectation.add_argument("--expect-pe-staging", dest="mode", action="store_const",
+                             const="pe-staging", help="Verify data-only PE32+ staging; no Windows execution")
     expectation.add_argument("--expect-preemption", dest="mode", action="store_const",
                              const="preemption", help="Verify the preemption-self-test build")
     expectation.add_argument("--expect-nvme", dest="mode", action="store_const", const="nvme",
