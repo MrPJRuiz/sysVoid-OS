@@ -131,7 +131,7 @@ impl Desktop {
         if let Some(menu) = self.menu.as_ref() {
             return menu.hit(x, y, w, h);
         }
-        if w < 1920 || h < 1080 || y < h - 72 {
+        if w < 1920 || h < 1080 || x >= w || y >= h || y < h - 72 {
             return None;
         }
         match x {
@@ -141,6 +141,13 @@ impl Desktop {
             615..=665 => Some(Key::Focus(4)),
             _ => None,
         }
+    }
+}
+/// Shell routing keys are disjoint from application row and field focus IDs.
+pub fn taskbar_hit(x: usize, y: usize, w: usize, h: usize) -> Option<Key> {
+    match Desktop::new().hit(x, y, w, h) {
+        Some(Key::Focus(i)) => Some(Key::Focus(4000 + i)),
+        key => key,
     }
 }
 pub fn render(c: &mut impl Canvas, name: &[u8], state: State, _selected: usize) {
@@ -201,6 +208,22 @@ pub fn launch<D: crate::ext4::write::Device>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shell_targets_do_not_collide_with_window_fields_or_outside_coordinates() {
+        assert_eq!(taskbar_hit(300, 1040, 1920, 1080), Some(Key::Focus(4001)));
+        assert_eq!(taskbar_hit(500, 1040, 1920, 1080), Some(Key::Focus(4002)));
+        assert_eq!(taskbar_hit(640, 1040, 1920, 1080), Some(Key::Focus(4004)));
+        assert_eq!(taskbar_hit(120, 1040, 1920, 1080), Some(Key::Applications));
+        for (x, y) in [
+            (300, 1080),
+            (1920, 1040),
+            (usize::MAX, usize::MAX),
+            (300, 500),
+            (1800, 1040),
+        ] {
+            assert_eq!(taskbar_hit(x, y, 1920, 1080), None);
+        }
+    }
     #[test]
     fn lock_dismisses_launcher_and_routes_taskbar() {
         let mut d = Desktop::new();

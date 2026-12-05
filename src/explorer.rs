@@ -531,10 +531,7 @@ impl Explorer {
             return None;
         }
         if y >= h - 72 {
-            return match crate::desktop::Desktop::new().hit(x, y, w, h) {
-                Some(Key::Focus(i)) => Some(Key::Focus(4000 + i)),
-                key => key,
-            };
+            return crate::desktop::taskbar_hit(x, y, w, h);
         }
         if let Some(dialog) = self.dialog.as_ref() {
             return dialog.hit(x, y);

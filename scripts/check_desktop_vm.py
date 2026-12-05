@@ -69,6 +69,11 @@ class Vm:
         self.capture('timeout')
         raise RuntimeError('VM timeout: ' + repr(marker) + '\n' + data.decode())
 
+    def after(self, marker, action):
+        count = self.log.read_bytes().count(marker)
+        action()
+        self.wait(marker, count + 1)
+
     def key(self, name):
         self.qmp('send-key', {'keys': [{'type': 'qcode', 'data': part} for part in name.split('+')], 'hold-time': 15})
         time.sleep(.09)
@@ -125,7 +130,7 @@ def inspect_root(state, work, manifest):
     run('debugfs', '-R', 'dump /system/accounts/users.db '+json.dumps(str(record)), str(root))
     data = record.read_bytes()
     assert data[:8] == b'SVACCT01' and len(data) == 288
-    assert PASSWORD.encode() not in data and GUEST.encode() not in data
+    assert PASSWORD.encode() not in data and GUEST.encode() not in data and b'secret to discard' not in data
     for uid in (1000, 1001):
         listing = run('debugfs', '-R', f'ls -p /home/{uid}', str(root)).stdout
         assert 'session-' not in listing
@@ -188,12 +193,29 @@ def main():
                     vm.click(260, 350); vm.key('home'); vm.capture('modern-files-home-returned')
                     vm.click(660, 245); vm.text('saved-folder'); vm.click(200, 720); vm.wait(b'explorer operation completed', 1)
                     vm.click(490, 245); vm.text('saved-note'); vm.key('ret'); vm.wait(b'explorer operation completed', 2)
-                    vm.key('esc'); vm.wait(b'explorer closed')
-                    vm.key('f1'); vm.text('settings'); vm.key('ret'); vm.wait(b'account settings ready')
-                    vm.click(1200, 240); vm.wait(b'account administration ready')
+                    # Switch through real taskbar controls while a window is open.
+                    vm.after(b'account settings ready', lambda: vm.click(500, 1040))
+                    vm.capture('taskbar-settings-empty')
+                    vm.click(250, 320); vm.text('secret to discard')
+                    vm.after(b'explorer directory loaded', lambda: vm.click(300, 1040))
+                    vm.after(b'account settings ready', lambda: vm.click(500, 1040))
+                    vm.capture('taskbar-settings-cleared')
+                    def fields(name):
+                        data = (captures / (name + '.ppm')).read_bytes().split(b'\n', 3)[3]
+                        return b''.join(data[(y * 1920 + 100) * 3:(y * 1920 + 990) * 3] for y in range(280, 680))
+                    assert fields('taskbar-settings-empty') == fields('taskbar-settings-cleared'), 'Unsent password survived app switching'
+                    vm.after(b'account administration ready', lambda: vm.click(1200, 240))
+                    vm.click(1200, 260); vm.click(250, 320); vm.text('unsaved'); vm.click(250, 440); vm.text('secret to discard')
+                    vm.after(b'application launcher open or updated', lambda: vm.click(120, 1040))
+                    # A taskbar target must dispatch even while the launcher is open.
+                    vm.after(b'explorer directory loaded', lambda: vm.click(640, 1040))
+                    vm.capture('taskbar-recycle-bin')
+                    vm.after(b'explorer directory loaded', lambda: vm.click(300, 1040))
+                    vm.after(b'account settings ready', lambda: vm.click(500, 1040))
+                    vm.after(b'account administration ready', lambda: vm.click(1200, 240))
                     vm.click(1200, 260); vm.click(250, 320); vm.text('guest'); vm.click(250, 440); vm.text(GUEST); vm.click(250, 560); vm.text(GUEST); vm.click(250, 750)
                     vm.wait(b'account administration request handled'); vm.click(1200, 880); vm.wait(b'account administration closed'); vm.key('esc'); vm.wait(b'account settings closed')
-                    vm.key('f2'); vm.wait(b'desktop locked; capability revoked'); vm.text('wrong password'); vm.key('ret'); vm.wait(b'desktop unlock refused')
+                    vm.key('f2'); vm.wait(b'desktop locked; capability revoked'); before = vm.log.read_bytes().count(b'taskbar switched application'); vm.click(300,1040); vm.click(500,1040); assert vm.log.read_bytes().count(b'taskbar switched application') == before; vm.text('wrong password'); vm.key('ret'); vm.wait(b'desktop unlock refused')
                     vm.text(PASSWORD); vm.key('ret'); vm.wait(b'desktop unlocked with fresh session')
                     vm.capture('desktop-first-user'); vm.click(120, 1040); vm.capture('modern-applications'); vm.key('esc'); vm.key('esc'); vm.wait(b'account UI logged out')
                     # An interactive-preview ISO must not halt through the self-test F10 exit.
@@ -206,7 +228,7 @@ def main():
                     vm.key('f1'); vm.text('diagnostics'); vm.key('ret'); vm.wait(b'desktop application completed')
                     vm.capture('desktop-persisted-guest'); vm.key('f2'); vm.wait(b'desktop locked; capability revoked'); vm.click(1100, 620); vm.wait(b'account UI logged out from lock screen')
                 data = vm.log.read_bytes()
-                assert PASSWORD.encode() not in data and GUEST.encode() not in data
+                assert PASSWORD.encode() not in data and GUEST.encode() not in data and b'secret to discard' not in data
                 assert b'graphical account workflow finished' not in data
                 if reboot:
                     vm.process.terminate()

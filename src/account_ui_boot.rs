@@ -98,7 +98,20 @@ pub fn run<D: Device>(
                     pointer.hide(display);
                     let pressed = pointer.motion(dx, dy, buttons);
                     if pressed {
-                        let hit = if let Some(panel) = locked.as_ref() {
+                        use crate::account_screen::Canvas;
+                        let (x, y) = pointer.coordinates();
+                        let (w, h) = display.size();
+                        let shell_hit = if locked.is_none()
+                            && session.is_some()
+                            && form.view().page == Page::Session
+                        {
+                            crate::desktop::taskbar_hit(x, y, w, h)
+                        } else {
+                            None
+                        };
+                        let hit = if let Some(key) = shell_hit {
+                            Some(key)
+                        } else if let Some(panel) = locked.as_ref() {
                             use crate::account_screen::Canvas;
                             let (x, y) = pointer.coordinates();
                             let (w, h) = display.size();
@@ -161,15 +174,24 @@ pub fn run<D: Device>(
                 continue;
             };
             #[cfg(feature = "desktop-session-self-test")]
-            if explorer.is_some()
-                && (key == crate::account_form::Key::Applications
+            if locked.is_none()
+                && session.is_some()
+                && ((key == crate::account_form::Key::Applications
+                    && (explorer.is_some() || settings.is_some() || admin_panel.is_some()))
                     || matches!(key, crate::account_form::Key::Focus(4001 | 4002 | 4004)))
             {
+                // Dropping panels zeroizes unsent passwords and unfinished names.
                 explorer = None;
+                settings = None;
+                admin_panel = None;
                 if let crate::account_form::Key::Focus(i) = key {
                     key = crate::account_form::Key::Focus(i - 4000);
+                    desktop.dismiss_menu();
                 }
                 desktop.render(display, form.view().name);
+                serial::write(
+                    b"sysVoid: taskbar switched application; unfinished forms cleared\r\n",
+                );
             }
             #[cfg(feature = "desktop-session-self-test")]
             if let Some(panel) = locked.as_mut() {

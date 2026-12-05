@@ -11,7 +11,10 @@ design; this milestone changes the desktop, launcher and Files workflows.
 
 - Applications opens the local app catalog, with a searchable list, Lock and
   Sign out. Files and Settings have labelled taskbar buttons. The bin icon opens
-  the account's Recycle Bin. These taskbar targets also work while Files is open.
+  the account's Recycle Bin. These taskbar targets also work while Files, account settings or account
+  administration is open, and while the launcher is open. Switching closes the
+  current foreground window and clears unfinished names/passwords. The taskbar
+  cannot switch applications while the session is locked.
 - Files has a private-home sidebar with Documents, Downloads, Pictures, Videos,
   Music and Projects. Missing standard directories are provisioned as mode 0700
   through the signed-in user's access capability when Files first opens. Existing
