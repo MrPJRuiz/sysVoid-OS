@@ -1,9 +1,10 @@
 //! Public enabled-account labels; selection never authenticates a user.
 use crate::{
     account_form::Key,
-    account_screen::{Canvas, text},
+    account_screen::Canvas,
     accounts::{LoginName, MAX_USERS, Service},
     ext4::write::Device,
+    ui::text,
 };
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -93,63 +94,59 @@ impl Picker {
         if w < 1920 || h < 1080 {
             return;
         }
-        c.rect(0, 0, w / 2, h, [6, 6, 8]);
-        text(c, 130, 100, b"SYSVOID OS", 3, [237, 235, 243]);
-        text(c, 130, 170, b"CHOOSE A LOCAL ACCOUNT", 3, [237, 235, 243]);
+        c.rect(0, 0, w / 2, h, crate::ui::SIDE);
+        crate::ui::rounded(c, 90, 60, 800, 940, 18, crate::ui::PAPER);
+        text(c, 130, 100, b"sysVoid OS", 3, crate::ui::INK);
+        text(c, 130, 170, b"Choose your account", 3, crate::ui::INK);
         for (row, name) in self.names[self.page * 8..self.count.min(self.page * 8 + 8)]
             .iter()
             .enumerate()
         {
             let selected = self.selected == Some(self.page * 8 + row);
             let y = 230 + row * 70;
-            c.rect(
+            crate::ui::rounded(
+                c,
                 130,
                 y,
                 700,
                 55,
+                10,
                 if selected {
-                    [197, 241, 82]
+                    crate::ui::TEAL
                 } else {
-                    [133, 66, 163]
+                    crate::ui::LINE
                 },
             );
-            c.rect(132, y + 2, 696, 51, [16, 14, 23]);
-            text(
-                c,
-                150,
-                y + 20,
-                &name.name[..name.length],
-                2,
-                [237, 235, 243],
-            );
+            crate::ui::rounded(c, 132, y + 2, 696, 51, 9, crate::ui::PAPER);
+            text(c, 150, y + 20, &name.name[..name.length], 2, crate::ui::INK);
         }
         if self.page > 0 {
-            button(c, 130, b"PREVIOUS");
+            button(c, 130, b"Previous");
         }
         if (self.page + 1) * 8 < self.count {
-            button(c, 510, b"NEXT");
+            button(c, 510, b"Next");
         }
         text(
             c,
             130,
             915,
-            b"OR TYPE YOUR USERNAME. PASSWORD REQUIRED.",
+            b"You can also enter your username.",
             2,
-            [155, 148, 170],
+            crate::ui::MUTED,
         );
         text(
             c,
             130,
             960,
-            b"UP/DOWN: CHOOSE. PAGE UP/DOWN: BROWSE.",
+            b"Choose an account, then enter its password.",
             2,
-            [197, 241, 82],
+            crate::ui::TEAL,
         );
     }
 }
 fn button(c: &mut impl Canvas, x: usize, label: &[u8]) {
-    c.rect(x, 820, 320, 55, [61, 48, 75]);
-    text(c, x + 20, 840, label, 2, [237, 235, 243]);
+    crate::ui::rounded(c, x, 820, 320, 55, 10, crate::ui::SIDE);
+    text(c, x + 20, 840, label, 2, crate::ui::INK);
 }
 #[cfg(test)]
 mod tests {

@@ -1,11 +1,5 @@
 //! Allocation-free account renderer. Its view cannot contain password bytes.
 use crate::account_form::{Message, Page, View};
-pub const BACKGROUND: [u8; 3] = [6, 6, 8];
-const PANEL: [u8; 3] = [16, 14, 23];
-const LIME: [u8; 3] = [197, 241, 82];
-const PURPLE: [u8; 3] = [133, 66, 163];
-const WHITE: [u8; 3] = [237, 235, 243];
-const MUTED: [u8; 3] = [155, 148, 170];
 pub trait Canvas {
     fn size(&self) -> (usize, usize);
     fn put(&mut self, x: usize, y: usize, rgb: [u8; 3]);
@@ -134,26 +128,60 @@ pub(crate) fn text(c: &mut impl Canvas, x: usize, y: usize, b: &[u8], s: usize, 
     }
 }
 pub fn background(c: &mut impl Canvas) {
+    use crate::ui;
     let (w, h) = c.size();
     if w < 1920 || h < 1080 {
         return;
     }
-    c.rect(0, 0, w, h, BACKGROUND);
-    for (i, rgb) in crate::splash::pixels().enumerate() {
-        let x = i % 1920;
-        let y = i / 1920;
-        if x % 2 == 0 && y % 2 == 0 {
-            c.put(40 + x / 2, (h - 540) / 2 + y / 2, rgb);
-        }
-    }
-    text(c, 130, h - 140, b"YOUR MACHINE. YOUR RULES.", 3, WHITE);
-    text(
+    ui::wallpaper(c);
+    ui::rounded(c, 90, 90, 800, 900, 18, ui::PAPER);
+    ui::label(c, 130, 125, b"sysVoid OS", 28, ui::INK, 700);
+    ui::label(c, 130, 235, b"Make yourself at home", 36, ui::INK, 700);
+    ui::folder(c, 135, 350, 95);
+    ui::label(
         c,
         130,
-        h - 90,
-        b"LOCAL ACCOUNTS. NO CLOUD SIGN-IN.",
-        2,
-        MUTED,
+        490,
+        b"Your computer. Your account.",
+        24,
+        ui::INK,
+        700,
+    );
+    ui::label(
+        c,
+        130,
+        547,
+        b"Keep your files in your own private home folder.",
+        18,
+        ui::MUTED,
+        700,
+    );
+    ui::label(
+        c,
+        130,
+        590,
+        b"Create a local account to get started.",
+        18,
+        ui::MUTED,
+        700,
+    );
+    ui::label(
+        c,
+        130,
+        820,
+        b"No online account required.",
+        20,
+        ui::TEAL,
+        700,
+    );
+    ui::label(
+        c,
+        130,
+        861,
+        b"Setup and sign-in work offline.",
+        18,
+        ui::MUTED,
+        700,
     );
 }
 fn field(
@@ -165,27 +193,35 @@ fn field(
     mask: Option<usize>,
     focus: bool,
 ) {
-    text(c, x, y - 28, label, 2, MUTED);
-    c.rect(x, y, 640, 64, if focus { LIME } else { [61, 48, 75] });
-    c.rect(x + 2, y + 2, 636, 60, [10, 9, 15]);
+    use crate::ui;
+    ui::label(c, x, y - 29, label, 18, ui::MUTED, 640);
+    ui::rounded(
+        c,
+        x,
+        y,
+        640,
+        64,
+        10,
+        if focus { ui::TEAL } else { ui::LINE },
+    );
+    ui::rounded(c, x + 2, y + 2, 636, 60, 9, ui::PAPER);
     if let Some(n) = mask {
         for i in 0..n.min(46) {
-            c.rect(x + 20 + i * 12, y + 28, 5, 5, WHITE);
+            ui::rounded(c, x + 20 + i * 12, y + 28, 5, 5, 2, ui::INK);
         }
     } else {
-        text(c, x + 20, y + 23, value, 2, WHITE);
+        ui::label(c, x + 20, y + 20, value, 18, ui::INK, 595);
     }
     if focus {
-        c.rect(
-            x + 20 + mask.unwrap_or(value.len()).min(46) * 12,
-            y + 42,
-            9,
-            2,
-            LIME,
-        );
+        let advance = mask
+            .map(|n| n.min(46) * 12)
+            .unwrap_or_else(|| ui::width(value, 18))
+            .min(585);
+        c.rect(x + 20 + advance, y + 44, 9, 2, ui::TEAL);
     }
 }
 pub fn render(c: &mut impl Canvas, v: &View<'_>, full: bool) {
+    use crate::ui;
     let (w, h) = c.size();
     if w < 1920 || h < 1080 {
         return;
@@ -193,82 +229,76 @@ pub fn render(c: &mut impl Canvas, v: &View<'_>, full: bool) {
     let x = w / 2 + 70;
     let y = (h - 800) / 2;
     if full {
-        c.rect(x, y, 760, 800, [45, 29, 59]);
-        c.rect(x + 1, y + 1, 758, 798, PANEL);
-        c.rect(x + 60, y + 58, 62, 4, LIME);
-        text(
+        ui::rounded(c, x, y, 760, 800, 18, ui::PAPER);
+        ui::rounded(c, x + 60, y + 58, 62, 4, 2, ui::TEAL);
+        ui::label(
             c,
             x + 60,
-            y + 92,
+            y + 91,
             match v.page {
-                Page::Setup => b"CREATE YOUR ACCOUNT",
-                Page::Login => b"WELCOME BACK",
-                Page::Session => b"SIGNED IN LOCALLY",
+                Page::Setup => b"Create your account",
+                Page::Login => b"Welcome back",
+                Page::Session => b"Signed in locally",
             },
-            3,
-            WHITE,
+            28,
+            ui::INK,
+            640,
         );
-        text(
+        ui::label(
             c,
             x + 60,
-            y + 134,
+            y + 140,
             match v.page {
-                Page::Setup => b"FIRST USER BECOMES ADMINISTRATOR",
-                Page::Login => b"ENTER YOUR LOCAL USERNAME AND PASSWORD",
-                Page::Session => b"AUTHENTICATED SESSION IS READY",
+                Page::Setup => b"Your first account will be the administrator.",
+                Page::Login => b"Use your local username and password.",
+                Page::Session => b"Your authenticated session is ready.",
             },
-            2,
-            MUTED,
+            16,
+            ui::MUTED,
+            640,
         );
-        text(
+        ui::label(
             c,
             x + 60,
-            y + 750,
-            if v.page == Page::Session {
-                b"ENTER OR ESC TO SIGN OUT"
-            } else {
-                b"TAB NEXT   ENTER CONTINUE   ESC CLEAR"
-            },
-            2,
-            MUTED,
+            y + 746,
+            b"Your account stays on this computer.",
+            16,
+            ui::MUTED,
+            640,
         );
     }
     if v.page == Page::Session {
-        text(c, x + 60, y + 220, b"WELCOME", 2, MUTED);
-        text(c, x + 60, y + 265, v.name, 4, LIME);
-        text(
+        ui::label(c, x + 60, y + 220, b"Welcome", 20, ui::MUTED, 640);
+        ui::label(c, x + 60, y + 265, v.name, 28, ui::TEAL, 640);
+        ui::label(
             c,
             x + 60,
             y + 360,
-            b"YOUR FILES STAY ON THIS MACHINE.",
-            2,
-            WHITE,
+            b"Your local session is ready.",
+            20,
+            ui::INK,
+            640,
         );
-        text(
-            c,
-            x + 60,
-            y + 410,
-            b"DESKTOP SESSION LAUNCH IS NEXT.",
-            2,
-            MUTED,
-        );
-        text(c, x + 60, y + 540, b"ENTER OR ESC TO SIGN OUT", 2, LIME);
+        ui::rounded(c, x + 60, y + 640, 640, 64, 10, ui::TEAL);
+        ui::label(c, x + 84, y + 659, b"Sign out", 20, ui::PAPER, 590);
         return;
     }
-    field(c, x + 60, y + 220, b"USERNAME", v.name, None, v.focus == 0);
-    text(
+    field(c, x + 60, y + 220, b"Username", v.name, None, v.focus == 0);
+    c.rect(x + 60, y + 290, 640, 25, ui::PAPER);
+    ui::label(
         c,
         x + 60,
         y + 291,
-        b"LOWERCASE A-Z. NUMBERS. DASH OR UNDERSCORE.",
-        2,
-        MUTED,
+        b"Use lowercase letters, numbers, a dash or underscore.",
+        14,
+        ui::MUTED,
+        640,
     );
     field(
         c,
         x + 60,
         y + 340,
-        b"PASSWORD",
+        b"Password",
         b"",
         Some(v.password_len),
         v.focus == 1,
@@ -278,46 +308,56 @@ pub fn render(c: &mut impl Canvas, v: &View<'_>, full: bool) {
             c,
             x + 60,
             y + 460,
-            b"CONFIRM PASSWORD",
+            b"Confirm password",
             b"",
             Some(v.confirm_len),
             v.focus == 2,
         );
     }
-    c.rect(x + 60, y + 570, 640, 48, PANEL);
-    let (message, color): (&[u8], [u8; 3]) = match v.message {
-        Message::None => (
-            if v.page == Page::Setup {
-                b"USE 15-128 CHARACTERS. US KEYBOARD."
-            } else {
-                b"THIS SIGN-IN DOES NOT USE THE INTERNET."
-            },
-            MUTED,
-        ),
-        Message::Policy => (b"CHECK USERNAME AND PASSWORD LENGTH.", [239, 154, 126]),
-        Message::Mismatch => (b"PASSWORDS DID NOT MATCH. PLEASE RETYPE.", [239, 154, 126]),
-        Message::InvalidLogin => (b"SIGN-IN FAILED. PLEASE TRY AGAIN.", [239, 154, 126]),
-        Message::Throttled => (b"TOO MANY ATTEMPTS. WAIT BEFORE RETRYING.", [239, 154, 126]),
-        Message::AccountChanged => (b"ACCOUNT UPDATED. PLEASE SIGN IN AGAIN.", LIME),
-        Message::PasswordChanged => (b"PASSWORD CHANGED. PLEASE SIGN IN AGAIN.", LIME),
-        Message::Created => (b"ACCOUNT CREATED. SIGN IN TO CONTINUE.", LIME),
-        Message::Unavailable => (b"SERVICE UNAVAILABLE. RECOVERY REQUIRED.", [239, 154, 126]),
-        Message::Limit => (b"THIS FIELD IS FULL.", [239, 154, 126]),
+    c.rect(x + 60, y + 570, 640, 48, ui::PAPER);
+    let message: &[u8] = match v.message {
+        Message::None if v.page == Page::Setup => {
+            b"Use a password of 15-128 characters. Keyboard: US."
+        }
+        Message::None => b"Choose an account or enter your username, then sign in.",
+        Message::Policy => b"Check your username and password length.",
+        Message::Mismatch => b"The passwords do not match. Please try again.",
+        Message::InvalidLogin => b"Sign-in failed. Please try again.",
+        Message::Throttled => b"Too many attempts. Please wait before trying again.",
+        Message::AccountChanged => b"Account updated. Please sign in again.",
+        Message::PasswordChanged => b"Password changed. Please sign in again.",
+        Message::Created => b"Account created. Sign in to continue.",
+        Message::Unavailable => b"Sign-in is unavailable. Recovery is required.",
+        Message::Limit => b"This field is full.",
     };
-    text(c, x + 60, y + 578, message, 2, color);
+    let color = match v.message {
+        Message::None => ui::MUTED,
+        Message::AccountChanged | Message::PasswordChanged | Message::Created => ui::TEAL,
+        _ => [156, 63, 55],
+    };
+    ui::label(c, x + 60, y + 578, message, 16, color, 640);
     let focus = v.focus == if v.page == Page::Setup { 3 } else { 2 };
-    c.rect(x + 60, y + 640, 640, 64, if focus { LIME } else { PURPLE });
-    text(
+    ui::rounded(
         c,
-        x + 86,
-        y + 662,
+        x + 60,
+        y + 640,
+        640,
+        64,
+        10,
+        if focus { ui::INK } else { ui::TEAL },
+    );
+    ui::label(
+        c,
+        x + 84,
+        y + 659,
         if v.page == Page::Setup {
-            b"CREATE LOCAL ACCOUNT  >"
+            b"Create account"
         } else {
-            b"SIGN IN  >"
+            b"Sign in"
         },
-        2,
-        if focus { BACKGROUND } else { WHITE },
+        20,
+        ui::PAPER,
+        590,
     );
 }
 
@@ -366,16 +406,16 @@ mod tests {
         render(&mut left, &a.view(), true);
         render(&mut right, &b.view(), true);
         assert_eq!(left.pixels, right.pixels);
-        assert!(left.pixels.contains(&LIME));
-        assert!(left.pixels.contains(&PURPLE));
+        assert!(left.pixels.contains(&crate::ui::TEAL));
+        assert!(left.pixels.contains(&crate::ui::PAPER));
     }
     #[test]
     fn clipping_and_unsupported_surface_do_not_escape_bounds() {
         let mut s = Surface::new(640, 480);
         background(&mut s);
         render(&mut s, &Form::new(true).view(), true);
-        s.rect(639, 479, usize::MAX, usize::MAX, LIME);
-        assert_eq!(s.pixels[640 * 480 - 1], LIME);
+        s.rect(639, 479, usize::MAX, usize::MAX, crate::ui::TEAL);
+        assert_eq!(s.pixels[640 * 480 - 1], crate::ui::TEAL);
     }
 }
 

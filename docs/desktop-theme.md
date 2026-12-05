@@ -4,8 +4,8 @@ The 2026-12-05 approved design is implemented in the native shell: ivory Files
 window, charcoal text, teal selection and buttons, gold folders, sysVoid OS mascot
 wallpaper, rounded panels and a dark bottom taskbar. This is the framebuffer UI
 in the running OS, rather than a screenshot used as a replacement application.
-The separate mascot boot splash and setup/sign-in screens retain their earlier
-design; this milestone changes the desktop, launcher and Files workflows.
+The separate mascot boot splash remains unchanged. Setup and sign-in now use
+the same neutral panels, smooth text and rounded controls as the desktop.
 
 ## Controls
 
@@ -82,3 +82,14 @@ controls. Account lists retain selection, role and enabled/disabled status,
 with clickable Previous/Next pagination. Create/reset forms, role changes,
 disable/enable and removal continue through the existing account authority
 and confirmation checks. Password text never crosses the renderer boundary.
+
+## Setup and sign-in
+
+First-user setup, sign-in and the paged enabled-account chooser use the shared
+ivory/teal theme with readable validation messages and clickable Create account,
+Sign in, Previous and Next controls. The form and pointer coordinates remain
+consistent with the existing native input workflow. Only password lengths reach
+the renderer, and choosing an account clears the old password before sign-in.
+The first account still becomes administrator through the existing authority.
+The UI needs no online account or network sign-in. Lock-screen revocation and
+its separate renderer are unchanged by this setup/sign-in milestone.
