@@ -7,10 +7,13 @@ use crate::{
 };
 use zeroize::Zeroize;
 type Result<T> = core::result::Result<T, &'static [u8]>;
+#[path = "explorer/copy_progress.rs"]
+mod copy_progress;
 #[path = "explorer/operations.rs"]
 mod operations;
 #[path = "explorer/recycle.rs"]
 mod recycle;
+pub use copy_progress::{CopyProgress, render_progress};
 use operations::Dialog;
 pub use operations::Operation;
 const ROWS: usize = 16;
@@ -81,6 +84,7 @@ enum Message {
     CopyPending,
     BinFull,
     PurgeLimit,
+    CopyCancelled,
 }
 pub struct Explorer {
     owner: u32,
@@ -260,6 +264,15 @@ impl Explorer {
         action: Action,
         now: u32,
     ) -> Result<()> {
+        self.perform_with_progress(access, action, now, |_| Ok(true))
+    }
+    pub fn perform_with_progress<D: Device>(
+        &mut self,
+        access: &mut Access<'_, '_, '_, D>,
+        action: Action,
+        now: u32,
+        mut progress: impl FnMut(CopyProgress) -> Result<bool>,
+    ) -> Result<()> {
         self.check_owner(access)?;
         if action == Action::Cancel {
             self.dialog = None;
@@ -286,7 +299,7 @@ impl Explorer {
                     && (operation == Operation::Delete && !self.bin
                         || operation == Operation::Restore)
                 {
-                    let result = self.submit(access, now);
+                    let result = self.submit(access, now, &mut progress);
                     if result.is_ok() {
                         self.dialog = None;
                     }
@@ -294,7 +307,7 @@ impl Explorer {
                 }
                 return Ok(());
             }
-            Action::Submit => return self.submit(access, now),
+            Action::Submit => return self.submit(access, now, &mut progress),
             _ if self.dialog.is_some() => return Ok(()),
             _ => {}
         }
@@ -693,6 +706,9 @@ impl Explorer {
                     b"SELECT A REGULAR FILE OR FOLDER. FOLDER COPYING IS NOT AVAILABLE."
                 }
                 Message::Done => b"OPERATION COMPLETED.",
+                Message::CopyCancelled => {
+                    b"COPY CANCELLED. THE ORIGINAL IS UNCHANGED; NO PARTIAL COPY REMAINS."
+                }
                 Message::CopyPending => {
                     b"REMOVE OR RENAME THE EXISTING .sysvoid-copy.part BEFORE COPYING."
                 }

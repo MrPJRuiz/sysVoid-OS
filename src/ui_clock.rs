@@ -57,6 +57,14 @@ impl Clock {
         output(0x61, original);
         Err(b"monotonic clock unavailable")
     }
+    pub fn milliseconds(&self) -> Result<u64, &'static [u8]> {
+        let elapsed = counter()
+            .checked_sub(self.start)
+            .ok_or(&b"monotonic clock moved backwards"[..])?;
+        (u128::from(elapsed) * 1000 / u128::from(self.frequency))
+            .try_into()
+            .map_err(|_| &b"monotonic millisecond overflow"[..])
+    }
     pub fn seconds(&self) -> Result<u64, &'static [u8]> {
         Ok(counter()
             .checked_sub(self.start)

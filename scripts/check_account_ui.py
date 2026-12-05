@@ -19,11 +19,13 @@ def main():
     p.add_argument('--explorer-operations',action='store_true')
     p.add_argument('--recycle',action='store_true')
     p.add_argument('--stream-copy',action='store_true')
+    p.add_argument('--copy-cancel',action='store_true')
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
+    if args.copy_cancel:args.stream_copy=True
     if args.stream_copy:args.recycle=True
     if args.recycle:args.explorer_operations=True
     if args.explorer_operations:args.explorer=True
@@ -91,6 +93,19 @@ def main():
                         qmp('input-send-event',{'events':[{'type':'btn','data':{'down':False,'button':'left'}}]});time.sleep(.12)
                     def open_row(x,y):
                         click(x,y);click(810,235)
+                    def choose_home(name):
+                        key('home');time.sleep(.25)
+                        qmp('stop')
+                        try:
+                            snapshot=work/'selection.img'
+                            with disk.open('rb')as source,snapshot.open('wb')as output:
+                                source.seek(EXT4_START*512);output.write(source.read(EXT4_SECTORS*512))
+                            names=[line.split(' ',2)[2]for line in run(str(account_binary),str(snapshot),'list','home/1001').stdout.splitlines()]
+                            names=[item for item in names if item not in ('.','..','.recycle')]
+                            index=names.index(name)
+                        finally:qmp('cont')
+                        for _ in range(index//16):click(650,235)
+                        click(200,320+(index%16)*30)
                     def focus(index):
                         if args.usb:click(1150,380+index*120)
                         else:key('tab')
@@ -174,6 +189,20 @@ def main():
                                 # Real 65,537-byte copy through native NVMe and USB.
                                 key('home');time.sleep(.25);click(650,235)
                                 click(200,640);click(1100,285);text('streamed');key('ret');done();capture('stream-copy-completed')
+                            if args.copy_cancel and reboot:
+                                for attempt in range(2):
+                                    choose_home('progress.bin');click(1100,285);text('cancelledkey'if attempt==0 else 'cancelledmouse')
+                                    if attempt==1:
+                                        qmp('input-send-event',{'events':[{'type':'rel','data':{'axis':'x','value':200-position[0]}},{'type':'rel','data':{'axis':'y','value':720-position[1]}}]})
+                                        position[:]=[200,720];time.sleep(.1)
+                                    key('ret');wait(b'explorer copy advanced',2+attempt)
+                                    if attempt==0:
+                                        capture('copy-progress');key('esc')
+                                    else:
+                                        qmp('input-send-event',{'events':[{'type':'btn','data':{'down':True,'button':'left'}}]});time.sleep(.12)
+                                        qmp('input-send-event',{'events':[{'type':'btn','data':{'down':False,'button':'left'}}]})
+                                    wait(b'explorer copy cancelled',1+attempt);capture('copy-cancelled-'+str(attempt))
+                                    assert log.read_bytes().count(b'explorer operation completed')==completed
                             assert b'account UI unavailable'not in log.read_bytes()
                         click(1690,235);wait(b'explorer closed');capture('explorer-closed')
                     if not args.desktop_abort and not args.usb_disconnect:
@@ -214,10 +243,17 @@ def main():
                 payload=work/'streamed.bin'
                 run('debugfs','-R',f'dump /home/1001/streamed {payload}',str(root))
                 assert payload.read_bytes()==bytes((i*37+11)%256 for i in range(65537))
+            if args.copy_cancel and reboot:
+                for name in ('cancelledkey','cancelledmouse','.sysvoid-copy.part'):
+                    run(str(account_binary),str(root),'stat','home/1001/'+name,ok=(1,))
+                original=work/'progress-source.bin'
+                run('debugfs','-R',f'dump /home/1001/progress.bin {original}',str(root))
+                assert original.read_bytes()==bytes((i*37+11)%256 for i in range(4*1024*1024+123))
             if not reboot and not args.desktop_abort and not args.usb_disconnect:
                 run(str(account_binary),str(root),'accounts-test','create')
                 if args.explorer:run(str(account_binary),str(root),'explorer-fixture')
                 if args.stream_copy:run(str(account_binary),str(root),'explorer-mutation-fixture')
+                if args.copy_cancel:run(str(account_binary),str(root),'copy-ui-fixture')
                 with disk.open('r+b')as target:
                     target.seek(EXT4_START*512);target.write(root.read_bytes())
             if args.desktop:

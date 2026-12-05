@@ -69,6 +69,109 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
                 now,
             )?;
         }
+        "copy-control" | "copy-cancel-fault" | "copy-control-fault" => {
+            use crate::explorer::{Action, Explorer, Operation};
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            if args[0] != "copy-control" {
+                let result = service.with_access(&admin, |a| {
+                    let mut e = Explorer::new(1000)?;
+                    e.load(a)?;
+                    crate::explorer_checks::select(&mut e, a, b"large.bin")?;
+                    e.perform_at(a, Action::Begin(Operation::Copy), now)?;
+                    crate::explorer_checks::type_text(&mut e, b"Cancelled.bin");
+                    e.perform_with_progress(a, Action::Submit, now, |p| {
+                        if p.completed == 0 || p.cancelling {
+                            return Ok(true);
+                        }
+                        if args[0] == "copy-control-fault" {
+                            Err(b"copy control input failed")
+                        } else {
+                            Ok(false)
+                        }
+                    })?;
+                    assert!(e.operation_cancelled());
+                    Ok(())
+                });
+                if result.is_err() {
+                    assert!(service.profile(&admin).is_err());
+                } else {
+                    service.profile(&admin)?;
+                }
+                return result;
+            }
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            for (token, uid) in [(&admin, 1000), (&guest, 1001)] {
+                service.with_access(token, |a| {
+                    let source = format!("home/{uid}/large.bin");
+                    let original = crate::explorer_checks::bytes(a, source.as_bytes())?;
+                    for limit in [0, 1, 4096, 65536, 65537] {
+                        let mut e = Explorer::new(uid)?;
+                        e.load(a)?;
+                        crate::explorer_checks::select(&mut e, a, b"large.bin")?;
+                        e.perform_at(a, Action::Begin(Operation::Copy), now)?;
+                        crate::explorer_checks::type_text(&mut e, b"Cancelled.bin");
+                        let mut previous = 0;
+                        let mut cancelling = false;
+                        e.perform_with_progress(a, Action::Submit, now, |p| {
+                            assert!(p.completed >= previous && p.completed <= p.total);
+                            assert_eq!(p.total, 65537);
+                            previous = p.completed;
+                            if p.cancelling {
+                                cancelling = true;
+                                return Ok(true);
+                            }
+                            Ok(p.completed < limit)
+                        })?;
+                        assert!(e.operation_cancelled());
+                        assert!(!e.operation_completed());
+                        assert!(!e.dialog_open());
+                        assert_eq!(cancelling, limit != 0);
+                        assert!(
+                            a.metadata(format!("home/{uid}/Cancelled.bin").as_bytes())
+                                .is_err()
+                        );
+                        assert!(
+                            a.metadata(format!("home/{uid}/.sysvoid-copy.part").as_bytes())
+                                .is_err()
+                        );
+                        assert_eq!(
+                            crate::explorer_checks::bytes(a, source.as_bytes())?,
+                            original
+                        );
+                    }
+                    // Successful progress is monotonic and reaches the exact tail.
+                    let mut e = Explorer::new(uid)?;
+                    e.load(a)?;
+                    crate::explorer_checks::select(&mut e, a, b"large.bin")?;
+                    e.perform_at(a, Action::Begin(Operation::Copy), now)?;
+                    crate::explorer_checks::type_text(&mut e, b"Controlled.bin");
+                    let mut done = 0;
+                    let mut calls = 0;
+                    e.perform_with_progress(a, Action::Submit, now, |p| {
+                        assert!(!p.cancelling && p.completed >= done);
+                        done = p.completed;
+                        calls += 1;
+                        Ok(true)
+                    })?;
+                    assert!(e.operation_completed());
+                    assert_eq!(done, 65537);
+                    assert_eq!(calls, 18);
+                    assert_eq!(
+                        crate::explorer_checks::bytes(
+                            a,
+                            format!("home/{uid}/Controlled.bin").as_bytes()
+                        )?,
+                        original
+                    );
+                    a.remove(format!("home/{uid}/Controlled.bin").as_bytes(), now)?;
+                    Ok(())
+                })?;
+                service.profile(token)?;
+            }
+            println!(
+                "PASS: monotonic copy progress, exact tail, early/mid/final cancellation and account isolation"
+            );
+        }
         "large-copy" => {
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
             let result = service.with_access(&admin, |a| {

@@ -161,6 +161,41 @@ The --stream-copy native UI harness adds a real 65,537-byte USB-driven copy over
 native NVMe, independently comparing every resulting byte after shutdown. This
 crosses the previous cap without requiring a large native fixture.
 
-Copies are currently synchronous trusted-service operations: large copies can
-hold the interface busy until completion. Progress UI, cancellation, automatic
-partial-copy resumption and cross-folder/recursive copying are subsequent work.
+## Copy progress and cancellation
+
+Copies remain foreground trusted-service operations with exclusive filesystem
+access. A modal screen displays copied/total bytes, a percentage and a progress
+bar. Escape or the Cancel button requests cancellation. The native keyboard and
+mouse are polled between durable 4096-byte chunks, so the pointer and controls
+continue working; other file actions wait for the foreground operation. Repaints
+update the bar and numbers at most ten times a second during normal transfer,
+plus initial, first-data, final and cancelling states, instead of repainting the
+whole framebuffer for every chunk. A device command already in flight must
+finish or fail before cancellation can be processed.
+
+Cancellation before staging performs no writes. Later cancellation removes only
+the private staging file while the authority still holds the exclusive mount.
+It also works after all bytes were written but before final-name publication.
+The original is unchanged, the final name is absent and successful cancellation
+leaves no partial file. Cleanup shows a cancelling state. A cleanup I/O failure or
+controller/input error propagates and poisons the authority for recovery; an
+uncertain failure does not trigger a blind rollback or claim successful cancel.
+Automatic partial-copy resumption and cross-folder/recursive copying remain
+subsequent work.
+
+    python scripts/check_copy_control.py --quick
+
+Hosted checks exercise monotonic progress, exact final-page length, cancellation
+before data, after the first chunk, in the middle and at final publication for
+two local identities. They also exercise control-input failure and sampled
+write/flush failures during cancellation and cleanup, comparing recovery to an
+independent e2fsck oracle. The --copy-cancel native harness extends --stream-copy
+with a 4 MiB source and both Escape and actual USB mouse Cancel clicks. It checks
+that both cancelled destinations and staging are absent after shutdown and that
+the entire original source remains byte-for-byte unchanged.
+
+Progress/cancellation qualification passed 35 shared Rust tests, the four focused
+Explorer/Recycle Bin/copy-control suites, both native USB account boots, keyboard
+and mouse cancellation on the 4 MiB source, the 100 MB transfer and disk-full
+checks, large-copy interruption recovery, and ten interrupted cancellation/cleanup
+cases across cached and write-through media. Build and formatting checks pass.

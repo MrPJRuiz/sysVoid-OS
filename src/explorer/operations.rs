@@ -140,6 +140,7 @@ impl Explorer {
         &mut self,
         access: &mut Access<'_, '_, '_, D>,
         now: u32,
+        progress: &mut impl FnMut(CopyProgress) -> Result<bool>,
     ) -> Result<()> {
         let Some(dialog) = self.dialog.as_ref() else {
             return Ok(());
@@ -252,6 +253,9 @@ impl Explorer {
                     self.message = Message::UnsupportedOperation;
                     return Ok(());
                 }
+                if !progress(CopyProgress::new(0, metadata.size))? {
+                    return self.cancel_copy(access, None, now);
+                }
                 // Memory use is fixed regardless of file size. Read the first
                 // chunk before creating staging so ordinary read denials leave no
                 // artifact. Once staging exists every read/write failure is fatal.
@@ -275,6 +279,14 @@ impl Explorer {
                         return Err(b"explorer copy destination write was incomplete");
                     }
                     offset += count as u64;
+                    if !progress(CopyProgress::new(offset, metadata.size))? {
+                        progress(CopyProgress {
+                            completed: offset,
+                            total: metadata.size,
+                            cancelling: true,
+                        })?;
+                        return self.cancel_copy(access, Some(&stage[..stage_len]), now);
+                    }
                     count = (metadata.size - offset).min(COPY_CHUNK as u64) as usize;
                     if count != 0 {
                         data.zeroize();
@@ -298,6 +310,27 @@ impl Explorer {
         self.load(access)?;
         self.message = Message::Done;
         Ok(())
+    }
+    fn cancel_copy<D: Device>(
+        &mut self,
+        access: &mut Access<'_, '_, '_, D>,
+        stage: Option<&[u8]>,
+        now: u32,
+    ) -> Result<()> {
+        // Explicit cancellation occurs only after successful I/O, while this
+        // authority still holds the exclusive mount. This is not error rollback.
+        // Cleanup failure propagates and poisons the authority for recovery.
+        if let Some(path) = stage {
+            access.remove(path, now)?;
+        }
+        self.dialog = None;
+        self.reset_pages();
+        self.load(access)?;
+        self.message = Message::CopyCancelled;
+        Ok(())
+    }
+    pub fn operation_cancelled(&self) -> bool {
+        self.message == Message::CopyCancelled
     }
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()

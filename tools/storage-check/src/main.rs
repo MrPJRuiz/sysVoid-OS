@@ -195,6 +195,19 @@ fn operation(disk: &mut Disk, args: &[String]) -> Result<()> {
                 }
             }
         }
+        "copy-ui-fixture" => {
+            let path = b"home/1001/progress.bin";
+            fs.create(path, false, 1001, 1001, 0o600, now)?;
+            let data: Vec<u8> = (0..4096).map(|i| ((i * 37 + 11) % 256) as u8).collect();
+            for index in 0..1025 {
+                let chunk = if index == 1024 {
+                    &data[..123]
+                } else {
+                    &data[..]
+                };
+                fs.write_at(path, (index * 4096) as u64, chunk, now)?;
+            }
+        }
         "large-copy-fixture" => {
             fs.rename(b"source.bin", b"home/1000/Huge.bin", now)?;
             fs.set_metadata(b"home/1000/Huge.bin", 1000, 1000, 0o600, now)?;
