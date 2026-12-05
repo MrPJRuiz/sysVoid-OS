@@ -224,6 +224,18 @@ pub struct Profile {
     pub name: [u8; 32],
     pub name_len: usize,
 }
+/// Explicit public sign-in label. Contains no role, UID, salt or password data.
+#[derive(Clone, Copy)]
+pub struct LoginName {
+    pub name: [u8; 32],
+    pub length: usize,
+}
+impl LoginName {
+    pub const EMPTY: Self = Self {
+        name: [0; 32],
+        length: 0,
+    };
+}
 /// Own one service per mount. An exclusive borrow serializes semantic updates.
 pub struct Service<'a, 's, 'd, D: Device> {
     mount: &'a mut Mount<'s, 'd, D>,
@@ -507,6 +519,29 @@ impl<'a, 's, 'd, D: Device> Service<'a, 's, 'd, D> {
     pub fn profile(&self, session: &Session) -> Result<Profile> {
         let u = self.db.users[self.identity(session)?];
         Ok(profile(u))
+    }
+    /// Public local sign-in labels only; privileged profile listing still requires admin.
+    pub fn login_names(&self, out: &mut [LoginName]) -> Result<usize> {
+        self.healthy()?;
+        let count = self.db.users[..self.db.count]
+            .iter()
+            .filter(|u| u.flags & DISABLED == 0)
+            .count();
+        if out.len() < count {
+            return Err(b"sign-in label output too small");
+        }
+        for label in out.iter_mut() {
+            *label = LoginName::EMPTY;
+        }
+        for (label, user) in out.iter_mut().zip(
+            self.db.users[..self.db.count]
+                .iter()
+                .filter(|u| u.flags & DISABLED == 0),
+        ) {
+            label.name[..user.length as usize].copy_from_slice(user.name());
+            label.length = user.length as usize;
+        }
+        Ok(count)
     }
     pub fn list(&self, session: &Session, out: &mut [Profile]) -> Result<usize> {
         self.admin(session)?;

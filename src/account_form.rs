@@ -86,6 +86,18 @@ impl Form {
             message: self.message,
         }
     }
+    pub fn select_name(&mut self, name: &[u8]) -> bool {
+        if self.page != Page::Login || !crate::accounts::name_valid(name) {
+            return false;
+        }
+        self.clear_secrets();
+        self.name.zeroize();
+        self.name[..name.len()].copy_from_slice(name);
+        self.name_len = name.len();
+        self.focus = 1;
+        self.message = Message::None;
+        true
+    }
     pub fn credentials(&self) -> (&[u8], &[u8]) {
         (
             &self.name[..self.name_len],
@@ -235,6 +247,25 @@ mod tests {
         for &v in b {
             f.input(Key::Text(v));
         }
+    }
+    #[test]
+    fn account_selection_wipes_passwords_without_authenticating() {
+        let mut setup = Form::new(true);
+        assert!(!setup.select_name(b"pj"));
+        let mut f = Form::new(false);
+        assert!(!f.select_name(b"root"));
+        text(&mut f, b"oldname");
+        f.input(Key::Tab(false));
+        text(&mut f, b"secret to discard");
+        assert!(f.select_name(b"guest"));
+        assert_eq!(f.view().name, b"guest");
+        assert_eq!(f.view().page, Page::Login);
+        assert_eq!(f.view().focus, 1);
+        assert_eq!(f.view().password_len, 0);
+        assert!(f.password.iter().chain(f.confirm.iter()).all(|&v| v == 0));
+        assert_eq!(f.input(Key::Enter), Action::None);
+        f.authenticated();
+        assert!(!f.select_name(b"pj"));
     }
     #[test]
     fn mismatch_and_escape_wipe_arrays() {

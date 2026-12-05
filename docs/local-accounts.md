@@ -20,6 +20,8 @@ listing, password reset, enable/disable, administrator changes and removal.
 Authenticated users can change their own password after proving the old one.
 The [graphical administrator panel](account-administration.md) now exposes these
 management operations through the authenticated desktop settings.
+The unauthenticated [local sign-in picker](local-sign-in-picker.md) receives only
+enabled username labels, without roles, UIDs, salts, hashes or session data.
 The service refuses removal, disabling or demotion of the last enabled
 administrator. An administrator retains an ordinary nonzero filesystem identity;
 administrator status authorizes account-service operations rather than granting

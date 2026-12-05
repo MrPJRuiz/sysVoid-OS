@@ -32,6 +32,81 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
         operation @ ("admin-reset" | "admin-disable" | "admin-role" | "admin-remove") => {
             crate::admin::mutation(&mut service, &mut entropy, &mut workspace, now, operation)?;
         }
+        "picker-check" => {
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            service.create(
+                &admin,
+                b"guest",
+                SECOND,
+                false,
+                &mut entropy,
+                &mut workspace,
+                now,
+            )?;
+            let mut labels = [LoginName::EMPTY; MAX_USERS];
+            assert_eq!(service.login_names(&mut labels)?, 2);
+            assert_eq!(&labels[0].name[..labels[0].length], b"pj");
+            assert_eq!(&labels[1].name[..labels[1].length], b"guest");
+            assert!(service.login_names(&mut labels[..1]).is_err());
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            let mut profiles = [Profile {
+                uid: 0,
+                gid: 0,
+                administrator: false,
+                enabled: false,
+                name: [0; 32],
+                name_len: 0,
+            }; MAX_USERS];
+            assert!(service.list(&guest, &mut profiles).is_err());
+            service.set_access(&admin, b"guest", false, false, now)?;
+            assert_eq!(service.login_names(&mut labels)?, 1);
+            assert!(
+                labels[1..]
+                    .iter()
+                    .all(|n| n.length == 0 && n.name.iter().all(|&b| b == 0))
+            );
+            service.set_access(&admin, b"guest", true, false, now)?;
+            assert_eq!(service.login_names(&mut labels)?, 2);
+            service.remove(&admin, b"guest", now)?;
+            assert_eq!(service.login_names(&mut labels)?, 1);
+        }
+        "picker-fixture" => {
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            for i in 2..10 {
+                let name = format!("user{i}");
+                service.create(
+                    &admin,
+                    name.as_bytes(),
+                    SECOND,
+                    false,
+                    &mut entropy,
+                    &mut workspace,
+                    now,
+                )?;
+            }
+            service.create(
+                &admin,
+                b"disabled",
+                SECOND,
+                false,
+                &mut entropy,
+                &mut workspace,
+                now,
+            )?;
+            service.set_access(&admin, b"disabled", false, false, now)?;
+        }
+        "picker-persisted" => {
+            let mut labels = [LoginName::EMPTY; MAX_USERS];
+            assert_eq!(service.login_names(&mut labels)?, 10);
+            assert!(!labels.iter().any(|n| &n.name[..n.length] == b"disabled"));
+            let guest = service.login(b"guest", SECOND, &mut workspace, 1)?;
+            assert_eq!(service.profile(&guest)?.uid, 1001);
+            assert!(
+                service
+                    .login(b"disabled", SECOND, &mut workspace, 2)
+                    .is_err()
+            );
+        }
         "admin-state" => {
             let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
             let mut list = [Profile {

@@ -20,6 +20,8 @@ mod account_entropy;
 #[cfg(feature = "account-ui-self-test")]
 #[cfg_attr(feature = "exception-self-test", allow(dead_code))]
 mod account_form;
+#[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
+mod account_picker;
 #[cfg(feature = "account-ui-self-test")]
 #[cfg_attr(feature = "exception-self-test", allow(dead_code))]
 mod account_screen;

@@ -29,6 +29,8 @@ pub fn run<D: Device>(
         let mut entropy = crate::account_entropy::HardwareEntropy::new();
         let mut authority = Service::open(mount, &mut entropy)?;
         let mut form = Form::new(authority.needs_setup()?);
+        let mut picker = crate::account_picker::Picker::new();
+        picker.load(&authority)?;
         #[cfg(not(feature = "usb-input-self-test"))]
         let mut keyboard = Keyboard::new()?;
         #[cfg(feature = "usb-input-self-test")]
@@ -57,6 +59,9 @@ pub fn run<D: Device>(
         let mut logged_out = false;
         account_screen::background(display);
         account_screen::render(display, &form.view(), true);
+        if form.view().page == Page::Login {
+            picker.render(display);
+        }
         #[cfg(feature = "usb-input-self-test")]
         pointer.show(display);
         serial::write(if form.view().page == Page::Setup {
@@ -99,7 +104,16 @@ pub fn run<D: Device>(
                             let (w, h) = display.size();
                             browser.hit(x, y, w, h)
                         } else {
-                            pointer.hit(form.view().page)
+                            let (x, y) = pointer.coordinates();
+                            use crate::account_screen::Canvas;
+                            let (w, h) = display.size();
+                            if form.view().page == Page::Login {
+                                picker
+                                    .hit(x, y, w, h)
+                                    .or_else(|| pointer.hit(form.view().page))
+                            } else {
+                                pointer.hit(form.view().page)
+                            }
                         };
                         if hit.is_some() {
                             serial::write(b"sysVoid: USB pointer activated UI target\r\n");
@@ -120,6 +134,32 @@ pub fn run<D: Device>(
                 core::hint::spin_loop();
                 continue;
             };
+            if form.view().page == Page::Login {
+                if form.view().focus == 0
+                    && matches!(
+                        key,
+                        crate::account_form::Key::Text(_)
+                            | crate::account_form::Key::Backspace
+                            | crate::account_form::Key::Clear
+                    )
+                {
+                    picker.deselect();
+                }
+                let action = picker.input(key);
+                if !matches!(action, crate::account_picker::Action::None) {
+                    if let crate::account_picker::Action::Choose(name) = action {
+                        if !form.select_name(&name.name[..name.length]) {
+                            return Err(b"invalid sign-in label");
+                        }
+                        serial::write(b"sysVoid: local sign-in account selected\r\n");
+                    }
+                    picker.render(display);
+                    account_screen::render(display, &form.view(), false);
+                    #[cfg(feature = "usb-input-self-test")]
+                    pointer.show(display);
+                    continue;
+                }
+            }
             #[cfg(feature = "desktop-session-self-test")]
             if form.view().page == Page::Session {
                 if let Some(panel) = admin_panel.as_mut() {
@@ -158,6 +198,8 @@ pub fn run<D: Device>(
                             }
                             account_screen::background(display);
                             account_screen::render(display, &form.view(), true);
+                            picker.load(&authority)?;
+                            picker.render(display);
                             serial::write(
                                 b"sysVoid: account administration signed out revoked session\r\n",
                             );
@@ -222,6 +264,8 @@ pub fn run<D: Device>(
                                     }
                                     account_screen::background(display);
                                     account_screen::render(display, &form.view(), true);
+                                    picker.load(&authority)?;
+                                    picker.render(display);
                                     serial::write(
                                         b"sysVoid: account password changed; sign in again\r\n",
                                     );
@@ -540,7 +584,16 @@ pub fn run<D: Device>(
                 pointer.show(display);
                 continue;
             }
+            if old != form.view().page {
+                account_screen::background(display);
+                if form.view().page == Page::Login {
+                    picker.load(&authority)?;
+                }
+            }
             account_screen::render(display, &form.view(), old != form.view().page);
+            if form.view().page == Page::Login {
+                picker.render(display);
+            }
             #[cfg(feature = "usb-input-self-test")]
             pointer.show(display);
         }

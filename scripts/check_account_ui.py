@@ -28,6 +28,7 @@ def main():
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--account-settings',action='store_true')
     p.add_argument('--account-admin',action='store_true')
+    p.add_argument('--account-picker',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
@@ -38,8 +39,9 @@ def main():
     if args.stream_copy:args.recycle=True
     if args.recycle:args.explorer_operations=True
     if args.explorer_operations:args.explorer=True
+    if args.account_picker and (args.account_admin or args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--account-picker uses its own enabled-account fixture')
     if args.account_admin and (args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--account-admin uses its own account lifecycle fixture')
-    if args.usb_disconnect or args.explorer or args.account_settings or args.account_admin:args.usb=True
+    if args.usb_disconnect or args.explorer or args.account_settings or args.account_admin or args.account_picker:args.usb=True
     if args.desktop_abort or args.usb:args.desktop=True
     feature='usb-input-self-test'if args.usb else ('desktop-session-self-test'if args.desktop else 'account-ui-self-test')
     application='session-check'if args.desktop else 'boot-check'
@@ -138,6 +140,14 @@ def main():
                         text('wrong password');submit();wait(b'account UI login refused');capture('rejected')
                     else:
                         assert b'account UI setup ready'not in log.read_bytes();text('pj'if args.account_admin else 'guest');focus(1)
+                    if args.account_picker:
+                        if reboot:
+                            click(650,840);capture('account-picker-next-page')
+                            click(200,320);wait(b'local sign-in account selected',1)
+                            text('secret to discard');key('pgup');click(200,320);wait(b'local sign-in account selected',2)
+                        else:
+                            text('secret to discard');click(200,250);wait(b'local sign-in account selected')
+                        capture('account-picker-selected')
                     text('another private passphrase'if reboot and not args.account_admin else password);submit();wait(b'account UI authenticated');wait(b'uid=0x00000000000003e9'if reboot and not args.account_admin else b'uid=0x00000000000003e8');capture('session-reboot'if reboot else 'session')
                     if args.usb_disconnect:
                         qmp('device_del',{'id':'usb-keyboard'});wait(b'account UI unavailable');wait(b'file-call NVMe controller quiesced')
@@ -307,7 +317,10 @@ def main():
             with disk.open('rb')as source,root.open('wb')as target:
                 source.seek(EXT4_START*512);target.write(source.read(EXT4_SECTORS*512))
             run('e2fsck','-fn',str(root))
-            record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(416 if args.account_admin and reboot else 288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
+            record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(1440 if args.account_picker and reboot else 416 if args.account_admin and reboot else 288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
+            if args.account_picker and reboot:
+                run(str(account_binary),str(root),'accounts-test','picker-persisted')
+                print('PASS: native paged account selection, cleared password and disabled-account exclusion',flush=True)
             if args.account_admin and reboot:
                 run(str(account_binary),str(root),'accounts-test','admin-persisted')
                 for uid in (1002,1003):
@@ -366,6 +379,7 @@ def main():
                     run(str(account_binary),str(root),'stat','home/1001/'+name,ok=(1,))
             if not reboot and not args.desktop_abort and not args.usb_disconnect:
                 run(str(account_binary),str(root),'accounts-test','create')
+                if args.account_picker:run(str(account_binary),str(root),'accounts-test','picker-fixture')
                 if args.explorer:run(str(account_binary),str(root),'explorer-fixture')
                 if args.stream_copy:run(str(account_binary),str(root),'explorer-mutation-fixture')
                 if args.copy_cancel:run(str(account_binary),str(root),'copy-ui-fixture')

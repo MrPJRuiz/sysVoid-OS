@@ -94,3 +94,7 @@ Qualification on 2026-12-04 passed both native graphical boots (first setup and
 persisted multi-user sign-in), 17 shared Rust tests, all 12 hosted quick suites,
 and three existing native account/file-call regressions. Default, all-feature,
 UI self-test and interactive-preview checks pass without warnings.
+
+## Local account picker
+
+The login screen now offers [enabled local account selection](local-sign-in-picker.md) with bounded paging, mouse/keyboard selection and secret clearing when switching users. Manual username entry remains available. Only public enabled names are listed; account roles and administrative profiles retain their existing authority checks.

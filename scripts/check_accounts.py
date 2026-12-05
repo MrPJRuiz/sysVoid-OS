@@ -23,6 +23,8 @@ def main():
         run(str(binary),str(scenario),'accounts-test','scenario');run('e2fsck','-fn',str(scenario));cases+=1
         setup=work/'setup.img';clone_image(base,setup)
         run(str(binary),str(setup),'accounts-test','setup');run(str(binary),str(setup),'accounts-test','check');run('e2fsck','-fn',str(setup));cases+=1
+        picker=work/'picker.img';clone_image(setup,picker)
+        run(str(binary),str(picker),'accounts-test','picker-check');run('e2fsck','-fn',str(picker));cases+=1
         panel=work/'panel.img';clone_image(setup,panel)
         run(str(binary),str(panel),'accounts-test','admin-panel');run('e2fsck','-fn',str(panel))
         for uid in (1001,1002):
