@@ -89,4 +89,4 @@ warnings. Repeated diagnostic launches leave no temporary files behind.
 
 ## Account settings
 
-The desktop now offers a third keyboard/mouse entry for [local account settings](account-settings.md). It changes the signed-in identity's password through the existing authority, clears entered secrets and requires a fresh sign-in after success. Explorer and diagnostic application entry points retain their original pointer targets. Administrative account management remains subsequent work.
+The desktop now offers a third keyboard/mouse entry for [local account settings](account-settings.md). It changes the signed-in identity's password through the existing authority, clears entered secrets and requires a fresh sign-in after success. Explorer and diagnostic application entry points retain their original pointer targets. Administrators can also open the [graphical account manager](account-administration.md) from settings.

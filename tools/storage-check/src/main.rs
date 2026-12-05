@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 #[path = "../../../src/access.rs"]
 mod access;
+#[path = "../../../src/account_admin.rs"]
+mod account_admin;
 #[path = "accounts.rs"]
 mod account_checks;
 #[path = "../../../src/account_form.rs"]
@@ -12,6 +14,7 @@ mod account_screen;
 mod account_settings;
 #[path = "../../../src/accounts.rs"]
 mod accounts;
+mod admin;
 #[path = "../../../src/block_cache.rs"]
 mod block_cache;
 #[path = "calls.rs"]

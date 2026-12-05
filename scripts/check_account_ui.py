@@ -27,6 +27,7 @@ def main():
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
     p.add_argument('--account-settings',action='store_true')
+    p.add_argument('--account-admin',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
@@ -37,7 +38,8 @@ def main():
     if args.stream_copy:args.recycle=True
     if args.recycle:args.explorer_operations=True
     if args.explorer_operations:args.explorer=True
-    if args.usb_disconnect or args.explorer or args.account_settings:args.usb=True
+    if args.account_admin and (args.account_settings or args.explorer or args.desktop_abort or args.usb_disconnect):p.error('--account-admin uses its own account lifecycle fixture')
+    if args.usb_disconnect or args.explorer or args.account_settings or args.account_admin:args.usb=True
     if args.desktop_abort or args.usb:args.desktop=True
     feature='usb-input-self-test'if args.usb else ('desktop-session-self-test'if args.desktop else 'account-ui-self-test')
     application='session-check'if args.desktop else 'boot-check'
@@ -135,8 +137,8 @@ def main():
                         text(password);focus(2);text(password);submit();wait(b'account UI account created');capture('created')
                         text('wrong password');submit();wait(b'account UI login refused');capture('rejected')
                     else:
-                        assert b'account UI setup ready'not in log.read_bytes();text('guest');focus(1)
-                    text('another private passphrase'if reboot else password);submit();wait(b'account UI authenticated');wait(b'uid=0x00000000000003e9'if reboot else b'uid=0x00000000000003e8');capture('session-reboot'if reboot else 'session')
+                        assert b'account UI setup ready'not in log.read_bytes();text('pj'if args.account_admin else 'guest');focus(1)
+                    text('another private passphrase'if reboot and not args.account_admin else password);submit();wait(b'account UI authenticated');wait(b'uid=0x00000000000003e9'if reboot and not args.account_admin else b'uid=0x00000000000003e8');capture('session-reboot'if reboot else 'session')
                     if args.usb_disconnect:
                         qmp('device_del',{'id':'usb-keyboard'});wait(b'account UI unavailable');wait(b'file-call NVMe controller quiesced')
                         assert b'desktop application completed'not in log.read_bytes()
@@ -153,6 +155,39 @@ def main():
                             wait(b'desktop application completed',2);capture('desktop-repeated')
                             assert b'task 0x0000000000000003'in log.read_bytes()
                             assert b'task 0x0000000000000004'in log.read_bytes()
+                    if args.account_admin:
+                        click(300,890);wait(b'account settings ready');click(1200,240);wait(b'account administration ready');capture('account-admin-list')
+                        requests=0
+                        def handled():
+                            nonlocal requests
+                            requests+=1;wait(b'account administration request handled',requests)
+                        def confirm(button):
+                            click(1200,button);capture('account-admin-confirm');click(250,630);handled()
+                        def create_local():
+                            click(1200,260);click(250,320);text('localtest');click(250,440);text('local account private passphrase');click(250,560);text('local account private passphrase');click(250,750);handled()
+                        if not reboot:
+                            for button in (460,560,660):confirm(button)
+                            capture('account-admin-last-administrator')
+                            click(1200,360);click(250,320);text(password);click(250,440);text(password);click(250,750)
+                            wait(b'account administration signed out revoked session');capture('account-admin-self-reset')
+                            text('pj');focus(1);text(password);submit();wait(b'account UI authenticated',2)
+                        else:
+                            create_local();capture('account-admin-created')
+                            # A duplicate request must leave the list and identities intact.
+                            create_local();capture('account-admin-duplicate');key('esc')
+                            click(250,365);click(1200,360)
+                            click(250,320);text('reset account private passphrase');click(250,440);text('reset account private passphrase');click(250,750);handled();capture('account-admin-reset')
+                            confirm(460);capture('account-admin-disabled');confirm(460)
+                            confirm(560);capture('account-admin-promoted');confirm(560)
+                            click(1200,660);click(700,630);capture('account-admin-remove-cancelled')
+                            confirm(660);capture('account-admin-removed')
+                            create_local();capture('account-admin-recreated')
+                            click(1200,880);wait(b'account administration closed');click(700,730);wait(b'account settings closed')
+                            click(1750,1040);wait(b'account UI logged out')
+                            text('localtest');focus(1);text('local account private passphrase');submit();wait(b'account UI authenticated',2);wait(b'uid=0x00000000000003eb')
+                            click(300,890);wait(b'account settings ready',2);capture('account-admin-standard-settings')
+                            click(1200,240);time.sleep(.2);assert log.read_bytes().count(b'account administration ready')==1
+                            key('esc');wait(b'account settings closed',2)
                     if args.account_settings:
                         click(300,890);wait(b'account settings ready',1);capture('account-settings')
                         click(250,320);text('secret to discard');click(700,730)
@@ -257,13 +292,13 @@ def main():
                     if not args.desktop_abort and not args.usb_disconnect:
                         if args.usb:click(1750,1040)
                         else:key('esc')
-                        wait(b'account UI logged out');capture('logged-out')
+                        wait(b'account UI logged out',2 if args.account_admin and reboot else 1);capture('logged-out')
                         key('f10');wait(b'graphical account workflow finished and NVMe quiesced')
                     qmp('quit');vm.wait(timeout=10)
                     if args.usb:
                         assert log.read_bytes().count(b'USB pointer activated UI target')>=5
                         wait(b'xHCI controller quiesced; DMA frames retained')
-                    for secret in (password,'another private passphrase','updated private sysvoid passphrase','secret to discard'):
+                    for secret in (password,'another private passphrase','updated private sysvoid passphrase','secret to discard','local account private passphrase','reset account private passphrase'):
                         assert secret.encode()not in log.read_bytes()
                 finally:
                     if vm.poll()is None:vm.terminate();vm.wait(timeout=10)
@@ -272,7 +307,14 @@ def main():
             with disk.open('rb')as source,root.open('wb')as target:
                 source.seek(EXT4_START*512);target.write(source.read(EXT4_SECTORS*512))
             run('e2fsck','-fn',str(root))
-            record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
+            record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(416 if args.account_admin and reboot else 288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
+            if args.account_admin and reboot:
+                run(str(account_binary),str(root),'accounts-test','admin-persisted')
+                for uid in (1002,1003):
+                    result=run(str(account_binary),str(root),'stat',f'home/{uid}').stdout
+                    assert 'mode=700'in result and f'uid={uid}'in result,result
+                for secret in (b'local account private passphrase',b'reset account private passphrase'):assert secret not in data
+                print('PASS: native account administration, fresh-ID login and retained private home',flush=True)
             if args.account_settings and reboot:
                 assert b'updated private sysvoid passphrase'not in data
                 run(str(account_binary),str(root),'accounts-test','settings-persisted')

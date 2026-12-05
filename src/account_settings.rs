@@ -18,17 +18,20 @@ pub enum Action {
     None,
     Submit,
     Close,
+    Manage,
 }
 pub struct View {
     pub focus: usize,
     pub lengths: [usize; 3],
     pub message: Message,
+    pub administrator: bool,
 }
 pub struct Settings {
     secrets: [[u8; 128]; 3],
     lengths: [usize; 3],
     focus: usize,
     message: Message,
+    administrator: bool,
 }
 impl Settings {
     pub fn new() -> Self {
@@ -37,13 +40,20 @@ impl Settings {
             lengths: [0; 3],
             focus: 0,
             message: Message::None,
+            administrator: false,
         }
+    }
+    pub fn for_user(administrator: bool) -> Self {
+        let mut s = Self::new();
+        s.administrator = administrator;
+        s
     }
     pub fn view(&self) -> View {
         View {
             focus: self.focus,
             lengths: self.lengths,
             message: self.message,
+            administrator: self.administrator,
         }
     }
     pub fn passwords(&self) -> (&[u8], &[u8]) {
@@ -67,7 +77,16 @@ impl Settings {
                 self.clear();
                 return Action::Close;
             }
-            Key::Tab(back) => self.focus = (self.focus + if back { 4 } else { 1 }) % 5,
+            Key::Tab(back) => {
+                let fields = if self.administrator { 6 } else { 5 };
+                self.focus = (self.focus + if back { fields - 1 } else { 1 }) % fields;
+            }
+            Key::Focus(5) | Key::Enter
+                if self.administrator && (key == Key::Focus(5) || self.focus == 5) =>
+            {
+                self.clear();
+                return Action::Manage;
+            }
             Key::Focus(3) => {
                 self.focus = 3;
                 return self.input(Key::Enter);
@@ -121,8 +140,14 @@ impl Drop for Settings {
     }
 }
 pub fn hit(x: usize, y: usize, w: usize, h: usize) -> Option<Key> {
+    hit_for_user(x, y, w, h, false)
+}
+pub fn hit_for_user(x: usize, y: usize, w: usize, h: usize, administrator: bool) -> Option<Key> {
     if w < 1920 || h < 1080 {
         return None;
+    }
+    if administrator && (1000..1700).contains(&x) && (210..280).contains(&y) {
+        return Some(Key::Focus(5));
     }
     for i in 0..3 {
         if (180..820).contains(&x) && (290 + i * 120..354 + i * 120).contains(&y) {
@@ -148,6 +173,21 @@ pub fn render(c: &mut impl Canvas, name: &[u8], v: &View) {
     text(c, 90, 90, b"LOCAL ACCOUNT SETTINGS", 3, [237, 235, 243]);
     text(c, 90, 145, name, 2, [197, 241, 82]);
     text(c, 180, 210, b"CHANGE YOUR PASSWORD", 3, [237, 235, 243]);
+    if v.administrator {
+        c.rect(
+            1000,
+            210,
+            700,
+            70,
+            if v.focus == 5 {
+                [197, 241, 82]
+            } else {
+                [133, 66, 163]
+            },
+        );
+        c.rect(1002, 212, 696, 66, [16, 14, 23]);
+        text(c, 1020, 236, b"MANAGE LOCAL ACCOUNTS", 2, [237, 235, 243]);
+    }
     for (i, label) in [
         b"CURRENT PASSWORD".as_slice(),
         b"NEW PASSWORD",
@@ -234,6 +274,30 @@ mod tests {
                 s.input(Key::Text(b));
             }
         }
+    }
+    #[test]
+    fn administration_is_gated_and_opening_it_clears_secrets() {
+        let mut standard = Settings::for_user(false);
+        assert_eq!(standard.input(Key::Focus(5)), Action::None);
+        assert_eq!(hit_for_user(1200, 240, 1920, 1080, false), None);
+        let mut admin = Settings::for_user(true);
+        fill(
+            &mut admin,
+            [
+                b"current secret",
+                b"new private passphrase",
+                b"new private passphrase",
+            ],
+        );
+        assert_eq!(admin.input(Key::Focus(5)), Action::Manage);
+        assert!(admin.secrets.iter().flatten().all(|&b| b == 0));
+        let mut admin = Settings::for_user(true);
+        admin.input(Key::Tab(true));
+        assert_eq!(admin.input(Key::Enter), Action::Manage);
+        assert_eq!(
+            hit_for_user(1200, 240, 1920, 1080, true),
+            Some(Key::Focus(5))
+        );
     }
     #[test]
     fn validation_and_cancellation_wipe_all_secret_arrays() {

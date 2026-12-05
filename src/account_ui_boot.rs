@@ -49,6 +49,8 @@ pub fn run<D: Device>(
         let mut next_task = 1_u64;
         #[cfg(feature = "desktop-session-self-test")]
         let mut settings: Option<crate::account_settings::Settings> = None;
+        #[cfg(feature = "desktop-session-self-test")]
+        let mut admin_panel: Option<crate::account_admin::Panel> = None;
         #[cfg(not(feature = "account-ui-preview"))]
         let mut signed_in = false;
         #[cfg(not(feature = "account-ui-preview"))]
@@ -75,11 +77,22 @@ pub fn run<D: Device>(
                     pointer.hide(display);
                     let pressed = pointer.motion(dx, dy, buttons);
                     if pressed {
-                        let hit = if settings.is_some() {
+                        let hit = if let Some(panel) = admin_panel.as_ref() {
                             use crate::account_screen::Canvas;
                             let (x, y) = pointer.coordinates();
                             let (w, h) = display.size();
-                            crate::account_settings::hit(x, y, w, h)
+                            panel.hit(x, y, w, h)
+                        } else if let Some(panel) = settings.as_ref() {
+                            use crate::account_screen::Canvas;
+                            let (x, y) = pointer.coordinates();
+                            let (w, h) = display.size();
+                            crate::account_settings::hit_for_user(
+                                x,
+                                y,
+                                w,
+                                h,
+                                panel.view().administrator,
+                            )
                         } else if let Some(browser) = explorer.as_ref() {
                             use crate::account_screen::Canvas;
                             let (x, y) = pointer.coordinates();
@@ -109,12 +122,70 @@ pub fn run<D: Device>(
             };
             #[cfg(feature = "desktop-session-self-test")]
             if form.view().page == Page::Session {
+                if let Some(panel) = admin_panel.as_mut() {
+                    use crate::account_admin::Action as AdminAction;
+                    let action = panel.input(key);
+                    if action == AdminAction::Close {
+                        admin_panel = None;
+                        let administrator = authority
+                            .profile(session.as_ref().ok_or(&b"settings session missing"[..])?)?
+                            .administrator;
+                        let panel = crate::account_settings::Settings::for_user(administrator);
+                        crate::account_settings::render(display, form.view().name, &panel.view());
+                        settings = Some(panel);
+                        serial::write(b"sysVoid: account administration closed\r\n");
+                    } else if action == AdminAction::None {
+                        panel.render(display);
+                    } else {
+                        let revoked = panel.perform(
+                            &mut authority,
+                            session.as_ref().ok_or(&b"admin session missing"[..])?,
+                            action,
+                            &mut entropy,
+                            work.blocks(),
+                            now,
+                        )?;
+                        if revoked {
+                            admin_panel = None;
+                            settings = None;
+                            session = None;
+                            explorer = None;
+                            desktop = crate::desktop::Desktop::new();
+                            form.account_changed();
+                            #[cfg(not(feature = "account-ui-preview"))]
+                            {
+                                logged_out = true;
+                            }
+                            account_screen::background(display);
+                            account_screen::render(display, &form.view(), true);
+                            serial::write(
+                                b"sysVoid: account administration signed out revoked session\r\n",
+                            );
+                        } else {
+                            panel.render(display);
+                            serial::write(b"sysVoid: account administration request handled\r\n");
+                        }
+                    }
+                    #[cfg(feature = "usb-input-self-test")]
+                    pointer.show(display);
+                    continue;
+                }
                 if let Some(panel) = settings.as_mut() {
                     use crate::account_settings::{
                         Action as SettingsAction, Message as SettingsMessage,
                     };
                     let previous = panel.view().message;
                     match panel.input(key) {
+                        SettingsAction::Manage => {
+                            let panel = crate::account_admin::Panel::new(
+                                &authority,
+                                session.as_ref().ok_or(&b"admin session missing"[..])?,
+                            )?;
+                            settings = None;
+                            panel.render(display);
+                            admin_panel = Some(panel);
+                            serial::write(b"sysVoid: account administration ready\r\n");
+                        }
                         SettingsAction::Close => {
                             settings = None;
                             crate::desktop::render(
@@ -309,7 +380,9 @@ pub fn run<D: Device>(
                         authority.credentials(
                             session.as_ref().ok_or(&b"settings session missing"[..])?,
                         )?;
-                        let panel = crate::account_settings::Settings::new();
+                        let panel = crate::account_settings::Settings::for_user(
+                            authority.profile(session.as_ref().unwrap())?.administrator,
+                        );
                         crate::account_settings::render(display, form.view().name, &panel.view());
                         settings = Some(panel);
                         #[cfg(feature = "usb-input-self-test")]
@@ -435,6 +508,7 @@ pub fn run<D: Device>(
                     {
                         explorer = None;
                         settings = None;
+                        admin_panel = None;
                     }
                     form.logged_out();
                     #[cfg(not(feature = "account-ui-preview"))]

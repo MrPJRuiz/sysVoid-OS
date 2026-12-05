@@ -18,6 +18,8 @@ pre-created administrator, network registration, telemetry or online dependency.
 The authority supports up to 32 accounts, administrator-authorized creation,
 listing, password reset, enable/disable, administrator changes and removal.
 Authenticated users can change their own password after proving the old one.
+The [graphical administrator panel](account-administration.md) now exposes these
+management operations through the authenticated desktop settings.
 The service refuses removal, disabling or demotion of the last enabled
 administrator. An administrator retains an ordinary nonzero filesystem identity;
 administrator status authorizes account-service operations rather than granting

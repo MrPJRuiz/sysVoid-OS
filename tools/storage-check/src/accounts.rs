@@ -29,6 +29,64 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
             assert!(service.needs_setup()?);
             service.setup(b"pj", PASSWORD, &mut entropy, &mut workspace, now)?;
         }
+        operation @ ("admin-reset" | "admin-disable" | "admin-role" | "admin-remove") => {
+            crate::admin::mutation(&mut service, &mut entropy, &mut workspace, now, operation)?;
+        }
+        "admin-state" => {
+            let admin = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            let mut list = [Profile {
+                uid: 0,
+                gid: 0,
+                administrator: false,
+                enabled: false,
+                name: [0; 32],
+                name_len: 0,
+            }; MAX_USERS];
+            let n = service.list(&admin, &mut list)?;
+            assert!((1..=2).contains(&n));
+            if n == 2 {
+                assert_eq!(&list[1].name[..list[1].name_len], b"guest");
+                assert_eq!(list[1].uid, 1001);
+                if list[1].enabled {
+                    if service.login(b"guest", SECOND, &mut workspace, 2).is_err() {
+                        service.login(b"guest", PASSWORD, &mut workspace, 3)?;
+                    }
+                } else {
+                    assert!(service.login(b"guest", SECOND, &mut workspace, 2).is_err());
+                    assert!(
+                        service
+                            .login(b"guest", PASSWORD, &mut workspace, 3)
+                            .is_err()
+                    );
+                }
+            }
+        }
+        "admin-persisted" => {
+            service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            let guest = service.login(b"guest", SECOND, &mut workspace, 2)?;
+            assert_eq!(service.profile(&guest)?.uid, 1001);
+            let local = service.login(
+                b"localtest",
+                b"local account private passphrase",
+                &mut workspace,
+                3,
+            )?;
+            assert_eq!(service.profile(&local)?.uid, 1003);
+            assert!(!service.profile(&local)?.administrator);
+            assert!(
+                service
+                    .login(
+                        b"localtest",
+                        b"reset account private passphrase",
+                        &mut workspace,
+                        4
+                    )
+                    .is_err()
+            );
+        }
+        "admin-panel" => {
+            crate::admin::scenario(&mut service, &mut entropy, &mut workspace, now)?;
+        }
         "password-change" => {
             let s = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
             let second = service.login(b"pj", PASSWORD, &mut workspace, 2)?;

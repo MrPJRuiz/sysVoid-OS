@@ -39,6 +39,7 @@ pub enum Message {
     Throttled,
     Created,
     PasswordChanged,
+    AccountChanged,
     Unavailable,
     Limit,
 }
@@ -125,6 +126,10 @@ impl Form {
     pub fn password_changed(&mut self) {
         self.logged_out();
         self.message = Message::PasswordChanged;
+    }
+    pub fn account_changed(&mut self) {
+        self.logged_out();
+        self.message = Message::AccountChanged;
     }
     pub fn input(&mut self, key: Key) -> Action {
         if key == Key::FinishTest {

@@ -298,6 +298,7 @@ pub fn render(c: &mut impl Canvas, v: &View<'_>, full: bool) {
         Message::Mismatch => (b"PASSWORDS DID NOT MATCH. PLEASE RETYPE.", [239, 154, 126]),
         Message::InvalidLogin => (b"SIGN-IN FAILED. PLEASE TRY AGAIN.", [239, 154, 126]),
         Message::Throttled => (b"TOO MANY ATTEMPTS. WAIT BEFORE RETRYING.", [239, 154, 126]),
+        Message::AccountChanged => (b"ACCOUNT UPDATED. PLEASE SIGN IN AGAIN.", LIME),
         Message::PasswordChanged => (b"PASSWORD CHANGED. PLEASE SIGN IN AGAIN.", LIME),
         Message::Created => (b"ACCOUNT CREATED. SIGN IN TO CONTINUE.", LIME),
         Message::Unavailable => (b"SERVICE UNAVAILABLE. RECOVERY REQUIRED.", [239, 154, 126]),

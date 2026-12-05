@@ -23,6 +23,12 @@ def main():
         run(str(binary),str(scenario),'accounts-test','scenario');run('e2fsck','-fn',str(scenario));cases+=1
         setup=work/'setup.img';clone_image(base,setup)
         run(str(binary),str(setup),'accounts-test','setup');run(str(binary),str(setup),'accounts-test','check');run('e2fsck','-fn',str(setup));cases+=1
+        panel=work/'panel.img';clone_image(setup,panel)
+        run(str(binary),str(panel),'accounts-test','admin-panel');run('e2fsck','-fn',str(panel))
+        for uid in (1001,1002):
+            result=run(str(binary),str(panel),'stat',f'home/{uid}').stdout
+            assert 'mode=700'in result and f'uid={uid}'in result,result
+        cases+=1
         before=setup.read_bytes();run(str(binary),str(setup),'accounts-test-ro','check');assert setup.read_bytes()==before;cases+=1
         # Malformed data never resets setup or creates an authenticated identity.
         raw=work/'database.bin';run('debugfs','-R',f'dump /system/accounts/users.db {raw}',str(setup))
@@ -32,9 +38,11 @@ def main():
             damaged=bytearray(db);damaged[offset]=value;raw.write_bytes(damaged)
             run(str(binary),str(invalid),'replace-account','users.db',str(raw))
             before=invalid.read_bytes();run(str(binary),str(invalid),'accounts-test','check',ok=(1,));assert invalid.read_bytes()==before;cases+=1
+        administrative=work/'administrative.img';clone_image(setup,administrative)
+        run(str(binary),str(administrative),'accounts-test','create')
         for through in (False,True):
             flags=('--write-through',)if through else ()
-            for operation,source in [('setup',base),('create',setup),('password-change',setup)]:
+            for operation,source in [('setup',base),('create',setup),('password-change',setup),('admin-reset',administrative),('admin-disable',administrative),('admin-role',administrative),('admin-remove',administrative)]:
                 measured=work/'measured.img';clone_image(source,measured)
                 result=run(str(binary),*flags,str(measured),'accounts-test',operation)
                 events=int(re.search(r'events=(\d+)',result.stderr)[1])
@@ -57,6 +65,7 @@ def main():
                     # Recovery must leave a canonical old or new DB, never partial.
                     run('e2fsck','-fn',str(candidate))
                     if operation=='create':run(str(binary),str(candidate),'accounts-test','check')
+                    elif operation.startswith('admin-'):run(str(binary),str(candidate),'accounts-test','admin-state')
                     elif operation=='password-change':run(str(binary),str(candidate),'accounts-test','password-state')
                     else:
                         run(str(binary),str(candidate),'accounts-test','recover-setup')

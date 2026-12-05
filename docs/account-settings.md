@@ -3,12 +3,12 @@
 The authenticated desktop's Account Settings button opens a password-change
 panel. It operates on the signed-in identity; users cannot choose a different
 account or change roles through this panel. Both administrators and standard
-users may change their own password. This is the first settings panel, not a
-complete administrative account manager.
+users may change their own password. Administrators also have a [Manage Local Accounts](account-administration.md)
+entry; standard users retain only their own password settings.
 
 The panel accepts current password, new password and confirmation. The native
 keyboard currently accepts printable ASCII, with 15–128 characters required for
-the new password. Tab and Shift+Tab cycle fields, Apply and Cancel. Enter applies
+the new password. Tab and Shift+Tab cycle fields, Apply, Cancel and the administration entry where available. Enter applies
 from fields or Apply; Enter on Cancel and Escape return to the desktop. Mouse
 clicks focus fields or activate the two buttons. Cancellation makes no account
 service call and clears the secret arrays.
@@ -62,9 +62,9 @@ consistency and scope. Test passwords are checked for absence from serial logs
 and account records. The unchanged preview and physical-disk restrictions apply:
 only the named controller and marked disposable QEMU volume are writable.
 
-Graphical account creation, role changes, disabling/deleting other accounts and
-administrative password reset remain subsequent settings work. Their authority
-operations exist, but are not exposed through this panel.
+Graphical creation, role changes, enable/disable, account removal and password
+reset are now available through the separate [administration panel](account-administration.md),
+with independent authority checks and confirmation for access changes.
 
 Qualification on December 5, 2026 passed 46 shared Rust tests, 29 hosted account
 lifecycle/recovery cases, and the native USB password-settings workflow across
