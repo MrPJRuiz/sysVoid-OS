@@ -249,7 +249,7 @@ def main():
                             key('esc');wait(b'account settings closed',2)
                     if args.account_settings:
                         click(500,1040);wait(b'account settings ready',1);capture('account-settings')
-                        click(250,320);text('secret to discard');click(700,730)
+                        click(250,320);text('secret to discard');click(1725,140)
                         wait(b'account settings closed');capture('account-settings-cancelled')
                         if reboot:
                             click(500,1040);wait(b'account settings ready',2)
@@ -365,7 +365,7 @@ def main():
                 for uid in (1002,1003):
                     result=run(str(account_binary),str(root),'stat',f'home/{uid}').stdout
                     assert 'mode=700'in result and f'uid={uid}'in result,result
-                for secret in (b'local account private passphrase',b'reset account private passphrase','wrong unlock password'):assert secret not in data
+                for secret in (b'local account private passphrase',b'reset account private passphrase',b'wrong unlock password'):assert secret not in data
                 print('PASS: native account administration, fresh-ID login and retained private home',flush=True)
             if args.account_settings and reboot:
                 assert b'updated private sysvoid passphrase'not in data

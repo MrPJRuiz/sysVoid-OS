@@ -1,8 +1,5 @@
 //! Local password settings. Renderers receive lengths, never secret bytes.
-use crate::{
-    account_form::Key,
-    account_screen::{Canvas, text},
-};
+use crate::{account_form::Key, account_screen::Canvas};
 use zeroize::Zeroize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
@@ -146,6 +143,9 @@ pub fn hit_for_user(x: usize, y: usize, w: usize, h: usize, administrator: bool)
     if w < 1920 || h < 1080 {
         return None;
     }
+    if (1700..1756).contains(&x) && (119..159).contains(&y) {
+        return Some(Key::Focus(4));
+    }
     if administrator && (1000..1700).contains(&x) && (210..280).contains(&y) {
         return Some(Key::Focus(5));
     }
@@ -165,104 +165,160 @@ pub fn hit_for_user(x: usize, y: usize, w: usize, h: usize, administrator: bool)
     None
 }
 pub fn render(c: &mut impl Canvas, name: &[u8], v: &View) {
+    use crate::ui;
     let (w, h) = c.size();
     if w < 1920 || h < 1080 {
         return;
     }
-    c.rect(0, 0, w, h, [6, 6, 8]);
-    text(c, 90, 90, b"LOCAL ACCOUNT SETTINGS", 3, [237, 235, 243]);
-    text(c, 90, 145, name, 2, [197, 241, 82]);
-    text(c, 180, 210, b"CHANGE YOUR PASSWORD", 3, [237, 235, 243]);
+    ui::rounded(c, 144, 118, 1640, 830, 18, ui::LINE);
+    ui::rounded(c, 140, 110, 1640, 830, 18, ui::PAPER);
+    ui::label(c, 180, 127, b"Settings", 28, ui::INK, 1200);
+    ui::button(c, 1700, 119, 56, b"X", false);
+    c.rect(141, 175, 1638, 1, ui::LINE);
+    ui::label(c, 180, 207, b"Change password", 28, ui::INK, 700);
+    ui::rounded(c, 1000, 310, 700, 320, 14, ui::SIDE);
+    ui::label(c, 1030, 337, b"Your local account", 24, ui::INK, 630);
+    ui::label(c, 1030, 383, name, 24, ui::TEAL, 630);
+    ui::label(
+        c,
+        1030,
+        429,
+        if v.administrator {
+            b"Administrator"
+        } else {
+            b"Standard account"
+        },
+        18,
+        ui::MUTED,
+        630,
+    );
+    ui::label(
+        c,
+        1030,
+        490,
+        b"Your password stays on this computer.",
+        18,
+        ui::INK,
+        630,
+    );
+    ui::label(
+        c,
+        1030,
+        525,
+        b"No online account or internet connection is needed.",
+        18,
+        ui::MUTED,
+        630,
+    );
+    ui::label(
+        c,
+        1030,
+        572,
+        b"Changing your password signs you out.",
+        18,
+        ui::MUTED,
+        630,
+    );
     if v.administrator {
-        c.rect(
+        ui::rounded(
+            c,
             1000,
             210,
             700,
             70,
-            if v.focus == 5 {
-                [197, 241, 82]
-            } else {
-                [133, 66, 163]
-            },
+            11,
+            if v.focus == 5 { ui::TEAL } else { ui::LINE },
         );
-        c.rect(1002, 212, 696, 66, [16, 14, 23]);
-        text(c, 1020, 236, b"MANAGE LOCAL ACCOUNTS", 2, [237, 235, 243]);
+        ui::rounded(c, 1002, 212, 696, 66, 10, ui::SIDE);
+        ui::label(c, 1025, 231, b"Manage local accounts", 20, ui::INK, 650);
     }
     for (i, label) in [
-        b"CURRENT PASSWORD".as_slice(),
-        b"NEW PASSWORD",
-        b"CONFIRM NEW PASSWORD",
+        b"Current password".as_slice(),
+        b"New password",
+        b"Confirm new password",
     ]
     .iter()
     .enumerate()
     {
         let y = 290 + i * 120;
-        text(c, 180, y - 28, label, 2, [155, 148, 170]);
-        c.rect(
+        ui::label(c, 180, y - 29, label, 18, ui::MUTED, 640);
+        ui::rounded(
+            c,
             180,
             y,
             640,
             64,
-            if v.focus == i {
-                [197, 241, 82]
-            } else {
-                [61, 48, 75]
-            },
+            10,
+            if v.focus == i { ui::TEAL } else { ui::LINE },
         );
-        c.rect(182, y + 2, 636, 60, [16, 14, 23]);
+        ui::rounded(c, 182, y + 2, 636, 60, 9, ui::PAPER);
         for n in 0..v.lengths[i].min(46) {
-            c.rect(200 + n * 12, y + 28, 5, 5, [237, 235, 243]);
+            ui::rounded(c, 200 + n * 12, y + 28, 5, 5, 2, ui::INK);
         }
     }
-    text(
+    ui::label(
         c,
         180,
         635,
-        b"USE 15-128 CHARACTERS. PASSWORDS STAY LOCAL.",
-        2,
-        [155, 148, 170],
+        b"Use 15-128 characters for your new password.",
+        18,
+        ui::MUTED,
+        760,
     );
     for (i, x, width, label) in [
-        (3, 180, 400, b"CHANGE PASSWORD".as_slice()),
-        (4, 620, 200, b"CANCEL".as_slice()),
+        (3, 180, 400, b"Change password".as_slice()),
+        (4, 620, 200, b"Cancel".as_slice()),
     ] {
-        c.rect(
+        ui::rounded(
+            c,
             x,
             700,
             width,
             70,
-            if v.focus == i {
-                [197, 241, 82]
-            } else {
-                [133, 66, 163]
-            },
+            11,
+            if v.focus == i { ui::INK } else { ui::LINE },
         );
-        c.rect(x + 2, 702, width - 4, 66, [16, 14, 23]);
-        text(c, x + 20, 726, label, 2, [237, 235, 243]);
+        ui::rounded(
+            c,
+            x + 2,
+            702,
+            width - 4,
+            66,
+            10,
+            if i == 3 { ui::TEAL } else { ui::SIDE },
+        );
+        ui::label(
+            c,
+            x + 22,
+            721,
+            label,
+            20,
+            if i == 3 { ui::PAPER } else { ui::INK },
+            width - 44,
+        );
     }
-    text(
+    let message: &[u8] = match v.message {
+        Message::None => b"Choose Change password to save, or Cancel to return.",
+        Message::Policy => b"Enter your current password and a new password of 15-128 characters.",
+        Message::Mismatch => b"The new passwords do not match. Please try again.",
+        Message::Invalid => b"Your current password was not accepted. Please try again.",
+        Message::Throttled => b"Too many attempts. Please wait before trying again.",
+        Message::Limit => b"Passwords can contain up to 128 characters.",
+    };
+    ui::label(
         c,
         180,
-        820,
-        match v.message {
-            Message::None => b"A PASSWORD CHANGE SIGNS YOU OUT.",
-            Message::Policy => b"ENTER CURRENT PASSWORD AND A VALID NEW PASSWORD.",
-            Message::Mismatch => b"NEW PASSWORDS DO NOT MATCH. PLEASE TRY AGAIN.",
-            Message::Invalid => b"CURRENT PASSWORD WAS NOT ACCEPTED.",
-            Message::Throttled => b"TOO MANY ATTEMPTS. PLEASE WAIT AND TRY AGAIN.",
-            Message::Limit => b"PASSWORD LIMIT: 128 CHARACTERS.",
+        817,
+        message,
+        18,
+        if v.message == Message::None {
+            ui::MUTED
+        } else {
+            [156, 63, 55]
         },
-        2,
-        [197, 241, 82],
+        1500,
     );
-    text(
-        c,
-        180,
-        900,
-        b"TAB TO SELECT. ENTER TO APPLY. ESC TO CANCEL.",
-        2,
-        [155, 148, 170],
-    );
+    ui::taskbar_settings(c);
 }
 #[cfg(test)]
 mod tests {
@@ -360,6 +416,7 @@ mod tests {
         assert_eq!(hit(200, 440, 1920, 1080), Some(Key::Focus(1)));
         assert_eq!(hit(200, 560, 1920, 1080), Some(Key::Focus(2)));
         assert_eq!(hit(200, 720, 1920, 1080), Some(Key::Focus(3)));
+        assert_eq!(hit(1725, 140, 1920, 1080), Some(Key::Focus(4)));
         assert_eq!(hit(700, 720, 1920, 1080), Some(Key::Focus(4)));
         assert_eq!(hit(usize::MAX, usize::MAX, 1920, 1080), None);
         assert_eq!(hit(200, 320, 1200, 800), None);

@@ -82,6 +82,9 @@ pub fn run<D: Device>(
                     #[cfg(feature = "usb-input-self-test")]
                     pointer.hide(display);
                     crate::ui::taskbar(display, explorer.is_some());
+                    if settings.is_some() || admin_panel.is_some() {
+                        crate::ui::settings_indicator(display);
+                    }
                     #[cfg(feature = "usb-input-self-test")]
                     pointer.show(display);
                 }
@@ -287,6 +290,7 @@ pub fn run<D: Device>(
                             .profile(session.as_ref().ok_or(&b"settings session missing"[..])?)?
                             .administrator;
                         let panel = crate::account_settings::Settings::for_user(administrator);
+                        crate::ui::wallpaper(display);
                         crate::account_settings::render(display, form.view().name, &panel.view());
                         settings = Some(panel);
                         serial::write(b"sysVoid: account administration closed\r\n");
@@ -555,6 +559,7 @@ pub fn run<D: Device>(
                         let panel = crate::account_settings::Settings::for_user(
                             authority.profile(session.as_ref().unwrap())?.administrator,
                         );
+                        crate::ui::wallpaper(display);
                         crate::account_settings::render(display, form.view().name, &panel.view());
                         settings = Some(panel);
                         #[cfg(feature = "usb-input-self-test")]

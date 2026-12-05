@@ -65,3 +65,20 @@ wrong-account rejection and byte-preserving read-only behavior. Native checks
 exercise the actual USB pointer/keyboard, private folders, file operations and
 persistent accounts; filesystem checks use independent e2fsck/debugfs. Runtime
 captures from the VM, rather than concept renders, demonstrate the result.
+
+## Settings window
+
+Password settings share the ivory/teal desktop theme and proportional Inter
+font, with rounded password fields, readable validation messages, clickable
+Change password/Cancel controls and a close button. A local-account card shows
+the signed-in name and role. Only administrators see Manage local accounts.
+The Settings taskbar indicator remains active while settings/administration is
+open. The backdrop is painted on window entry rather than on each keystroke.
+Renderers receive password lengths only; the existing account authority still
+validates password policy, throttling and current-password verification.
+
+Account management uses the same neutral panels, smooth text and rounded
+controls. Account lists retain selection, role and enabled/disabled status,
+with clickable Previous/Next pagination. Create/reset forms, role changes,
+disable/enable and removal continue through the existing account authority
+and confirmation checks. Password text never crosses the renderer boundary.

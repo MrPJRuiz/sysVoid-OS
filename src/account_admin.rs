@@ -1,9 +1,10 @@
 //! Bounded administrator UI over the existing local account authority.
 use crate::{
     account_form::Key,
-    account_screen::{Canvas, text},
+    account_screen::Canvas,
     accounts::{self, Entropy, Profile, Service, Session},
     ext4::write::Device,
+    ui::text,
 };
 use zeroize::Zeroize;
 type Result<T> = core::result::Result<T, &'static [u8]>;
@@ -62,7 +63,7 @@ impl Panel {
             passwords: [[0; 128]; 2],
             lengths: [0; 2],
             administrator: false,
-            message: b"SELECT AN ACCOUNT. UP/DOWN TO BROWSE.",
+            message: b"Select an account to manage its access.",
         };
         p.load(service, session)?;
         Ok(p)
@@ -87,7 +88,7 @@ impl Panel {
         self.administrator = false;
         self.page = Page::List;
         self.focus = 0;
-        self.message = b"SELECT AN ACCOUNT. UP/DOWN TO BROWSE.";
+        self.message = b"Select an account to manage its access.";
     }
     fn activate(&mut self) -> Action {
         match self.page {
@@ -99,13 +100,13 @@ impl Panel {
                     self.administrator = false;
                     self.page = Page::Create;
                     self.focus = 0;
-                    self.message = b"NEW ACCOUNTS START WITH A PRIVATE HOME.";
+                    self.message = b"New accounts start with a private home folder.";
                 }
                 1 => {
                     self.clear();
                     self.page = Page::Reset;
                     self.focus = 0;
-                    self.message = b"RESET REVOKES ALL SESSIONS FOR THIS ACCOUNT.";
+                    self.message = b"Resetting the password signs this account out.";
                 }
                 2..=4 => {
                     self.page = Page::Confirm(match self.focus {
@@ -114,7 +115,7 @@ impl Panel {
                         _ => Change::Remove,
                     });
                     self.focus = 1;
-                    self.message = b"REVIEW THE SELECTED ACCOUNT BEFORE APPLYING.";
+                    self.message = b"Review this account before continuing.";
                 }
                 5 => return Action::Close,
                 _ => {}
@@ -135,13 +136,13 @@ impl Panel {
                 {
                     self.clear();
                     self.focus = if create { 1 } else { 0 };
-                    self.message = b"USE A VALID NAME AND A 15-128 CHARACTER PASSWORD.";
+                    self.message = b"Use a valid username and a password of 15-128 characters.";
                 } else if self.passwords[0][..self.lengths[0]]
                     != self.passwords[1][..self.lengths[1]]
                 {
                     self.clear();
                     self.focus = if create { 1 } else { 0 };
-                    self.message = b"PASSWORDS DO NOT MATCH. PLEASE RETYPE.";
+                    self.message = b"The passwords do not match. Please try again.";
                 } else {
                     return if create {
                         Action::Create
@@ -218,7 +219,7 @@ impl Panel {
                         self.passwords[i][self.lengths[i]] = b;
                         self.lengths[i] += 1;
                     } else {
-                        self.message = b"PASSWORD LIMIT: 128 CHARACTERS.";
+                        self.message = b"Passwords can contain up to 128 characters.";
                     }
                 }
             }
@@ -300,7 +301,8 @@ impl Panel {
             {
                 self.clear();
                 self.focus = 0;
-                self.message = b"NAME ALREADY EXISTS OR ACCOUNT LIMIT REACHED.";
+                self.message =
+                    b"That username already exists, or the account limit has been reached.";
                 return Ok(false);
             }
             service.create(
@@ -335,7 +337,7 @@ impl Panel {
                     == 1
             {
                 self.back();
-                self.message = b"KEEP AT LEAST ONE ENABLED ADMINISTRATOR.";
+                self.message = b"Keep at least one enabled administrator account.";
                 return Ok(false);
             }
             let name = &target.name[..target.name_len];
@@ -372,7 +374,7 @@ impl Panel {
         }
         self.back();
         self.load(service, session)?;
-        self.message = b"ACCOUNT UPDATED.";
+        self.message = b"Account updated.";
         Ok(false)
     }
     pub fn hit(&self, x: usize, y: usize, w: usize, h: usize) -> Option<Key> {
@@ -381,6 +383,14 @@ impl Panel {
         }
         match self.page {
             Page::List => {
+                if (700..770).contains(&y) {
+                    if (90..270).contains(&x) {
+                        return Some(Key::PageUp);
+                    }
+                    if (310..490).contains(&x) {
+                        return Some(Key::PageDown);
+                    }
+                }
                 if (90..890).contains(&x) && (240..640).contains(&y) {
                     return Some(Key::Focus(100 + (y - 240) / 50));
                 }
@@ -398,7 +408,7 @@ impl Panel {
                         return Some(Key::Focus(i));
                     }
                 }
-                if create && (180..820).contains(&x) && (620..680).contains(&y) {
+                if create && (180..820).contains(&x) && (620..690).contains(&y) {
                     return Some(Key::Focus(3));
                 }
                 if (720..790).contains(&y) {
@@ -458,8 +468,9 @@ impl View<'_> {
         if w < 1920 || h < 1080 {
             return;
         }
-        c.rect(0, 0, w, h, [6, 6, 8]);
-        text(c, 90, 90, b"MANAGE LOCAL ACCOUNTS", 3, [237, 235, 243]);
+        c.rect(0, 0, w, h, crate::ui::SIDE);
+        crate::ui::rounded(c, 60, 90, 1800, 900, 16, crate::ui::PAPER);
+        text(c, 90, 115, b"Manage local accounts", 3, crate::ui::INK);
         match self.page {
             Page::List => {
                 for (row, p) in self.profiles
@@ -475,67 +486,77 @@ impl View<'_> {
                         800,
                         46,
                         if index == self.selected {
-                            [61, 48, 75]
+                            crate::ui::SELECT
                         } else {
-                            [16, 14, 23]
+                            crate::ui::PAPER
                         },
                     );
-                    text(c, 110, y + 14, &p.name[..p.name_len], 2, [237, 235, 243]);
+                    crate::ui::label(
+                        c,
+                        110,
+                        y + 12,
+                        &p.name[..p.name_len],
+                        18,
+                        crate::ui::INK,
+                        390,
+                    );
                     text(
                         c,
                         520,
                         y + 14,
                         if p.administrator {
-                            b"ADMIN"
+                            b"Admin"
                         } else {
-                            b"STANDARD"
+                            b"Standard"
                         },
                         2,
-                        [197, 241, 82],
+                        crate::ui::TEAL,
                     );
                     text(
                         c,
                         680,
                         y + 14,
-                        if p.enabled { b"ENABLED" } else { b"DISABLED" },
+                        if p.enabled { b"Enabled" } else { b"Disabled" },
                         2,
-                        [155, 148, 170],
+                        crate::ui::MUTED,
                     );
                 }
                 for (i, (y, label)) in [
-                    (230, b"CREATE ACCOUNT".as_slice()),
-                    (330, b"RESET PASSWORD"),
+                    (230, b"Create account".as_slice()),
+                    (330, b"Reset password"),
                     (
                         430,
                         if self.profiles[self.selected].enabled {
-                            b"DISABLE ACCOUNT"
+                            b"Disable account"
                         } else {
-                            b"ENABLE ACCOUNT"
+                            b"Enable account"
                         },
                     ),
                     (
                         530,
                         if self.profiles[self.selected].administrator {
-                            b"MAKE STANDARD USER"
+                            b"Make standard user"
                         } else {
-                            b"MAKE ADMINISTRATOR"
+                            b"Make administrator"
                         },
                     ),
-                    (630, b"REMOVE ACCOUNT"),
-                    (850, b"BACK TO SETTINGS"),
+                    (630, b"Remove account"),
+                    (850, b"Back to Settings"),
                 ]
                 .iter()
                 .enumerate()
                 {
                     button(c, 1000, *y, 700, label, self.focus == i);
                 }
+                button(c, 90, 700, 180, b"Previous", false);
+                button(c, 310, 700, 180, b"Next", false);
                 text(
                     c,
                     90,
-                    710,
-                    b"UP/DOWN: SELECT. PAGE UP/DOWN: MORE ACCOUNTS.",
+                    805,
+                    b"Select an account, then choose an action.",
                     2,
-                    [155, 148, 170],
+                    crate::ui::MUTED,
                 );
             }
             Page::Create | Page::Reset => {
@@ -545,16 +566,16 @@ impl View<'_> {
                     180,
                     190,
                     if create {
-                        b"CREATE LOCAL ACCOUNT"
+                        b"Create local account"
                     } else {
-                        b"RESET PASSWORD FOR"
+                        b"Reset password for"
                     },
                     3,
-                    [237, 235, 243],
+                    crate::ui::INK,
                 );
                 if !create {
                     let p = self.profiles[self.selected];
-                    text(c, 180, 230, &p.name[..p.name_len], 2, [197, 241, 82]);
+                    text(c, 180, 230, &p.name[..p.name_len], 2, crate::ui::TEAL);
                 }
                 for i in 0usize..if create { 3 } else { 2 } {
                     let y = 290 + i * 120;
@@ -565,14 +586,14 @@ impl View<'_> {
                         180,
                         y - 28,
                         if name {
-                            b"USERNAME"
+                            b"Username"
                         } else if pi == 0 {
-                            b"PASSWORD (15-128 CHARACTERS)"
+                            b"Password (15-128 characters)"
                         } else {
-                            b"CONFIRM PASSWORD"
+                            b"Confirm password"
                         },
                         2,
-                        [155, 148, 170],
+                        crate::ui::MUTED,
                     );
                     c.rect(
                         180,
@@ -580,12 +601,12 @@ impl View<'_> {
                         640,
                         64,
                         if self.focus == i {
-                            [197, 241, 82]
+                            crate::ui::TEAL
                         } else {
-                            [61, 48, 75]
+                            crate::ui::SELECT
                         },
                     );
-                    c.rect(182, y + 2, 636, 60, [16, 14, 23]);
+                    c.rect(182, y + 2, 636, 60, crate::ui::PAPER);
                     if name {
                         text(
                             c,
@@ -593,11 +614,11 @@ impl View<'_> {
                             y + 23,
                             &self.name[..self.name_len],
                             2,
-                            [237, 235, 243],
+                            crate::ui::INK,
                         );
                     } else {
                         for n in 0..self.lengths[pi].min(46) {
-                            c.rect(200 + n * 12, y + 28, 5, 5, [237, 235, 243]);
+                            c.rect(200 + n * 12, y + 28, 5, 5, crate::ui::INK);
                         }
                     }
                 }
@@ -608,9 +629,9 @@ impl View<'_> {
                         620,
                         640,
                         if self.administrator {
-                            b"ROLE: ADMINISTRATOR"
+                            b"Role: Administrator"
                         } else {
-                            b"ROLE: STANDARD USER"
+                            b"Role: Standard user"
                         },
                         self.focus == 3,
                     );
@@ -621,9 +642,9 @@ impl View<'_> {
                     720,
                     400,
                     if create {
-                        b"CREATE ACCOUNT"
+                        b"Create account"
                     } else {
-                        b"RESET PASSWORD"
+                        b"Reset password"
                     },
                     self.focus == if create { 4 } else { 2 },
                 );
@@ -632,13 +653,13 @@ impl View<'_> {
                     620,
                     720,
                     200,
-                    b"CANCEL",
+                    b"Cancel",
                     self.focus == if create { 5 } else { 3 },
                 );
             }
             Page::Confirm(change) => {
                 let p = self.profiles[self.selected];
-                text(c, 180, 240, &p.name[..p.name_len], 3, [197, 241, 82]);
+                text(c, 180, 240, &p.name[..p.name_len], 3, crate::ui::TEAL);
                 text(
                     c,
                     180,
@@ -646,40 +667,41 @@ impl View<'_> {
                     match change {
                         Change::Enabled => {
                             if p.enabled {
-                                b"DISABLE THIS ACCOUNT?"
+                                b"Disable this account?"
                             } else {
-                                b"ENABLE THIS ACCOUNT?"
+                                b"Enable this account?"
                             }
                         }
                         Change::Role => {
                             if p.administrator {
-                                b"REMOVE ADMINISTRATOR ACCESS?"
+                                b"Remove administrator access?"
                             } else {
-                                b"GRANT ADMINISTRATOR ACCESS?"
+                                b"Grant administrator access?"
                             }
                         }
-                        Change::Remove => b"REMOVE THIS ACCOUNT?",
+                        Change::Remove => b"Remove this account?",
                     },
                     3,
-                    [237, 235, 243],
+                    crate::ui::INK,
                 );
                 text(
                     c,
                     180,
                     410,
                     if change == Change::Remove {
-                        b"HOME FOLDER IS RETAINED. THE LOGIN IS REMOVED."
+                        b"The login is removed. The home folder is kept."
                     } else {
-                        b"EXISTING SESSIONS FOR THIS ACCOUNT ARE REVOKED."
+                        b"This account will be signed out of existing sessions."
                     },
                     2,
-                    [155, 148, 170],
+                    crate::ui::MUTED,
                 );
-                button(c, 180, 600, 400, b"CONFIRM", self.focus == 0);
-                button(c, 620, 600, 200, b"CANCEL", self.focus == 1);
+                button(c, 180, 600, 400, b"Continue", self.focus == 0);
+                button(c, 620, 600, 200, b"Cancel", self.focus == 1);
             }
         }
-        text(c, 90, 960, self.message, 2, [197, 241, 82]);
+        text(c, 90, 960, self.message, 2, crate::ui::TEAL);
+        crate::ui::taskbar_settings(c);
     }
 }
 impl Drop for Panel {
@@ -688,19 +710,10 @@ impl Drop for Panel {
     }
 }
 fn button(c: &mut impl Canvas, x: usize, y: usize, w: usize, label: &[u8], focus: bool) {
-    c.rect(
-        x,
-        y,
-        w,
-        70,
-        if focus {
-            [197, 241, 82]
-        } else {
-            [133, 66, 163]
-        },
-    );
-    c.rect(x + 2, y + 2, w - 4, 66, [16, 14, 23]);
-    text(c, x + 20, y + 26, label, 2, [237, 235, 243]);
+    use crate::ui;
+    ui::rounded(c, x, y, w, 70, 10, if focus { ui::TEAL } else { ui::LINE });
+    ui::rounded(c, x + 2, y + 2, w - 4, 66, 9, ui::SIDE);
+    ui::label(c, x + 20, y + 22, label, 18, ui::INK, w - 40);
 }
 #[cfg(test)]
 mod tests {
@@ -728,8 +741,15 @@ mod tests {
     #[test]
     fn bounded_paging_and_confirmation_default_to_cancel() {
         let mut p = panel();
-        p.input(Key::PageDown);
+        let next = p.hit(400, 735, 1920, 1080).unwrap();
+        assert_eq!(next, Key::PageDown);
+        p.input(next);
         assert_eq!(p.selected, 8);
+        let previous = p.hit(180, 735, 1920, 1080).unwrap();
+        assert_eq!(previous, Key::PageUp);
+        p.input(previous);
+        assert_eq!(p.selected, 0);
+        p.input(next);
         p.input(Key::Focus(107));
         assert_eq!(p.selected, 15);
         for _ in 0..10 {

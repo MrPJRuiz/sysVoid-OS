@@ -187,6 +187,14 @@ pub fn taskbar(c: &mut impl Canvas, active_files: bool) {
     label(c, w - 217, h - 58, &time, 18, PAPER, 140);
     label(c, w - 217, h - 32, &date, 14, [196, 208, 206], 145);
 }
+pub fn settings_indicator(c: &mut impl Canvas) {
+    let (_, h) = c.size();
+    rounded(c, 430, h - 7, 165, 3, 1, [140, 192, 185]);
+}
+pub fn taskbar_settings(c: &mut impl Canvas) {
+    taskbar(c, false);
+    settings_indicator(c);
+}
 #[cfg(test)]
 mod tests {
     use super::*;
