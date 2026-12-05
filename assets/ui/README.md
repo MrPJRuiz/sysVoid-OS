@@ -3,7 +3,7 @@
 The desktop implements the user-approved desktop theme, with the approved sysVoid OS mascot wallpaper.
 `wallpaper.png` was generated for this project on 2026-12-05 from the approved
 mascot concept and edited to read sysVoid OS. The generated artwork was
-upscaled with Lanczos to a 3840x2160 source master. `wallpaper.qoi` is its embedded 3840x2160, 192-color derivative.
+upscaled with Lanczos to a 3840x2160 source master. `wallpaper.qoi` is its embedded 3840x2160, lossless RGB derivative.
 The boot splash remains separate.
 
 Inter Regular 4.1: https://github.com/rsms/inter/releases/tag/v4.1

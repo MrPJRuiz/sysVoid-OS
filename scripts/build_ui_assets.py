@@ -28,9 +28,8 @@ def main():
                 masks.extend((run, data[i]))
                 i += run
     (ASSETS / 'inter.atlas').write_bytes(b'SVF1' + bytes(SIZES) + records + masks)
-    # Quantization reduces the embedded wallpaper without adding a runtime dependency.
+    # Preserve the approved artwork colors in the lossless embedded RGB image.
     im = Image.open(ASSETS / 'wallpaper.png').convert('RGB').resize((3840, 2160), Image.Resampling.LANCZOS)
-    im = im.quantize(colors=192).convert('RGB')
     im.save(ASSETS / 'wallpaper.qoi')
     print('UI assets rebuilt:', len(records) + len(masks), 'font bytes;', (ASSETS / 'wallpaper.qoi').stat().st_size, 'wallpaper bytes')
 

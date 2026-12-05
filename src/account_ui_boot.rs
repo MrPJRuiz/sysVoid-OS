@@ -465,6 +465,11 @@ pub fn run<D: Device>(
                                     Ok(true)
                                 }),
                             )?;
+                            if io_start.is_some() {
+                                #[cfg(feature = "usb-input-self-test")]
+                                pointer.hide(display);
+                                crate::ui::wallpaper(display);
+                            }
                             if let Some((reads, sectors)) = io_start {
                                 let end = crate::nvme::read_metrics();
                                 serial::write(b"sysVoid: transfer metrics bytes=");
@@ -548,6 +553,7 @@ pub fn run<D: Device>(
                                 browser.perform(access, crate::explorer::Action::Bin)
                             })?;
                         }
+                        crate::ui::wallpaper(display);
                         browser.render(display);
                         explorer = Some(browser);
                         #[cfg(feature = "usb-input-self-test")]

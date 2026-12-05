@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ESP_BYTES = 8 * 1024 * 1024
+ESP_BYTES = 16 * 1024 * 1024
 
 
 def build_iso(efi: Path, program: Path, output: Path, *, readme: str | None = None) -> None:
