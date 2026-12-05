@@ -86,3 +86,7 @@ a second user's persisted login, and aborted-task cleanup), four existing native
 account/file-call regressions, 18 shared Rust tests and all 12 hosted quick suites.
 Default, all-feature, sign-in preview and desktop preview checks pass without
 warnings. Repeated diagnostic launches leave no temporary files behind.
+
+## Account settings
+
+The desktop now offers a third keyboard/mouse entry for [local account settings](account-settings.md). It changes the signed-in identity's password through the existing authority, clears entered secrets and requires a fresh sign-in after success. Explorer and diagnostic application entry points retain their original pointer targets. Administrative account management remains subsequent work.

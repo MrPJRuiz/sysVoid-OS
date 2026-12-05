@@ -34,7 +34,7 @@ def main():
             before=invalid.read_bytes();run(str(binary),str(invalid),'accounts-test','check',ok=(1,));assert invalid.read_bytes()==before;cases+=1
         for through in (False,True):
             flags=('--write-through',)if through else ()
-            for operation,source in [('setup',base),('create',setup)]:
+            for operation,source in [('setup',base),('create',setup),('password-change',setup)]:
                 measured=work/'measured.img';clone_image(source,measured)
                 result=run(str(binary),*flags,str(measured),'accounts-test',operation)
                 events=int(re.search(r'events=(\d+)',result.stderr)[1])
@@ -57,6 +57,7 @@ def main():
                     # Recovery must leave a canonical old or new DB, never partial.
                     run('e2fsck','-fn',str(candidate))
                     if operation=='create':run(str(binary),str(candidate),'accounts-test','check')
+                    elif operation=='password-change':run(str(binary),str(candidate),'accounts-test','password-state')
                     else:
                         run(str(binary),str(candidate),'accounts-test','recover-setup')
                     cases+=1

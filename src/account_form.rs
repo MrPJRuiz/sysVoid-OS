@@ -38,6 +38,7 @@ pub enum Message {
     InvalidLogin,
     Throttled,
     Created,
+    PasswordChanged,
     Unavailable,
     Limit,
 }
@@ -120,6 +121,10 @@ impl Form {
         self.page = Page::Login;
         self.focus = 0;
         self.message = Message::None;
+    }
+    pub fn password_changed(&mut self) {
+        self.logged_out();
+        self.message = Message::PasswordChanged;
     }
     pub fn input(&mut self, key: Key) -> Action {
         if key == Key::FinishTest {

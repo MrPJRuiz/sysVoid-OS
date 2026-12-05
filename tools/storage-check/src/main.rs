@@ -8,6 +8,8 @@ mod account_checks;
 mod account_form;
 #[path = "../../../src/account_screen.rs"]
 mod account_screen;
+#[path = "../../../src/account_settings.rs"]
+mod account_settings;
 #[path = "../../../src/accounts.rs"]
 mod accounts;
 #[path = "../../../src/block_cache.rs"]

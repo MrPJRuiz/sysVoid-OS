@@ -29,6 +29,32 @@ pub fn run<D: Device>(fs: &mut Filesystem<'_, D>, args: &[String]) -> Result<()>
             assert!(service.needs_setup()?);
             service.setup(b"pj", PASSWORD, &mut entropy, &mut workspace, now)?;
         }
+        "password-change" => {
+            let s = service.login(b"pj", PASSWORD, &mut workspace, 1)?;
+            let second = service.login(b"pj", PASSWORD, &mut workspace, 2)?;
+            service.change_password(&s, PASSWORD, SECOND, &mut entropy, &mut workspace, 3, now)?;
+            assert!(service.credentials(&s).is_err());
+            assert!(service.credentials(&second).is_err());
+        }
+        "password-state" => {
+            if service.login(b"pj", PASSWORD, &mut workspace, 1).is_err() {
+                service.login(b"pj", SECOND, &mut workspace, 2)?;
+            } else {
+                assert!(service.login(b"pj", SECOND, &mut workspace, 2).is_err());
+            }
+        }
+        "settings-persisted" => {
+            assert!(service.login(b"guest", SECOND, &mut workspace, 1).is_err());
+            let s = service.login(
+                b"guest",
+                b"updated private sysvoid passphrase",
+                &mut workspace,
+                2,
+            )?;
+            assert_eq!(service.profile(&s)?.uid, 1001);
+            assert!(!service.profile(&s)?.administrator);
+            service.login(b"pj", PASSWORD, &mut workspace, 3)?;
+        }
         "recover-setup" => {
             if service.needs_setup()? {
                 service.setup(b"pj", PASSWORD, &mut entropy, &mut workspace, now)?;

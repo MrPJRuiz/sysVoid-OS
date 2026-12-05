@@ -26,6 +26,7 @@ def main():
     p.add_argument('--transfer-timeout',type=float,default=60)
     p.add_argument('--usb',action='store_true')
     p.add_argument('--usb-disconnect',action='store_true')
+    p.add_argument('--account-settings',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
     args=p.parse_args()
@@ -36,7 +37,7 @@ def main():
     if args.stream_copy:args.recycle=True
     if args.recycle:args.explorer_operations=True
     if args.explorer_operations:args.explorer=True
-    if args.usb_disconnect or args.explorer:args.usb=True
+    if args.usb_disconnect or args.explorer or args.account_settings:args.usb=True
     if args.desktop_abort or args.usb:args.desktop=True
     feature='usb-input-self-test'if args.usb else ('desktop-session-self-test'if args.desktop else 'account-ui-self-test')
     application='session-check'if args.desktop else 'boot-check'
@@ -152,6 +153,26 @@ def main():
                             wait(b'desktop application completed',2);capture('desktop-repeated')
                             assert b'task 0x0000000000000003'in log.read_bytes()
                             assert b'task 0x0000000000000004'in log.read_bytes()
+                    if args.account_settings:
+                        click(300,890);wait(b'account settings ready',1);capture('account-settings')
+                        click(250,320);text('secret to discard');click(700,730)
+                        wait(b'account settings closed');capture('account-settings-cancelled')
+                        if reboot:
+                            click(300,890);wait(b'account settings ready',2)
+                            def change_fields(current,new,confirm):
+                                for y,value in ((320,current),(440,new),(560,confirm)):
+                                    click(250,y);text(value)
+                                click(250,730)
+                            updated='updated private sysvoid passphrase'
+                            change_fields('another private passphrase',updated,'different confirmation')
+                            wait(b'account password confirmation or policy rejected');capture('account-password-mismatch')
+                            change_fields('wrong current password',updated,updated)
+                            wait(b'account password change refused');capture('account-password-rejected')
+                            change_fields('another private passphrase',updated,updated)
+                            wait(b'account password changed; sign in again');capture('account-password-changed')
+                            text('guest');focus(1);text('another private passphrase');submit();wait(b'account UI login refused')
+                            text(updated);submit();wait(b'account UI authenticated',2);capture('account-password-new-login')
+                            assert b'account UI unavailable'not in log.read_bytes()
                     if args.explorer:
                         click(300,650);wait(b'explorer directory loaded',1);capture('explorer-home')
                         if reboot:
@@ -242,7 +263,8 @@ def main():
                     if args.usb:
                         assert log.read_bytes().count(b'USB pointer activated UI target')>=5
                         wait(b'xHCI controller quiesced; DMA frames retained')
-                    assert password.encode()not in log.read_bytes()
+                    for secret in (password,'another private passphrase','updated private sysvoid passphrase','secret to discard'):
+                        assert secret.encode()not in log.read_bytes()
                 finally:
                     if vm.poll()is None:vm.terminate();vm.wait(timeout=10)
             assert outside_root_digest(disk)==outside
@@ -251,6 +273,10 @@ def main():
                 source.seek(EXT4_START*512);target.write(source.read(EXT4_SECTORS*512))
             run('e2fsck','-fn',str(root))
             record=work/'users.db';run('debugfs','-R',f'dump /system/accounts/users.db {record}',str(root));data=record.read_bytes();assert len(data)==(288 if reboot else 160) and data[:8]==b'SVACCT01'and password.encode()not in data
+            if args.account_settings and reboot:
+                assert b'updated private sysvoid passphrase'not in data
+                run(str(account_binary),str(root),'accounts-test','settings-persisted')
+                print('PASS: password change persists, rejects old password and preserves administrator login',flush=True)
             if args.explorer_operations:
                 home='home/1001/Downloads'if reboot else 'home/1000'
                 survivors=[]

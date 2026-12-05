@@ -18,6 +18,11 @@ mod account_form;
 #[cfg(feature = "account-ui-self-test")]
 #[cfg_attr(feature = "exception-self-test", allow(dead_code))]
 mod account_screen;
+#[cfg(all(
+    feature = "desktop-session-self-test",
+    not(feature = "exception-self-test")
+))]
+mod account_settings;
 #[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
 mod account_ui_boot;
 #[cfg(feature = "ext4-mutation")]

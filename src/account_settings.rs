@@ -1,0 +1,303 @@
+//! Local password settings. Renderers receive lengths, never secret bytes.
+use crate::{
+    account_form::Key,
+    account_screen::{Canvas, text},
+};
+use zeroize::Zeroize;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Message {
+    None,
+    Policy,
+    Mismatch,
+    Invalid,
+    Throttled,
+    Limit,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    None,
+    Submit,
+    Close,
+}
+pub struct View {
+    pub focus: usize,
+    pub lengths: [usize; 3],
+    pub message: Message,
+}
+pub struct Settings {
+    secrets: [[u8; 128]; 3],
+    lengths: [usize; 3],
+    focus: usize,
+    message: Message,
+}
+impl Settings {
+    pub fn new() -> Self {
+        Self {
+            secrets: [[0; 128]; 3],
+            lengths: [0; 3],
+            focus: 0,
+            message: Message::None,
+        }
+    }
+    pub fn view(&self) -> View {
+        View {
+            focus: self.focus,
+            lengths: self.lengths,
+            message: self.message,
+        }
+    }
+    pub fn passwords(&self) -> (&[u8], &[u8]) {
+        (
+            &self.secrets[0][..self.lengths[0]],
+            &self.secrets[1][..self.lengths[1]],
+        )
+    }
+    fn clear(&mut self) {
+        self.secrets.zeroize();
+        self.lengths = [0; 3];
+    }
+    pub fn failed(&mut self, message: Message) {
+        self.clear();
+        self.focus = 0;
+        self.message = message;
+    }
+    pub fn input(&mut self, key: Key) -> Action {
+        match key {
+            Key::Escape => {
+                self.clear();
+                return Action::Close;
+            }
+            Key::Tab(back) => self.focus = (self.focus + if back { 4 } else { 1 }) % 5,
+            Key::Focus(3) => {
+                self.focus = 3;
+                return self.input(Key::Enter);
+            }
+            Key::Focus(4) => {
+                self.clear();
+                return Action::Close;
+            }
+            Key::Focus(i) if i < 3 => self.focus = i,
+            Key::Enter if self.focus == 4 => {
+                self.clear();
+                return Action::Close;
+            }
+            Key::Enter => {
+                if self.lengths[0] == 0
+                    || !crate::accounts::password_valid(&self.secrets[1][..self.lengths[1]])
+                {
+                    self.failed(Message::Policy);
+                } else if self.secrets[1][..self.lengths[1]] != self.secrets[2][..self.lengths[2]] {
+                    self.failed(Message::Mismatch);
+                } else {
+                    return Action::Submit;
+                }
+            }
+            Key::Text(b) if self.focus < 3 && (b.is_ascii_graphic() || b == b' ') => {
+                let len = &mut self.lengths[self.focus];
+                if *len < 128 {
+                    self.secrets[self.focus][*len] = b;
+                    *len += 1;
+                    self.message = Message::None;
+                } else {
+                    self.message = Message::Limit;
+                }
+            }
+            Key::Clear if self.focus < 3 => {
+                self.secrets[self.focus].zeroize();
+                self.lengths[self.focus] = 0;
+            }
+            Key::Backspace if self.focus < 3 && self.lengths[self.focus] > 0 => {
+                self.lengths[self.focus] -= 1;
+                self.secrets[self.focus][self.lengths[self.focus]] = 0;
+            }
+            _ => {}
+        }
+        Action::None
+    }
+}
+impl Drop for Settings {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+pub fn hit(x: usize, y: usize, w: usize, h: usize) -> Option<Key> {
+    if w < 1920 || h < 1080 {
+        return None;
+    }
+    for i in 0..3 {
+        if (180..820).contains(&x) && (290 + i * 120..354 + i * 120).contains(&y) {
+            return Some(Key::Focus(i));
+        }
+    }
+    if (700..770).contains(&y) {
+        if (180..580).contains(&x) {
+            return Some(Key::Focus(3));
+        }
+        if (620..820).contains(&x) {
+            return Some(Key::Focus(4));
+        }
+    }
+    None
+}
+pub fn render(c: &mut impl Canvas, name: &[u8], v: &View) {
+    let (w, h) = c.size();
+    if w < 1920 || h < 1080 {
+        return;
+    }
+    c.rect(0, 0, w, h, [6, 6, 8]);
+    text(c, 90, 90, b"LOCAL ACCOUNT SETTINGS", 3, [237, 235, 243]);
+    text(c, 90, 145, name, 2, [197, 241, 82]);
+    text(c, 180, 210, b"CHANGE YOUR PASSWORD", 3, [237, 235, 243]);
+    for (i, label) in [
+        b"CURRENT PASSWORD".as_slice(),
+        b"NEW PASSWORD",
+        b"CONFIRM NEW PASSWORD",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 290 + i * 120;
+        text(c, 180, y - 28, label, 2, [155, 148, 170]);
+        c.rect(
+            180,
+            y,
+            640,
+            64,
+            if v.focus == i {
+                [197, 241, 82]
+            } else {
+                [61, 48, 75]
+            },
+        );
+        c.rect(182, y + 2, 636, 60, [16, 14, 23]);
+        for n in 0..v.lengths[i].min(46) {
+            c.rect(200 + n * 12, y + 28, 5, 5, [237, 235, 243]);
+        }
+    }
+    text(
+        c,
+        180,
+        635,
+        b"USE 15-128 CHARACTERS. PASSWORDS STAY LOCAL.",
+        2,
+        [155, 148, 170],
+    );
+    for (i, x, width, label) in [
+        (3, 180, 400, b"CHANGE PASSWORD".as_slice()),
+        (4, 620, 200, b"CANCEL".as_slice()),
+    ] {
+        c.rect(
+            x,
+            700,
+            width,
+            70,
+            if v.focus == i {
+                [197, 241, 82]
+            } else {
+                [133, 66, 163]
+            },
+        );
+        c.rect(x + 2, 702, width - 4, 66, [16, 14, 23]);
+        text(c, x + 20, 726, label, 2, [237, 235, 243]);
+    }
+    text(
+        c,
+        180,
+        820,
+        match v.message {
+            Message::None => b"A PASSWORD CHANGE SIGNS YOU OUT.",
+            Message::Policy => b"ENTER CURRENT PASSWORD AND A VALID NEW PASSWORD.",
+            Message::Mismatch => b"NEW PASSWORDS DO NOT MATCH. PLEASE TRY AGAIN.",
+            Message::Invalid => b"CURRENT PASSWORD WAS NOT ACCEPTED.",
+            Message::Throttled => b"TOO MANY ATTEMPTS. PLEASE WAIT AND TRY AGAIN.",
+            Message::Limit => b"PASSWORD LIMIT: 128 CHARACTERS.",
+        },
+        2,
+        [197, 241, 82],
+    );
+    text(
+        c,
+        180,
+        900,
+        b"TAB TO SELECT. ENTER TO APPLY. ESC TO CANCEL.",
+        2,
+        [155, 148, 170],
+    );
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fill(s: &mut Settings, values: [&[u8]; 3]) {
+        for (i, value) in values.iter().enumerate() {
+            s.input(Key::Focus(i));
+            for &b in *value {
+                s.input(Key::Text(b));
+            }
+        }
+    }
+    #[test]
+    fn validation_and_cancellation_wipe_all_secret_arrays() {
+        let mut s = Settings::new();
+        fill(
+            &mut s,
+            [
+                b"old secret",
+                b"new private passphrase",
+                b"different passphrase",
+            ],
+        );
+        assert_eq!(s.input(Key::Enter), Action::None);
+        assert_eq!(s.view().message, Message::Mismatch);
+        assert!(s.secrets.iter().flatten().all(|&b| b == 0));
+        fill(&mut s, [b"old", b"short", b"short"]);
+        s.input(Key::Enter);
+        assert_eq!(s.view().message, Message::Policy);
+        fill(
+            &mut s,
+            [
+                b"old secret",
+                b"new private passphrase",
+                b"new private passphrase",
+            ],
+        );
+        assert_eq!(s.input(Key::Enter), Action::Submit);
+        assert_eq!(
+            s.passwords(),
+            (
+                b"old secret".as_slice(),
+                b"new private passphrase".as_slice()
+            )
+        );
+        s.failed(Message::Invalid);
+        assert_eq!(s.view().lengths, [0; 3]);
+        assert!(s.secrets.iter().flatten().all(|&b| b == 0));
+        fill(
+            &mut s,
+            [b"old", b"new private passphrase", b"new private passphrase"],
+        );
+        assert_eq!(s.input(Key::Escape), Action::Close);
+        assert!(s.secrets.iter().flatten().all(|&b| b == 0));
+    }
+    #[test]
+    fn bounds_focus_delete_and_hits() {
+        let mut s = Settings::new();
+        s.input(Key::Tab(true));
+        assert_eq!(s.view().focus, 4);
+        s.input(Key::Tab(false));
+        for _ in 0..140 {
+            s.input(Key::Text(b'z'));
+        }
+        assert_eq!(s.view().lengths, [128, 0, 0]);
+        s.input(Key::Backspace);
+        assert_eq!(s.secrets[0][127], 0);
+        s.input(Key::Clear);
+        assert!(s.secrets[0].iter().all(|&b| b == 0));
+        assert_eq!(hit(200, 320, 1920, 1080), Some(Key::Focus(0)));
+        assert_eq!(hit(200, 440, 1920, 1080), Some(Key::Focus(1)));
+        assert_eq!(hit(200, 560, 1920, 1080), Some(Key::Focus(2)));
+        assert_eq!(hit(200, 720, 1920, 1080), Some(Key::Focus(3)));
+        assert_eq!(hit(700, 720, 1920, 1080), Some(Key::Focus(4)));
+        assert_eq!(hit(usize::MAX, usize::MAX, 1920, 1080), None);
+        assert_eq!(hit(200, 320, 1200, 800), None);
+    }
+}

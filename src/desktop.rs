@@ -15,6 +15,7 @@ pub enum Action {
     Launch,
     Logout,
     Files,
+    Settings,
     Repaint,
 }
 pub struct Desktop {
@@ -33,13 +34,19 @@ impl Desktop {
             return Action::None;
         }
         match key {
-            Key::Tab(_) | Key::Down | Key::Up => {
-                self.selected ^= 1;
+            Key::Tab(back) => {
+                self.selected = (self.selected + if back { 2 } else { 1 }) % 3;
                 Action::Repaint
             }
-            Key::Focus(index) if index < 2 => {
+            Key::Down | Key::Up => {
+                self.selected = (self.selected + if key == Key::Up { 2 } else { 1 }) % 3;
+                Action::Repaint
+            }
+            Key::Focus(index) if index < 3 => {
                 self.selected = index;
-                if index == 1 {
+                if index == 2 {
+                    Action::Settings
+                } else if index == 1 {
                     Action::Files
                 } else {
                     self.state = State::Running;
@@ -47,7 +54,9 @@ impl Desktop {
                 }
             }
             Key::Enter => {
-                if self.selected == 1 {
+                if self.selected == 2 {
+                    Action::Settings
+                } else if self.selected == 1 {
                     Action::Files
                 } else {
                     self.state = State::Running;
@@ -115,7 +124,7 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
     if state == State::Complete {
         text(
             c,
-            90,
+            850,
             850,
             b"PRIVATE FILE READ/WRITE PASSED.",
             2,
@@ -123,7 +132,7 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
         );
         text(
             c,
-            90,
+            850,
             890,
             b"PROTECTED SYSTEM FILES REMAIN PRIVATE.",
             2,
@@ -159,6 +168,19 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State, selected: usize) {
         2,
         [197, 241, 82],
     );
+    c.rect(
+        90,
+        850,
+        700,
+        100,
+        if selected == 2 {
+            [197, 241, 82]
+        } else {
+            [133, 66, 163]
+        },
+    );
+    c.rect(92, 852, 696, 96, [16, 14, 23]);
+    text(c, 125, 885, b"ACCOUNT SETTINGS", 3, [237, 235, 243]);
     c.rect(0, h - 80, w, 80, [16, 14, 23]);
     text(c, 32, h - 49, b"APPLICATIONS", 2, [197, 241, 82]);
     text(c, w - 350, h - 49, b"ESC TO SIGN OUT", 2, [155, 148, 170]);
@@ -198,6 +220,18 @@ pub fn launch<D: crate::ext4::write::Device>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_settings_focus_and_keyboard_navigation() {
+        let mut d = Desktop::new();
+        assert_eq!(d.input(Key::Tab(true)), Action::Repaint);
+        assert_eq!(d.input(Key::Enter), Action::Settings);
+        assert_eq!(d.state, State::Ready);
+        assert_eq!(d.input(Key::Down), Action::Repaint);
+        assert_eq!(d.selected, 0);
+        assert_eq!(d.input(Key::Focus(2)), Action::Settings);
+        assert_eq!(d.input(Key::Up), Action::Repaint);
+        assert_eq!(d.input(Key::Enter), Action::Files);
+    }
     #[test]
     fn launch_and_logout_state() {
         let mut d = Desktop::new();

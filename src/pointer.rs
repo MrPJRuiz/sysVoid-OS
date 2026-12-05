@@ -107,6 +107,9 @@ pub fn hit(page: Page, x: usize, y: usize, w: usize, h: usize) -> Option<Key> {
         if inside(x, y, 90, 590, 700, 220) {
             return Some(Key::Focus(1));
         }
+        if inside(x, y, 90, 850, 700, 100) {
+            return Some(Key::Focus(2));
+        }
         if inside(x, y, w - 350, h - 80, 350, 80) {
             return Some(Key::Escape);
         }

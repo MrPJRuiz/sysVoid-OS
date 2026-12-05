@@ -47,6 +47,8 @@ pub fn run<D: Device>(
         let mut explorer: Option<crate::explorer::Explorer> = None;
         #[cfg(feature = "desktop-session-self-test")]
         let mut next_task = 1_u64;
+        #[cfg(feature = "desktop-session-self-test")]
+        let mut settings: Option<crate::account_settings::Settings> = None;
         #[cfg(not(feature = "account-ui-preview"))]
         let mut signed_in = false;
         #[cfg(not(feature = "account-ui-preview"))]
@@ -73,7 +75,12 @@ pub fn run<D: Device>(
                     pointer.hide(display);
                     let pressed = pointer.motion(dx, dy, buttons);
                     if pressed {
-                        let hit = if let Some(browser) = explorer.as_ref() {
+                        let hit = if settings.is_some() {
+                            use crate::account_screen::Canvas;
+                            let (x, y) = pointer.coordinates();
+                            let (w, h) = display.size();
+                            crate::account_settings::hit(x, y, w, h)
+                        } else if let Some(browser) = explorer.as_ref() {
                             use crate::account_screen::Canvas;
                             let (x, y) = pointer.coordinates();
                             let (w, h) = display.size();
@@ -102,6 +109,91 @@ pub fn run<D: Device>(
             };
             #[cfg(feature = "desktop-session-self-test")]
             if form.view().page == Page::Session {
+                if let Some(panel) = settings.as_mut() {
+                    use crate::account_settings::{
+                        Action as SettingsAction, Message as SettingsMessage,
+                    };
+                    let previous = panel.view().message;
+                    match panel.input(key) {
+                        SettingsAction::Close => {
+                            settings = None;
+                            crate::desktop::render(
+                                display,
+                                form.view().name,
+                                desktop.state,
+                                desktop.selected,
+                            );
+                            serial::write(b"sysVoid: account settings closed\r\n");
+                        }
+                        SettingsAction::Submit => {
+                            let (old, new) = panel.passwords();
+                            let changed = authority.change_password(
+                                session.as_ref().ok_or(&b"settings session missing"[..])?,
+                                old,
+                                new,
+                                &mut entropy,
+                                work.blocks(),
+                                clock.seconds()?,
+                                now,
+                            );
+                            match changed {
+                                Ok(()) => {
+                                    // The committed password generation revokes this capability.
+                                    // Do not log out an already-revoked token or retain old UI state.
+                                    settings = None;
+                                    session = None;
+                                    explorer = None;
+                                    desktop = crate::desktop::Desktop::new();
+                                    form.password_changed();
+                                    #[cfg(not(feature = "account-ui-preview"))]
+                                    {
+                                        logged_out = true;
+                                    }
+                                    account_screen::background(display);
+                                    account_screen::render(display, &form.view(), true);
+                                    serial::write(
+                                        b"sysVoid: account password changed; sign in again\r\n",
+                                    );
+                                }
+                                Err(error)
+                                    if error == accounts::INVALID_LOGIN
+                                        || error == accounts::THROTTLED =>
+                                {
+                                    panel.failed(if error == accounts::THROTTLED {
+                                        SettingsMessage::Throttled
+                                    } else {
+                                        SettingsMessage::Invalid
+                                    });
+                                    crate::account_settings::render(
+                                        display,
+                                        form.view().name,
+                                        &panel.view(),
+                                    );
+                                    serial::write(b"sysVoid: account password change refused\r\n");
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        SettingsAction::None => {
+                            if previous != panel.view().message
+                                && matches!(
+                                    panel.view().message,
+                                    SettingsMessage::Policy | SettingsMessage::Mismatch
+                                )
+                            {
+                                serial::write(b"sysVoid: account password confirmation or policy rejected\r\n");
+                            }
+                            crate::account_settings::render(
+                                display,
+                                form.view().name,
+                                &panel.view(),
+                            );
+                        }
+                    }
+                    #[cfg(feature = "usb-input-self-test")]
+                    pointer.show(display);
+                    continue;
+                }
                 if let Some(browser) = explorer.as_mut() {
                     let action = browser.input(key);
                     if action == crate::explorer::Action::Close {
@@ -213,6 +305,18 @@ pub fn run<D: Device>(
                     continue;
                 }
                 match desktop.input(key) {
+                    crate::desktop::Action::Settings => {
+                        authority.credentials(
+                            session.as_ref().ok_or(&b"settings session missing"[..])?,
+                        )?;
+                        let panel = crate::account_settings::Settings::new();
+                        crate::account_settings::render(display, form.view().name, &panel.view());
+                        settings = Some(panel);
+                        #[cfg(feature = "usb-input-self-test")]
+                        pointer.show(display);
+                        serial::write(b"sysVoid: account settings ready\r\n");
+                        continue;
+                    }
                     crate::desktop::Action::Files => {
                         let mut browser = crate::explorer::Explorer::new(
                             authority.profile(session.as_ref().unwrap())?.uid,
@@ -330,6 +434,7 @@ pub fn run<D: Device>(
                     #[cfg(feature = "desktop-session-self-test")]
                     {
                         explorer = None;
+                        settings = None;
                     }
                     form.logged_out();
                     #[cfg(not(feature = "account-ui-preview"))]
