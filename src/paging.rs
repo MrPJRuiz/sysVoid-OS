@@ -230,6 +230,11 @@ impl UserPages {
     }
 
     #[cfg(feature = "win32-memory-self-test")]
+    pub fn win32_heap_empty(&self) -> bool {
+        self.heap_count.iter().all(|&n| n == 0) && self.verify_win32_heap_mapping()
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
     pub fn verify_win32_heap_mapping(&self) -> bool {
         for slot in 0..HEAP_SLOTS {
             for page in 0..HEAP_PAGES {
