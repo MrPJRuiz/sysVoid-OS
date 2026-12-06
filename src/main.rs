@@ -230,7 +230,7 @@ struct KernelContext {
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     graphics: graphics_inventory::Catalog,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
-    virtio_gpu:Option<virtio_gpu_pci::Transport>,
+    virtio_gpu:Option<virtio_gpu_pci::Endpoint>,
     #[cfg(feature = "nvme-self-test")]
     nvme_bar: Option<usize>,
     #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
@@ -263,7 +263,7 @@ fn kernel_main(
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     graphics: graphics_inventory::Catalog,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
-    virtio_gpu:Option<virtio_gpu_pci::Transport>,
+    virtio_gpu:Option<virtio_gpu_pci::Endpoint>,
     #[cfg(feature = "nvme-self-test")] nvme_bar: Option<usize>,
     #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
     xhci_bar: Option<(usize, u32)>,

@@ -53,6 +53,14 @@ pub fn parse(c:&[u8;256])->Option<Transport>{
     if common.base<notify.base+notify.len&&notify.base<common.base+common.len{return None;}
     Some(Transport{common,notify,multiplier})
 }
+#[derive(Clone,Copy)]
+pub struct Endpoint{pub transport:Transport,pub config_address:u32}
+impl Endpoint{
+    pub fn new(transport:Transport,segment:usize,bus:usize,device:usize,function:usize)->Option<Self>{
+        if segment!=0||bus>255||device>31||function>7{return None;}
+        Some(Self{transport,config_address:0x80000000|((bus as u32)<<16)|((device as u32)<<11)|((function as u32)<<8)})
+    }
+}
 impl Transport{
     pub fn doorbell(self,offset:u16)->Option<usize>{
         let delta=usize::from(offset).checked_mul(self.multiplier as usize)?;

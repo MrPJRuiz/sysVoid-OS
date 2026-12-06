@@ -1,6 +1,6 @@
 //! Guarded QEMU-only virtio GPU 2D control queue qualification.
 //! Never passes application addresses to a device. No IOMMU / hardware trust claim.
-use crate::{memory::{Frame,FrameAllocator},virtio_gpu_pci::Transport};
+use crate::{memory::{Frame,FrameAllocator},virtio_gpu_pci::{Endpoint,Transport}};
 use core::{ptr::{without_provenance,without_provenance_mut},sync::atomic::{fence,Ordering}};
 type Result<T>=core::result::Result<T,&'static [u8]>;
 const POLL:usize=12_000_000;
@@ -102,12 +102,37 @@ fn run(frames:&mut FrameAllocator,t:Transport)->Result<()>{
     if !reset(t.common.base){return Err(b"virtio GPU quiescence failed");}
     Ok(())
 }
-pub fn qualify(frames:&mut FrameAllocator,t:Transport)->Result<()>{
+fn pci_select(address:u32){
+    // Guarded segment-zero QEMU function, firmware BDF verified above.
+    unsafe{core::arch::asm!("out dx,eax",in("dx")0xcf8u16,in("eax")address,options(nomem,nostack,preserves_flags));}
+}
+fn pci_id(address:u32)->u32{
+    pci_select(address);let value:u32;
+    unsafe{core::arch::asm!("in eax,dx",in("dx")0xcfcu16,out("eax")value,options(nomem,nostack,preserves_flags));}
+    value
+}
+fn bus_master(address:u32,enabled:bool)->bool{
+    if pci_id(address)!=0x10501af4{return false;}
+    pci_select(address|4);let before:u16;
+    unsafe{core::arch::asm!("in ax,dx",in("dx")0xcfcu16,out("ax")before,options(nomem,nostack,preserves_flags));}
+    if before&2==0{return false;}
+    let after=if enabled{before|4}else{before&!4};
+    unsafe{core::arch::asm!("out dx,ax",in("dx")0xcfcu16,in("ax")after,options(nomem,nostack,preserves_flags));}
+    let observed:u16;
+    unsafe{core::arch::asm!("in ax,dx",in("dx")0xcfcu16,out("ax")observed,options(nomem,nostack,preserves_flags));}
+    observed==after
+}
+pub fn qualify(frames:&mut FrameAllocator,endpoint:Endpoint)->Result<()>{
+    let t=endpoint.transport;let address=endpoint.config_address;
+    if !bus_master(address,false)||!reset(t.common.base){return Err(b"virtio GPU initial isolation/reset refused");}
+    if !bus_master(address,true){return Err(b"virtio GPU bus mastering refused");}
     let checkpoint=frames.checkpoint();
     let result=run(frames,t);
-    // Even on errors attempt quiescence. Failed reset deliberately leaks pages
-    // and the caller halts; they are never returned to application ownership.
-    if !reset(t.common.base){return Err(b"virtio GPU reset failed; DMA pages retained");}
+    // Attempt both independently; never recycle DMA pages unless the device
+    // confirmed reset and PCI bus-master enable was cleared and read back.
+    let quiesced=reset(t.common.base);
+    let disabled=bus_master(address,false);
+    if !quiesced||!disabled{return Err(b"virtio GPU quiescence failed; DMA pages retained");}
     unsafe{frames.rewind(checkpoint);}
     result
 }
