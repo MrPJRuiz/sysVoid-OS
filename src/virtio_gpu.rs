@@ -1,6 +1,6 @@
 //! Guarded QEMU-only virtio GPU 2D control queue qualification.
 //! Never passes application addresses to a device. No IOMMU / hardware trust claim.
-use crate::{memory::{Frame,FrameAllocator},virtio_gpu_pci::{Endpoint,Transport}};
+use crate::{memory::{Frame,FrameAllocator},virtio_gpu_pci::{Capabilities,Endpoint,Transport}};
 use core::{ptr::{without_provenance,without_provenance_mut},sync::atomic::{fence,Ordering}};
 type Result<T>=core::result::Result<T,&'static [u8]>;
 const POLL:usize=12_000_000;
@@ -15,22 +15,42 @@ fn reset(c:usize)->bool{
     for _ in 0..POLL{if read::<u8>(c+20)==0{return true;}core::hint::spin_loop();}
     false
 }
-struct Queue{desc:Frame,avail:Frame,used:Frame,io:Frame,index:u16,notify:usize}
+struct Queue{desc:Frame,avail:Frame,used:Frame,io:Frame,index:u16,notify:usize,capabilities:Capabilities}
 impl Queue{
     fn new(frames:&mut FrameAllocator,t:Transport)->Result<Self>{
         let c=t.common.base;
         if !reset(c){return Err(b"virtio GPU reset timed out");}
         write(c+20,1u8);write(c+20,3u8);
-        write(c,1u32);
-        if read::<u32>(c+4)&1==0{return Err(b"virtio modern feature absent");}
-        write(c+8,0u32);write(c+12,0u32);write(c+8,1u32);write(c+12,1u32);
+        write(c,0u32);let low=read::<u32>(c+4);
+        write(c,1u32);let high=read::<u32>(c+4);
+        let offered=(u64::from(high)<<32)|u64::from(low);
+        let mut capabilities=None;
+        for _ in 0..32{
+            let generation=read::<u8>(c+21);
+            fence(Ordering::SeqCst);
+            let scanouts=read::<u32>(t.device.base+8);
+            let capsets=read::<u32>(t.device.base+12);
+            fence(Ordering::SeqCst);
+            if generation==read::<u8>(c+21){
+                capabilities=Capabilities::checked(offered,scanouts,capsets);break;
+            }
+        }
+        let capabilities=capabilities.ok_or(&b"virtio GPU capability snapshot invalid"[..])?;
+        let selected=capabilities.selected();
+        write(c+8,0u32);write(c+12,selected as u32);write(c+8,1u32);write(c+12,(selected>>32)as u32);
+        crate::serial::write(b"sysVoid: virtio GPU offered features=");crate::serial::write_hex(offered);
+        crate::serial::write(b" scanouts=");crate::serial::write_hex(u64::from(capabilities.scanouts));
+        crate::serial::write(b" capsets=");crate::serial::write_hex(u64::from(capabilities.capsets));
+        crate::serial::write(b"\r\n");
+        if capabilities.offers_virgl(){crate::serial::write(b"sysVoid: virtio GPU advertises Virgl; 3D feature not admitted\r\n");}
+        crate::serial::write(b"sysVoid: virtio GPU capability snapshot verified; only VERSION_1 selected\r\n");
         write(c+20,11u8);
         if read::<u8>(c+20)&8==0{return Err(b"virtio feature negotiation refused");}
         if read::<u16>(c+18)<1{return Err(b"virtio GPU control queue absent");}
         write(c+22,0u16);
         if read::<u16>(c+24)<Q||read::<u16>(c+28)!=0{return Err(b"virtio queue unavailable");}
         let notify=t.doorbell(read::<u16>(c+30)).ok_or(&b"virtio doorbell outside capability"[..])?;
-        let queue=Self{desc:page(frames)?,avail:page(frames)?,used:page(frames)?,io:page(frames)?,index:0,notify};
+        let queue=Self{desc:page(frames)?,avail:page(frames)?,used:page(frames)?,io:page(frames)?,index:0,notify,capabilities};
         write(c+24,Q);write(c+16,0xffffu16);write(c+26,0xffffu16);
         for (offset,address) in [(32,queue.desc.address()),(40,queue.avail.address()),(48,queue.used.address())]{
             write(c+offset,address as u32);write(c+offset+4,(address>>32)as u32);
@@ -127,7 +147,7 @@ fn run(frames:&mut FrameAllocator,t:Transport)->Result<()>{
     let info=q.submit(&command(0x100,1)[..24],408,0x1101,1)?;
     for i in 0..16{
         let at=24+24*i;let enabled=u32::from_le_bytes(info[at+16..at+20].try_into().unwrap());
-        if enabled>1{return Err(b"virtio display response flags invalid");}
+        if enabled>1||(i>=q.capabilities.scanouts as usize&&enabled!=0){return Err(b"virtio display response flags invalid");}
     }
     let mut b=command(0x101,2);word(&mut b,24,1);word(&mut b,28,2);word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);
     q.submit(&b[..40],24,0x1100,2)?;

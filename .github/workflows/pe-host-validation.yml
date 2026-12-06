@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-pipeline-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-pipeline-staging, dev/win32-graphics-capabilities]
   pull_request:
     branches: [main]
 concurrency:

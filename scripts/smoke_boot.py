@@ -402,7 +402,8 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                                 and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5201,0x5202))):
                                                                                 if mode=="win32-render":
                                                                                     return "protected software reference rendering pipeline and framebuffer verified"
-                                                                                if b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified" in output:
+                                                                                if (b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified" in output
+                                                                                    and b"sysVoid: virtio GPU capability snapshot verified; only VERSION_1 selected" in output):
                                                                                     if mode=="virtio-gpu":
                                                                                         return "virtio GPU fenced 2D transfer and reset plus reference pixels verified (headless transport)"
                                                                                     if b"sysVoid: virtio GPU scanout capture acknowledged and output disabled" in output:
