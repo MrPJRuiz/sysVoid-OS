@@ -2325,6 +2325,11 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool)->Result<(),
         {
             verify_win32_dxgi_pair(frames,timer_verified,0x5301,include_bytes!("../target/pe-fixture/win32/svdepth.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender)?;
             serial::write(b"sysVoid: two isolated PE clients verified interpolated depth and bounded pixel program\r\n");
+            #[cfg(feature = "virtio-texture-self-test")]
+            {
+                verify_win32_dxgi_pair(frames,timer_verified,0x5401,include_bytes!("../target/pe-fixture/win32/svtexture.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender)?;
+                serial::write(b"sysVoid: two isolated PE texture clients verified upload, atomic submission, protected double-buffer flips and readback\r\n");
+            }
         }
     }
     Ok(())

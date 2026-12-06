@@ -47,3 +47,7 @@ jobs:
         run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-scanout-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-scanout
       - name: Verify depth-tested triangles, private shader ABI and device scanout
         run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-depth-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-depth
+      - name: Qualify original PE texture and swap chain ABI with independent scanout
+        run: |
+          cargo build --release --locked --offline --features virtio-texture-self-test --target-dir target/virtio-texture-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-texture-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-texture
