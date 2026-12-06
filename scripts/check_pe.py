@@ -17,6 +17,8 @@ def main():
     fixtures = sorted(f for f in (ROOT / 'assets/pe').iterdir() if f.suffix in ('.exe','.dll'))
     paired = ROOT / 'target/pe-fixture/paired'
     fixtures += [paired / 'imports.exe', paired / 'SysVoidFixture.dll', paired / 'fault/SysVoidFixture.dll']
+    win32 = ROOT / 'target/pe-fixture/win32'
+    fixtures += [win32 / 'process.exe', win32 / 'Kernel32.dll']
     snapshots = {f: f.read_bytes() for f in fixtures}
     fixture = ROOT / 'assets/pe/return42.exe'
     original = fixture.read_bytes()
