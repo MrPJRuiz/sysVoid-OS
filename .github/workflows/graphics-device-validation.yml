@@ -1,7 +1,7 @@
 name: Graphics device qualification
 on:
   push:
-    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging, dev/win32-d3d12-queue-staging, dev/win32-d3d12-resource-staging, dev/win32-d3d12-copy-staging, dev/win32-d3d12-view-staging, dev/win32-d3d12-root-staging, dev/win32-d3d12-draw-staging]
+    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging, dev/win32-d3d12-queue-staging, dev/win32-d3d12-resource-staging, dev/win32-d3d12-copy-staging, dev/win32-d3d12-view-staging, dev/win32-d3d12-root-staging, dev/win32-d3d12-draw-staging, dev/win32-d3d12-present-staging]
 permissions:
   contents: read
 concurrency:
@@ -89,3 +89,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-d3d12-draw-self-test --target-dir target/d3draw-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/d3draw-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-d3draw
+      - name: Verify actual D3D12 draw output on virtual GPU scanout
+        run: |
+          cargo build --release --locked --offline --features virtio-d3d12-present-self-test --target-dir target/d3present-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/d3present-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-d3present

@@ -56,6 +56,19 @@ impl RootLayout{
 pub struct Objects{device:u64,fence:u64,refs:[u32;10],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,work:[Work;COMMANDS],count:usize}
 impl Objects{
     pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;10],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_bound:0,topology:0,target:None,work:[Work::None;COMMANDS],count:0}}
+    /// Trusted test scheduler captures only the first successful, single-draw
+    /// submission. It never takes a guest-provided address or exposes backing.
+    #[cfg(feature="virtio-d3d12-present-self-test")]
+    pub fn capture_draw(&self,out:&mut [u32;1024])->bool{
+        if self.removed||self.submitted!=1||self.count!=1||self.open{return false;}
+        let Work::Draw{target,..}=self.work[0]else{return false;};
+        if !self.current(target)||self.buffers[target.slot].size!=4096{return false;}
+        let bytes=&self.buffers[target.slot].bytes;
+        for (pixel,raw) in out.iter_mut().zip(bytes.chunks_exact(4)){
+            *pixel=u32::from_le_bytes(raw.try_into().unwrap());
+        }
+        true
+    }
     pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
     pub fn empty(&self)->bool{self.refs==[0;10]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}

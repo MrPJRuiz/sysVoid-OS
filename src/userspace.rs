@@ -2315,6 +2315,19 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
             for task in [&mut a,&mut b]{
                 if !task.finished{task.dispatch(timer.as_ref(),&mut service)?;}
                 if task.faulted || read_gs_base()!=gs{return Err(&b"DXGI isolation or GS failed"[..]);}
+                #[cfg(feature="virtio-d3d12-present-self-test")]
+                if first==0x5d01&&task.id==first&&!task.finished{
+                    if let (Some(d),Some(out))=(task.d3objects.as_ref(),capture.as_deref_mut()){
+                        if d.capture_draw(out){
+                            for y in 0..32{for x in 0..32{
+                                let expected=if x>=4&&y>=4&&x+y<=27{0x123456}else{0};
+                                if out[y*32+x]!=expected{return Err(b"D3D12 committed frame mismatch");}
+                            }}
+                            capture=None;
+                            serial::write(b"sysVoid: trusted scheduler captured committed D3D12 draw frame\r\n");
+                        }
+                    }
+                }
                 #[cfg(feature="virtio-texture-self-test")]
                 if task.id==first&&!task.finished&&capture.is_some(){
                     // Freeze a copy of the actual first published guest frame.
@@ -2388,7 +2401,7 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
                         {
                             verify_win32_dxgi_pair(frames,timer_verified,0x5c01,include_bytes!("../target/pe-fixture/win32/d3droot.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
                             serial::write(b"sysVoid: two isolated PE experimental D3D12 root binding snapshot and stale resource clients verified\r\n");
-                            #[cfg(feature="win32-d3d12-draw-self-test")]
+                            #[cfg(all(feature="win32-d3d12-draw-self-test",not(feature="virtio-d3d12-present-self-test")))]
                             {
                                 verify_win32_dxgi_pair(frames,timer_verified,0x5d01,include_bytes!("../target/pe-fixture/win32/d3ddraw.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
                                 serial::write(b"sysVoid: two isolated PE experimental D3D12 draw clients verified rasterized pixels and pipeline lifetime\r\n");
@@ -2423,6 +2436,13 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
                 }
             }
         }
+    }
+    #[cfg(feature="virtio-d3d12-present-self-test")]
+    {
+        // Keep the private-render regression gates above, then replace their
+        // capture with the actual committed D3D12 application frame.
+        verify_win32_dxgi_pair(frames,timer_verified,0x5d01,include_bytes!("../target/pe-fixture/win32/d3ddraw.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,Some(texture_frame))?;
+        serial::write(b"sysVoid: two isolated PE experimental D3D12 draw clients verified rasterized pixels and pipeline lifetime\r\n");
     }
     Ok(())
 }

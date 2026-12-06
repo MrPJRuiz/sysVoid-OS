@@ -114,9 +114,15 @@ fn run(frames:&mut FrameAllocator,t:Transport,
     let pixels={
         // Compare against a separate native reference but transfer the guest's
         // published copy, not the newly generated reference.
-        let expected=if cfg!(feature="virtio-clipping-self-test"){crate::software_gpu::qualification_clipping()}else if cfg!(feature="virtio-perspective-self-test"){crate::software_gpu::qualification_perspective()}else{crate::software_gpu::qualification_pipeline()}.map_err(|_| &b"GPU texture reference refused"[..])?;
+        let expected=if cfg!(feature="virtio-d3d12-present-self-test"){
+            Ok(core::array::from_fn(|i|{let x=i%32;let y=i/32;if x>=4&&y>=4&&x+y<=27{0x123456}else{0}}))
+        }else if cfg!(feature="virtio-clipping-self-test"){crate::software_gpu::qualification_clipping()}else if cfg!(feature="virtio-perspective-self-test"){crate::software_gpu::qualification_perspective()}else{crate::software_gpu::qualification_pipeline()}.map_err(|_| &b"GPU texture reference refused"[..])?;
         if guest_frame!=&expected{return Err(b"GPU published PE frame differs from native reference");}
-        crate::serial::write(b"sysVoid: transferring captured PE texture frame to virtual GPU\r\n");
+        if cfg!(feature="virtio-d3d12-present-self-test"){
+            crate::serial::write(b"sysVoid: transferring captured D3D12 draw frame to virtual GPU\r\n");
+        }else{
+            crate::serial::write(b"sysVoid: transferring captured PE texture frame to virtual GPU\r\n");
+        }
         *guest_frame
     };
     // The transport probe uses one 32x32 page. The scanout probe uses
