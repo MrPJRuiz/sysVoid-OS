@@ -21,6 +21,8 @@ jobs:
           cargo --version
       - name: Test and rebuild original PE fixtures
         run: python3 scripts/check_pe.py
+      - name: Fetch locked kernel dependency metadata for fresh runner
+        run: cargo fetch --locked --target x86_64-unknown-uefi
       - name: Build opt-in native paired execution kernel
         run: |
           cargo build --release --locked --offline --features pe-pair-execution-self-test --target-dir target/pe-pair-native
