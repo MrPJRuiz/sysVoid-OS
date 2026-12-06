@@ -21,3 +21,16 @@ jobs:
           cargo --version
       - name: Test and rebuild original PE fixtures
         run: python3 scripts/check_pe.py
+      - name: Build opt-in native paired execution kernel
+        run: |
+          cargo build --release --locked --offline --features pe-pair-execution-self-test --target-dir target/pe-pair-native
+          cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
+      - name: Install runner QEMU and OVMF (supplemental compatibility check)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf
+          qemu-system-x86_64 --version
+          ls -l /usr/share/OVMF
+      - name: Boot and verify original paired DLL execution
+        run: |
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/pe-pair-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-pe-pair
