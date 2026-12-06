@@ -22,7 +22,7 @@ pub struct Plan<'a> {
     trampoline: [u8; 48],
 }
 
-fn mappings<'a>(
+pub(crate) fn mappings<'a>(
     image: &'a pe::Image<'_>,
     base: usize,
     staged: Option<&'a [u8]>,
@@ -58,7 +58,7 @@ fn mappings<'a>(
     }))
 }
 
-fn trampoline_mapping(bytes: &[u8; 48]) -> Mapping<'_> {
+pub(crate) fn trampoline_mapping(bytes: &[u8; 48]) -> Mapping<'_> {
     Mapping {
         address: TRAMPOLINE,
         memory_size: PAGE_SIZE,
