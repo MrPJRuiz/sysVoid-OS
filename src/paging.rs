@@ -15,15 +15,23 @@ const PGE: u64 = 1 << 7;
 
 #[cfg(feature = "win32-memory-self-test")]
 pub const WIN32_HEAP: u64 = BASE as u64 + 0x100000;
+#[cfg(feature = "win32-memory-self-test")]
+const HEAP_SLOTS: usize = 4;
+#[cfg(feature = "win32-memory-self-test")]
+const HEAP_PAGES: usize = 4;
+#[cfg(feature = "win32-memory-self-test")]
+const HEAP_STRIDE: u64 = 65536;
 
 pub struct UserPages {
     root: u64,
     #[cfg(feature = "win32-memory-self-test")]
     leaf_table: u64,
     #[cfg(feature = "win32-memory-self-test")]
-    heap_frame: u64,
+    heap_frames: [[u64; HEAP_PAGES]; HEAP_SLOTS],
     #[cfg(feature = "win32-memory-self-test")]
-    heap_protect: u32,
+    heap_protect: [[u32; HEAP_PAGES]; HEAP_SLOTS],
+    #[cfg(feature = "win32-memory-self-test")]
+    heap_count: [usize; HEAP_SLOTS],
     previous_root: u64,
     pub entry: u64,
     pub stack_top: u64,
@@ -157,9 +165,11 @@ impl UserPages {
             #[cfg(feature = "win32-memory-self-test")]
             leaf_table: table.address(),
             #[cfg(feature = "win32-memory-self-test")]
-            heap_frame: 0,
+            heap_frames: [[0; HEAP_PAGES]; HEAP_SLOTS],
             #[cfg(feature = "win32-memory-self-test")]
-            heap_protect: 0,
+            heap_protect: [[0; HEAP_PAGES]; HEAP_SLOTS],
+            #[cfg(feature = "win32-memory-self-test")]
+            heap_count: [0; HEAP_SLOTS],
             previous_root: old_root,
             entry: program.entry() as u64,
             stack_top: (BASE + APERTURE_PAGES * PAGE_SIZE) as u64,
@@ -167,93 +177,141 @@ impl UserPages {
         })
     }
 
-    // A dedicated, initially unmapped 64KiB-aligned slot backed by one private
-    // frame. All updates occur on the scheduler stack with the boot CR3 active.
-    // The next activate() flushes the task translations. No global heap exists.
+    // Four disjoint 64KiB-aligned slots with four private frames each.
+    // All changes occur with boot CR3 active; next dispatch flushes translations.
     #[cfg(feature = "win32-memory-self-test")]
     pub fn prepare_win32_heap(&mut self, frames: &mut FrameAllocator) -> Option<()> {
-        if self.heap_frame != 0 || unsafe { self.heap_entry().read_volatile() } != 0 {
+        if self.heap_frames.iter().flatten().any(|&f| f != 0) {
             return None;
         }
-        let mut frame = frames.allocate()?;
-        frame.clear();
-        self.heap_frame = frame.address();
+        for slot in 0..HEAP_SLOTS {
+            for page in 0..HEAP_PAGES {
+                if unsafe { self.heap_entry(slot, page).read_volatile() } != 0 {
+                    return None;
+                }
+            }
+        }
+        for slot in 0..HEAP_SLOTS {
+            for page in 0..HEAP_PAGES {
+                let mut frame = frames.allocate()?;
+                frame.clear();
+                self.heap_frames[slot][page] = frame.address();
+            }
+        }
         Some(())
     }
 
     #[cfg(feature = "win32-memory-self-test")]
-    fn heap_entry(&self) -> *mut u64 {
-        core::ptr::without_provenance_mut::<u64>(self.leaf_table as usize)
-            .wrapping_add(((WIN32_HEAP - BASE as u64) / PAGE_SIZE as u64) as usize)
+    fn heap_address(slot: usize, page: usize) -> u64 {
+        WIN32_HEAP + slot as u64 * HEAP_STRIDE + page as u64 * PAGE_SIZE as u64
     }
 
     #[cfg(feature = "win32-memory-self-test")]
-    fn clear_heap_frame(&self) {
-        // Only the private preallocated frame is addressed, never a guest pointer.
+    fn heap_entry(&self, slot: usize, page: usize) -> *mut u64 {
+        core::ptr::without_provenance_mut::<u64>(self.leaf_table as usize)
+            .wrapping_add(((Self::heap_address(slot, page) - BASE as u64) / PAGE_SIZE as u64) as usize)
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    fn clear_heap_frame(&self, slot: usize, page: usize) {
         unsafe {
-            core::ptr::write_bytes(core::ptr::without_provenance_mut::<u8>(self.heap_frame as usize), 0, PAGE_SIZE);
+            core::ptr::write_bytes(core::ptr::without_provenance_mut::<u8>(self.heap_frames[slot][page] as usize), 0, PAGE_SIZE);
         }
     }
 
     #[cfg(feature = "win32-memory-self-test")]
-    fn set_heap_protection(&mut self, protection: u32) {
-        let entry = self.heap_frame | PRESENT | USER | NX
-            | if protection == 4 { WRITABLE } else { 0 };
-        unsafe { self.heap_entry().write_volatile(entry); }
-        self.heap_protect = protection;
+    fn set_heap_protection(&mut self, slot: usize, page: usize, protection: u32) {
+        let entry = if protection == 0 { 0 } else {
+            self.heap_frames[slot][page] | PRESENT | USER | NX
+                | if protection == 4 { WRITABLE } else { 0 }
+        };
+        unsafe { self.heap_entry(slot, page).write_volatile(entry); }
+        self.heap_protect[slot][page] = protection;
     }
 
     #[cfg(feature = "win32-memory-self-test")]
     pub fn verify_win32_heap_mapping(&self) -> bool {
-        let entry = unsafe { self.heap_entry().read_volatile() };
-        if self.heap_protect == 0 {
-            return entry == 0;
+        for slot in 0..HEAP_SLOTS {
+            for page in 0..HEAP_PAGES {
+                let address = Self::heap_address(slot, page);
+                let entry = unsafe { self.heap_entry(slot, page).read_volatile() };
+                let protect = self.heap_protect[slot][page];
+                if page >= self.heap_count[slot] {
+                    if entry != 0 || protect != 0 || self.buffer_plan(address, 1, false).is_some() {
+                        return false;
+                    }
+                } else {
+                    let expected = self.heap_frames[slot][page] | PRESENT | USER | NX
+                        | if protect == 4 { WRITABLE } else { 0 };
+                    if !matches!(protect, 2 | 4) || (entry & !((1 << 5) | (1 << 6))) != expected
+                        || self.buffer_plan(address, 1, false).is_none()
+                        || self.buffer_plan(address, 1, true).is_some() != (protect == 4) {
+                        return false;
+                    }
+                }
+            }
         }
-        // Hardware may set accessed and dirty bits after guest use.
-        let expected = self.heap_frame | PRESENT | USER | NX
-            | if self.heap_protect == 4 { WRITABLE } else { 0 };
-        (entry & !((1 << 5) | (1 << 6))) == expected
-            && self.buffer_plan(WIN32_HEAP, 1, false).is_some()
-            && self.buffer_plan(WIN32_HEAP, 1, true).is_some() == (self.heap_protect == 4)
+        true
     }
 
     #[cfg(feature = "win32-memory-self-test")]
-    pub fn win32_allocate(&mut self, address: u64, size: u64, flags: u64, protect: u64) -> u64 {
-        if self.heap_frame == 0 || self.heap_protect != 0 || address != 0
-            || !(1..=PAGE_SIZE as u64).contains(&size) || flags != 0x3000
-            || !matches!(protect, 2 | 4) {
-            return 0;
+    pub fn win32_allocate(&mut self, address: u64, size: u64, flags: u64, protect: u64) -> Result<u64, u32> {
+        if address != 0 || size == 0 || flags != 0x3000 || !matches!(protect, 2 | 4) {
+            return Err(87); // ERROR_INVALID_PARAMETER
         }
-        self.clear_heap_frame();
-        self.set_heap_protection(protect as u32);
-        WIN32_HEAP
+        if size > (HEAP_PAGES * PAGE_SIZE) as u64 {
+            return Err(8); // ERROR_NOT_ENOUGH_MEMORY
+        }
+        let count = (size as usize).div_ceil(PAGE_SIZE);
+        let slot = (0..HEAP_SLOTS).find(|&s| self.heap_count[s] == 0
+            && self.heap_frames[s].iter().all(|&f| f != 0)).ok_or(8u32)?;
+        for page in 0..count {
+            self.clear_heap_frame(slot, page);
+            self.set_heap_protection(slot, page, protect as u32);
+        }
+        self.heap_count[slot] = count;
+        Ok(Self::heap_address(slot, 0))
     }
 
     #[cfg(feature = "win32-memory-self-test")]
-    pub fn win32_release(&mut self, address: u64, size: u64, flags: u64) -> u64 {
-        if self.heap_frame == 0 || self.heap_protect == 0 || address != WIN32_HEAP
-            || size != 0 || flags != 0x8000 {
-            return 0;
+    pub fn win32_release(&mut self, address: u64, size: u64, flags: u64) -> Result<u64, u32> {
+        if size != 0 || flags != 0x8000 {
+            return Err(87);
         }
-        unsafe { self.heap_entry().write_volatile(0); }
-        self.heap_protect = 0;
-        self.clear_heap_frame();
-        1
+        let slot = (0..HEAP_SLOTS).find(|&s| address == Self::heap_address(s, 0)
+            && self.heap_count[s] != 0).ok_or(487u32)?; // ERROR_INVALID_ADDRESS
+        for page in 0..self.heap_count[slot] {
+            self.set_heap_protection(slot, page, 0);
+            self.clear_heap_frame(slot, page);
+        }
+        self.heap_count[slot] = 0;
+        Ok(1)
     }
 
     #[cfg(feature = "win32-memory-self-test")]
-    pub fn win32_protect(&mut self, address: u64, size: u64, protect: u64, old: u64) -> u64 {
-        if self.heap_frame == 0 || self.heap_protect == 0 || address != WIN32_HEAP
-            || !(1..=PAGE_SIZE as u64).contains(&size) || !matches!(protect, 2 | 4) {
-            return 0;
+    pub fn win32_protect(&mut self, address: u64, size: u64, protect: u64, old: u64) -> Result<u64, u32> {
+        if size == 0 || !matches!(protect, 2 | 4) {
+            return Err(87);
         }
-        // Preflight and write the old protection using checked guest translation.
-        // On pointer failure, neither the page protection nor the output changes.
-        if !self.copy_to_user(old, &self.heap_protect.to_le_bytes()) {
-            return 0;
+        let end = address.checked_add(size).ok_or(487u32)?;
+        let slot = (0..HEAP_SLOTS).find(|&s| {
+            let base = Self::heap_address(s, 0);
+            self.heap_count[s] != 0 && address >= base
+                && end <= base + (self.heap_count[s] * PAGE_SIZE) as u64
+        }).ok_or(487u32)?;
+        let base = Self::heap_address(slot, 0);
+        let first = ((address - base) / PAGE_SIZE as u64) as usize;
+        let last = ((end - 1 - base) / PAGE_SIZE as u64) as usize;
+        // Return the first page's old protection. Validate the entire output
+        // pointer before modifying any PTE, including cross-page outputs.
+        let prior = self.heap_protect[slot][first].to_le_bytes();
+        if !self.copy_to_user(old, &prior) {
+            return Err(998); // ERROR_NOACCESS
         }
-        self.set_heap_protection(protect as u32);
-        1
+        for page in first..=last {
+            self.set_heap_protection(slot, page, protect as u32);
+        }
+        Ok(1)
     }
 
     pub fn activate(&self) {
