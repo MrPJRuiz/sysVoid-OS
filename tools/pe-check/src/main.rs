@@ -1,5 +1,8 @@
 #[path = "../../../src/load_layout.rs"]
 mod load_layout;
+#[cfg(test)]
+#[path = "../../../src/pe_binding.rs"]
+mod pe_binding;
 #[path = "../../../src/pe.rs"]
 mod pe;
 #[path = "../../../src/pe_exports.rs"]
