@@ -181,4 +181,38 @@ mod tests {
         assert!(matches!(Plan::fixed(&exe, &dll, &mut a, &mut b), Err(Error::Layout)));
         assert_eq!((a, b), before);
     }
+    #[test]
+    fn kernel32_requires_explicit_selection_and_only_documented_named_subset() {
+        let exe = fixture("../win32/process.exe");
+        let dll = fixture("../win32/Kernel32.dll");
+        let (mut a, mut b) = buffers(&exe, &dll);
+        let before = (a.clone(), b.clone());
+        assert!(matches!(Plan::fixed(&exe, &dll, &mut a, &mut b),
+            Err(Error::Binding(pe_binding::Error::Identity))));
+        assert_eq!((a.clone(), b.clone()), before);
+        let image = pe::Image::parse(&exe).unwrap();
+        let library = pe::Image::inspect_dll(&dll).unwrap();
+        let imports = crate::pe_imports::Plan::parse(&image).unwrap();
+        let exports = crate::pe_exports::Plan::parse(&library).unwrap();
+        assert_eq!(imports.imports().count(), 3);
+        let mut bad = exe.clone();
+        let at = bad.windows(b"GetCurrentProcessId".len())
+            .position(|s| s == b"GetCurrentProcessId").unwrap();
+        bad[at] = b'X';
+        assert!(matches!(Plan::fixed_selected(pe_binding::Library::Kernel32, &bad, &dll, &mut a, &mut b),
+            Err(Error::Binding(pe_binding::Error::Symbol))));
+        assert_eq!((a.clone(), b.clone()), before);
+        let plan = Plan::fixed_selected(pe_binding::Library::Kernel32, &exe, &dll, &mut a, &mut b).unwrap();
+        let layout = plan.layout().unwrap();
+        for import in imports.imports() {
+            let crate::pe_imports::Symbol::Name { name, .. } = import.symbol else { panic!("unexpected ordinal") };
+            let crate::pe_exports::Target::Code(rva) = exports.by_name(name).unwrap().target else { panic!("unexpected export") };
+            let address = image.preferred_base() as usize + import.iat_rva as usize;
+            let mapping = layout.segments().find(|m| m.address <= address && address + 8 <= m.address + m.file.len()).unwrap();
+            assert!(!mapping.writable() && !mapping.executable());
+            let offset = address - mapping.address;
+            assert_eq!(&mapping.file[offset..offset+8], &(library.preferred_base() + u64::from(rva)).to_le_bytes());
+        }
+    }
+
 }
