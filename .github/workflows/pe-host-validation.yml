@@ -1,0 +1,23 @@
+name: Hosted PE validation
+on:
+  push:
+    branches: [dev/pe-binding-staging]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  pe-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install repository-pinned Rust
+        run: |
+          rustup show
+          rustc --version
+          cargo --version
+      - name: Test and rebuild original PE fixtures
+        run: python3 scripts/check_pe.py
