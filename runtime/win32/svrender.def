@@ -11,3 +11,4 @@ EXPORTS
     SvFlip=sysvoid_SvFlip
     SvFrontBuffer=sysvoid_SvFrontBuffer
     SvDestroySwapChain=sysvoid_SvDestroySwapChain
+    SvInspectShader=sysvoid_SvInspectShader

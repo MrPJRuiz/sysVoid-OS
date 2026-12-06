@@ -57,4 +57,9 @@ sysvoid_SvDestroySwapChain:
     mov eax,106
     int 0x80
     ret
+.globl sysvoid_SvInspectShader
+sysvoid_SvInspectShader:
+    mov eax,107
+    int 0x80
+    ret
 "#);

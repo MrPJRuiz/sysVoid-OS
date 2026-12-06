@@ -1,7 +1,7 @@
 name: Graphics device qualification
 on:
   push:
-    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-pipeline-staging, dev/win32-graphics-capabilities]
+    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-pipeline-staging, dev/win32-graphics-capabilities, dev/win32-shader-inspection]
 permissions:
   contents: read
 concurrency:

@@ -10,6 +10,37 @@ sysvoid_svpipeline_entry:
     push r13
     push r14
     sub rsp,256
+    // Synthetic structurally valid container; never execute its bitcode.
+    lea rcx,[rip+shader]
+    mov edx,88
+    lea r8,[rsp+48]
+    call qword ptr [rip+__imp_SvInspectShader]
+    cmp eax,1
+    jne fail
+    cmp dword ptr [rsp+48],1
+    jne fail
+    cmp dword ptr [rsp+52],0x60
+    jne fail
+    cmp dword ptr [rsp+56],0x100
+    jne fail
+    cmp dword ptr [rsp+60],72
+    jne fail
+    cmp dword ptr [rsp+64],4
+    jne fail
+    cmp dword ptr [rsp+68],1
+    jne fail
+    lea rcx,[rip+shader]
+    mov edx,87
+    lea r8,[rsp+48]
+    call qword ptr [rip+__imp_SvInspectShader]
+    test eax,eax
+    jnz fail
+    lea rcx,[rip+shader]
+    mov edx,88
+    mov r8,1
+    call qword ptr [rip+__imp_SvInspectShader]
+    test eax,eax
+    jnz fail
     xor ecx,ecx
     mov edx,4096
     mov r8d,0x3000
@@ -236,4 +267,17 @@ fail:
     mov ecx,0xdead
     call qword ptr [rip+__imp_ExitProcess]
     ud2
+.section .rdata,"dr"
+.p2align 2
+shader:
+    .ascii "DXBC"
+    .zero 16
+    .long 1,88,2,40,76
+    .ascii "DXIL"
+    .long 28,0x00010060,7
+    .ascii "DXIL"
+    .long 0x100,16,4
+    .byte 0x42,0x43,0xc0,0xde
+    .ascii "RTS0"
+    .long 4,0
 "#);

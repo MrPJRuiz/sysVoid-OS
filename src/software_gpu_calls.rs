@@ -1,4 +1,6 @@
 //! Private sysVoid rendering ABI. Never advertised as D3D12.
+#[path="dxil_container.rs"]
+mod shader_container;
 use crate::{file_calls::UserMemory,software_gpu::{Device,State,Command,Handle,Vertex,Shader,PIXELS}};
 fn state(n:u64)->Option<State>{match n{0=>Some(State::CopyDest),1=>Some(State::CopySource),2=>Some(State::RenderTarget),3=>Some(State::Present),4=>Some(State::ShaderRead),_=>None}}
 fn command(bytes:&[u8])->Option<Command>{
@@ -64,6 +66,15 @@ pub fn call(device:&mut Device,mem:&mut impl UserMemory,op:u64,args:[u64;5])->u6
         104=>u64::from(device.flip(a).is_ok()),
         105=>device.front().map_or(0,Handle::raw),
         106=>u64::from(device.destroy_chain().is_ok()),
+        // Structural metadata only. No program is installed or executed.
+        107=>{
+            if !(32..=shader_container::MAX as u64).contains(&b)||c==0{return 0;}
+            let mut bytes=[0;shader_container::MAX];let n=b as usize;
+            if a.checked_add(b).is_none_or(|end|c<end&&a<c.saturating_add(24))
+                ||!mem.copy_in(a,&mut bytes[..n]){return 0;}
+            let Some(meta)=shader_container::inspect(&bytes[..n])else{return 0;};
+            u64::from(mem.copy_out(c,&meta.encode()))
+        }
         _=>0,
     }
 }
