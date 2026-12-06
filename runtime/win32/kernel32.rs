@@ -50,4 +50,23 @@ sysvoid_set_last_error:
     mov eax, 9
     int 0x80
     ret
+
+// Preserve Win64 argument registers. The native service checks stack arguments.
+.globl sysvoid_create_file_w
+sysvoid_create_file_w:
+    lea r10, [rsp + 40]
+    mov eax, 28
+    int 0x80
+    ret
+.globl sysvoid_read_file
+sysvoid_read_file:
+    mov r10, [rsp + 40]
+    mov eax, 29
+    int 0x80
+    ret
+.globl sysvoid_close_handle
+sysvoid_close_handle:
+    mov eax, 30
+    int 0x80
+    ret
 "#);
