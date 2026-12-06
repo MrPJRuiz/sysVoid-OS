@@ -33,11 +33,14 @@ sysvoid_win32_files_entry:
     je 9f
     mov rbx, rax
     // Native file calls must not bypass the restricted Windows namespace.
+    // RSI is the native buffer argument; save the Win64 probe's PID first.
+    mov r12, rsi
     mov rdi, rbx
     lea rsi, [rsp+68]
     mov edx, 4
     mov eax, 11
     int 0x80
+    mov rsi, r12
     cmp rdx, 4
     jne 9f
     // The second task must not read the first task's opaque handle.
