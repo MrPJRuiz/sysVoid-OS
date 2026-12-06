@@ -109,4 +109,4 @@ See [Windows compatibility research](windows-compatibility.md) for the current
 DirectX SDK checkpoint and [cryptography direction](cryptography-direction.md)
 for the post-quantum plan.
 
-The first [implemented PE32+ inspection/staging foundation](pe-foundation.md) is now qualified on host and in an opt-in kernel build. A separate [restricted execution proof](pe-execution.md) now runs original import-free console probes at user privilege. Process fault recovery and Windows services remain subsequent gates.
+The first [implemented PE32+ inspection/staging foundation](pe-foundation.md) is now qualified on host and in an opt-in kernel build. A separate [restricted execution proof](pe-execution.md) now runs original import-free console probes at user privilege. Qualified application-fault containment and a [bounded DIR64 relocation proof](pe-relocation.md) now extend that execution work. Windows runtime services remain subsequent gates.

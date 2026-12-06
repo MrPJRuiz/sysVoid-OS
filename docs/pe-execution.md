@@ -12,7 +12,8 @@ Imports, relocations, TLS, exception metadata and other directories are refused,
 not silently skipped. The preferred base must fit the existing user aperture
 at `0x7f8000000000`; the image must end before the reserved entry bridge at
 `0x7f80001fd000`. Ordinary Windows image bases are currently refused. The loader
-does not relocate images. The current aperture is 2 MiB including reserved pages.
+does not relocate images in this entry path. A separate [relocation gate](pe-relocation.md)
+now stages and executes a bounded DIR64 subset at chosen addresses. The current aperture is 2 MiB including reserved pages.
 
 `src/load_layout.rs` validates format-neutral mappings used by both ELF and PE.
 Headers are read-only/non-executable, code is read-only/executable, writable data
@@ -55,8 +56,8 @@ it does not execute the input. Repeated fixture builds must be byte-identical.
 
 ## Remaining gates
 
-Broaden supported exception classes and process services; add bounded relocations and
-import binding, process/thread environment and a deliberately small documented
+Broaden supported exception classes and process services; extend the bounded
+relocation gate and add import binding, process/thread environment and a deliberately small documented
 API subset. PEB/TEB, DLL loading, registry, installers, Direct3D and anti-cheat
 compatibility are not implemented by this milestone. No proprietary Windows
 payload is included and no arbitrary downloaded EXE is executed by these tests.

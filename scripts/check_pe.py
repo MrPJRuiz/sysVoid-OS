@@ -30,6 +30,12 @@ def main():
     assert 'PE32+ x64 Console' in result and 'Windows execution is unavailable' in result
     assert 'mapping' in run(str(binary), '--plan', str(ROOT / 'assets/pe/return42-user.exe')).lower()
     run(str(binary), '--plan', str(fixture), ok=1)
+    relocated = ROOT / 'assets/pe/relocated.exe'
+    result = run(str(binary), '--relocate', '0x7f8000010000', str(relocated))
+    assert 'load_base=0x7f8000010000' in result and 'mapping=0x7f8000011000' in result
+    run(str(binary), '--plan', str(relocated), ok=1)
+    run(str(binary), '--relocate', '0x7f8000010001', str(relocated), ok=1)
+    run(str(binary), '--relocate', '0x7f8000010000', str(fixture), ok=1)
     pe = int.from_bytes(original[0x3c:0x40], 'little')
     opt = pe + 24
     with tempfile.TemporaryDirectory(prefix='sysvoid-pe-') as directory:

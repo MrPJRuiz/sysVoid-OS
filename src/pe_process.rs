@@ -11,20 +11,43 @@ pub enum Error {
     Unsupported,
     Permissions,
     Layout,
+    Relocation(crate::pe_reloc::Error),
 }
 pub struct Plan<'a> {
     image: pe::Image<'a>,
     trampoline: [u8; 48],
+    base: usize,
+    staged: Option<&'a [u8]>,
 }
 impl<'a> Plan<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        let image = Self::inspect(bytes, false)?;
+        let base = usize::try_from(image.preferred_base()).map_err(|_| Error::Address)?;
+        Self::build(image, base)
+    }
+    /// Caller owns the exact-sized staging buffer, retained immutably by the plan.
+    pub fn relocated(bytes: &'a [u8], base: usize, output: &'a mut [u8]) -> Result<Self, Error> {
+        let image = Self::inspect(bytes, true)?;
+        let mut plan = Self::build(image, base)?;
+        crate::pe_reloc::stage(&plan.image, base as u64, output).map_err(Error::Relocation)?;
+        plan.staged = Some(output);
+        Ok(plan)
+    }
+    fn inspect(bytes: &'a [u8], relocations: bool) -> Result<pe::Image<'a>, Error> {
         let image = pe::Image::parse(bytes).map_err(Error::Image)?;
         if image.subsystem() != pe::Subsystem::Console
-            || (0..16).any(|i| image.directory(i).is_some_and(|d| d.size != 0))
+            || (0..16).any(|i| {
+                !(relocations && i == 5) && image.directory(i).is_some_and(|d| d.size != 0)
+            })
         {
             return Err(Error::Unsupported);
         }
-        let base = usize::try_from(image.preferred_base()).map_err(|_| Error::Address)?;
+        Ok(image)
+    }
+    fn build(image: pe::Image<'a>, base: usize) -> Result<Self, Error> {
+        if base % 65536 != 0 {
+            return Err(Error::Address);
+        }
         if base < load_layout::BASE
             || base
                 .checked_add(image.image_size())
@@ -49,19 +72,28 @@ impl<'a> Plan<'a> {
         trampoline[6..14].copy_from_slice(&(entry as u64).to_le_bytes());
         let suffix=b"\x31\xc9\x31\xd2\x45\x31\xc0\x45\x31\xc9\xff\xd0\x48\x83\xc4\x20\x89\xc7\xb8\x01\0\0\0\xcd\x80\x0f\x0b";
         trampoline[14..14 + suffix.len()].copy_from_slice(suffix);
-        let plan = Self { image, trampoline };
+        let plan = Self {
+            image,
+            trampoline,
+            base,
+            staged: None,
+        };
         plan.layout()?;
         Ok(plan)
+    }
+    pub fn load_base(&self) -> usize {
+        self.base
     }
     pub fn image(&self) -> &pe::Image<'a> {
         &self.image
     }
     pub fn layout(&self) -> Result<Layout<'_>, Error> {
-        let base = self.image.preferred_base() as usize;
+        let base = self.base;
         let headers = self
             .image
             .rva_bytes(0, self.image.headers_size() as u32)
             .map_err(Error::Image)?;
+        let headers = self.staged.map_or(headers, |data| &data[..headers.len()]);
         let header = Mapping {
             address: base,
             memory_size: headers.len(),
@@ -71,7 +103,9 @@ impl<'a> Plan<'a> {
         };
         let mappings = core::iter::once(header)
             .chain(self.image.sections().map(|s| {
-                let file = if s.raw_size == 0 {
+                let file = if let Some(data) = self.staged {
+                    &data[s.rva as usize..s.rva as usize + s.mapped_size() as usize]
+                } else if s.raw_size == 0 {
                     &[][..]
                 } else {
                     // Image::parse validated every raw section span and the immutable backing.
@@ -118,6 +152,72 @@ mod tests {
             &maps.last().unwrap().file[6..14],
             &(plan.image().preferred_base() + u64::from(plan.image().entry_rva())).to_le_bytes()
         );
+    }
+    #[test]
+    fn relocated_plan_maps_patched_bytes_at_chosen_base_and_preserves_guards() {
+        let bytes = include_bytes!("../assets/pe/relocated.exe");
+        let image = pe::Image::parse(bytes).unwrap();
+        let mut output = vec![0xa5; image.image_size()];
+        let base = load_layout::BASE + 0x50000;
+        let plan = Plan::relocated(bytes, base, &mut output).unwrap();
+        assert_eq!(plan.load_base(), base);
+        assert_eq!(plan.image().preferred_base(), 0x140000000);
+        let layout = plan.layout().unwrap();
+        let text = layout
+            .segments()
+            .find(|m| m.address == base + 0x1000)
+            .unwrap();
+        assert!(!text.writable && text.executable);
+        assert_eq!(
+            u64::from_le_bytes(text.file[2..10].try_into().unwrap()),
+            (base + 0x2000) as u64
+        );
+        let data = layout
+            .segments()
+            .find(|m| m.address == base + 0x2000)
+            .unwrap();
+        assert!(data.writable && !data.executable);
+        assert_eq!(
+            u64::from_le_bytes(data.file[..8].try_into().unwrap()),
+            (base + 0x2008) as u64
+        );
+    }
+    #[test]
+    fn relocated_plan_refuses_bad_addresses_imports_and_fixed_images_before_writes() {
+        let bytes = include_bytes!("../assets/pe/relocated.exe");
+        let image = pe::Image::parse(bytes).unwrap();
+        for base in [
+            load_layout::BASE - 65536,
+            load_layout::BASE + 1,
+            (TRAMPOLINE & !65535) + 65536,
+            usize::MAX,
+        ] {
+            let mut out = vec![0xa5; image.image_size()];
+            assert!(Plan::relocated(bytes, base, &mut out).is_err());
+            assert!(out.iter().all(|&b| b == 0xa5));
+        }
+        let mut b = bytes.to_vec();
+        let p = u32::from_le_bytes(b[60..64].try_into().unwrap()) as usize;
+        let o = p + 24;
+        b[o + 120..o + 124].copy_from_slice(&0x1000u32.to_le_bytes());
+        b[o + 124..o + 128].copy_from_slice(&1u32.to_le_bytes());
+        let mut out = vec![0xa5; image.image_size()];
+        assert_eq!(
+            Plan::relocated(&b, load_layout::BASE + 0x10000, &mut out).err(),
+            Some(Error::Unsupported)
+        );
+        assert!(out.iter().all(|&b| b == 0xa5));
+        let mut fixed = vec![0xa5; 8192];
+        assert_eq!(
+            Plan::relocated(
+                include_bytes!("../assets/pe/return42.exe"),
+                load_layout::BASE + 0x10000,
+                &mut fixed
+            )
+            .err(),
+            Some(Error::Relocation(crate::pe_reloc::Error::Stripped))
+        );
+        assert!(fixed.iter().all(|&b| b == 0xa5));
     }
     #[test]
     fn normal_windows_base_imports_tls_and_wx_are_not_silently_relocated_or_ignored() {

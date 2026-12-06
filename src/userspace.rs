@@ -556,6 +556,8 @@ pub fn verify_pe_execution(
         return Err(b"PE process frames were not reclaimed");
     }
     serial::write(b"sysVoid: PE32+ process frames reclaimed; experimental execution complete\r\n");
+    #[cfg(feature = "pe-relocation-self-test")]
+    verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
     verify_pe_fault_recovery(frames, timer_verified)?;
     #[cfg(feature = "pe-nx-self-test")]
@@ -730,5 +732,94 @@ fn verify_pe_fault_recovery(
         asm!("ud2", options(noreturn));
     }
     #[cfg(not(feature = "pe-kernel-fault-self-test"))]
+    Ok(())
+}
+
+/// Original relocation fixture only; maps two chosen bases without DLL imports.
+#[cfg(feature = "pe-relocation-self-test")]
+fn verify_pe_relocation(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    const BYTES: &[u8] = include_bytes!("../assets/pe/relocated.exe");
+    let mut staging_first = [0u8; 16384];
+    let mut staging_second = [0u8; 16384];
+    let first_plan = crate::pe_process::Plan::relocated(BYTES, 0x7f8000010000, &mut staging_first)
+        .map_err(|_| &b"first relocated PE plan refused"[..])?;
+    let second_plan =
+        crate::pe_process::Plan::relocated(BYTES, 0x7f8000050000, &mut staging_second)
+            .map_err(|_| &b"second relocated PE plan refused"[..])?;
+    let first_layout = first_plan
+        .layout()
+        .map_err(|_| &b"first relocated layout refused"[..])?;
+    let second_layout = second_plan
+        .layout()
+        .map_err(|_| &b"second relocated layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut first = Task::new(frames, &first_layout, 0x3001, 41, timer.is_some(), false)
+            .ok_or(&b"relocated task allocation failed"[..])?;
+        let mut second = Task::new(frames, &second_layout, 0x3002, 41, timer.is_some(), false)
+            .ok_or(&b"relocated peer allocation failed"[..])?;
+        let root = first.pages.root_address();
+        let mut value = [0; 4];
+        for (task, base, other) in [
+            (&mut first, first_plan.load_base(), second_plan.load_base()),
+            (&mut second, second_plan.load_base(), first_plan.load_base()),
+        ] {
+            if !task
+                .pages
+                .copy_from_user((base + 0x2008) as u64, &mut value)
+                || value != 41u32.to_le_bytes()
+                || task
+                    .pages
+                    .copy_from_user((other + 0x2008) as u64, &mut value)
+                || task.pages.copy_from_user(0x140002008, &mut value)
+                || task.pages.copy_to_user((base + 0x1000) as u64, b"X")
+            {
+                return Err(&b"relocated initial mapping or isolation failed"[..]);
+            }
+        }
+        let mut service = crate::file_calls::Unavailable;
+        while !first.finished {
+            first.dispatch(timer.as_ref(), &mut service)?;
+        }
+        if first.faulted
+            || !first
+                .pages
+                .copy_from_user((first_plan.load_base() + 0x2008) as u64, &mut value)
+            || value != 42u32.to_le_bytes()
+            || !second
+                .pages
+                .copy_from_user((second_plan.load_base() + 0x2008) as u64, &mut value)
+            || value != 41u32.to_le_bytes()
+        {
+            return Err(&b"relocated private state failed"[..]);
+        }
+        while !second.finished {
+            second.dispatch(timer.as_ref(), &mut service)?;
+        }
+        if second.faulted
+            || !second
+                .pages
+                .copy_from_user((second_plan.load_base() + 0x2008) as u64, &mut value)
+            || value != 42u32.to_le_bytes()
+        {
+            return Err(&b"relocated peer state failed"[..]);
+        }
+        Ok(root)
+    })();
+    // All task owners are dropped and dispatch restored the boot root.
+    // This embedded probe has no file service or device/DMA allocations.
+    unsafe { frames.rewind(checkpoint) };
+    let root = outcome?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) {
+        return Err(b"relocated task frames not reclaimed");
+    }
+    serial::write(b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified\r\n");
     Ok(())
 }

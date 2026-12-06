@@ -4,6 +4,8 @@ mod load_layout;
 mod pe;
 #[path = "../../../src/pe_process.rs"]
 mod pe_process;
+#[path = "../../../src/pe_reloc.rs"]
+mod pe_reloc;
 fn main() {
     if let Err(error) = run() {
         eprintln!("PE inspection refused: {error}");
@@ -13,12 +15,16 @@ fn main() {
 fn run() -> Result<(), String> {
     use std::io::Read;
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (planning, path) =
+    let (planning, relocation, path) =
         match args.as_slice() {
-            [path] => (false, path),
-            [mode, path] if mode == "--plan" => (true, path),
+            [path] => (false, None, path),
+            [mode, path] if mode == "--plan" => (true, None, path),
+            [mode, base, path] if mode == "--relocate" => {
+                let base = usize::from_str_radix(base.strip_prefix("0x").ok_or("hexadecimal base required")?,16).map_err(|e| e.to_string())?;
+                (true, Some(base), path)
+            },
             _ => return Err(
-                "usage: sysvoid-pe-check [--plan] FILE (inspection only; never executes a program)"
+                "usage: sysvoid-pe-check [--plan | --relocate 0xBASE] FILE (inspection only; never executes a program)"
                     .into(),
             ),
         };
@@ -62,13 +68,18 @@ fn run() -> Result<(), String> {
         image.directory(1).is_some_and(|d| d.size != 0)
     );
     if planning {
-        let plan = pe_process::Plan::parse(&data).map_err(|e| format!("process plan: {e:?}"))?;
+        let plan = match relocation {
+            Some(base) => pe_process::Plan::relocated(&data, base, &mut staged),
+            None => pe_process::Plan::parse(&data),
+        }
+        .map_err(|e| format!("process plan: {e:?}"))?;
         let layout = plan
             .layout()
             .map_err(|e| format!("process layout: {e:?}"))?;
         println!(
-            "Prototype preferred_base={:#x} bridge_entry={:#x}",
+            "Prototype preferred_base={:#x} load_base={:#x} bridge_entry={:#x}",
             plan.image().preferred_base(),
+            plan.load_base(),
             layout.entry()
         );
         for m in layout.segments() {

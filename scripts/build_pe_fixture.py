@@ -17,6 +17,11 @@ def main():
     user_exe=ROOT/'assets/pe/return42-user.exe'
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_user_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{user_exe}',str(user_obj)],check=True,cwd=ROOT)
     print(user_exe,user_exe.stat().st_size)
+    reloc_obj=output/'relocated.obj'
+    subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/reloc.rs'),'-o',str(reloc_obj)],check=True,cwd=ROOT)
+    reloc_exe=ROOT/'assets/pe/relocated.exe'
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_reloc_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed:no','/dynamicbase','/nxcompat','/timestamp:0','/base:0x140000000',f'/out:{reloc_exe}',str(reloc_obj)],check=True,cwd=ROOT)
+    print(reloc_exe,reloc_exe.stat().st_size)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',

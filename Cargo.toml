@@ -7,6 +7,7 @@ publish = false
 
 [features]
 pe-self-test = []
+pe-relocation-self-test = ["pe-execution-self-test"]
 user-fault-recovery = []
 # Compatibility feature name retained for existing build commands.
 user-page-fault-recovery = ["user-fault-recovery"]

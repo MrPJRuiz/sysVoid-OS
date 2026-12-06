@@ -21,7 +21,9 @@ and private writable data before returning 42.
 source with deliberate invalid accesses. `probe-invalid.exe` executes UD2 and
 `probe-divide.exe` divides by zero. The recovery gate pairs all five faulty
 images with healthy peers. Separate terminal diagnostic builds remain available
-for page protections. All seven images are rebuilt by the same script without a
+for page protections. The additional `relocated.exe` is built from original `apps/pe-fixture/reloc.rs`
+with an ordinary preferred base and two DIR64 fixups. See [relocation proof](../../docs/pe-relocation.md).
+All eight images are rebuilt by the same script without a
 Windows SDK, imported DLLs or proprietary payload. See [execution scope](../../docs/pe-execution.md).
 These tests do not demonstrate Windows API, installer, DirectX or anti-cheat compatibility.
 
@@ -33,3 +35,5 @@ These tests do not demonstrate Windows API, installer, DirectX or anti-cheat com
 - `probe-nx.exe`: `7ba15568da163d22b09f6bd064b7c82154fce1c5097f741406cd0c9fc6c1e9b4`
 - `probe-write.exe`: `185aa9a41f6251b30a4c56905ca0bf1ad1ee096a75d06f292e39f909ece60fbc`
 - `return42-user.exe`: `5d77624a21ba11e763f76a3f20239e22c07e6e740535b71c21a90a405665799c`
+
+- `relocated.exe`: `1a5a54b8d52037d3c8a8269b5cd6d8de1efbc5866700c8c486d753c0ec30be21`

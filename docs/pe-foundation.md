@@ -93,5 +93,5 @@ Windows code or establish a Windows process ABI.
 
 The separate [restricted PE execution proof](pe-execution.md) now maps and runs
 our original import-free fixture under an explicit entry/exit contract. The
-inspection and staging APIs described above still only handle data. Windows
-runtime services and process fault recovery remain subsequent gates.
+inspection and staging APIs described above still only handle data. The [bounded relocation gate](pe-relocation.md) and qualified user-fault recovery
+now extend that proof. Windows runtime services remain subsequent work.

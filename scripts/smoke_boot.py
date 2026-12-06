@@ -228,7 +228,11 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode == "pe-recovery":
+            if mode == "pe-relocation":
+                marker = b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified"
+                if marker in output and PE_EXECUTED in output and PE_RECLAIMED in output:
+                    return "original PE relocated to two bases, executed with private data, reclaimed frames; ELF tasks unchanged"
+            elif mode == "pe-recovery":
                 marker = b"sysVoid: recovered five PE user faults; healthy peers exited 42; frames reclaimed"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and output.count(b"task 0x0000000000002001 terminated after user fault vector=") == 5
@@ -813,6 +817,7 @@ def main() -> None:
     expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
     expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
     expectation.add_argument("--expect-pe-kernel-fault", dest="mode", action="store_const", const="pe-kernel-fault")
+    expectation.add_argument("--expect-pe-relocation", dest="mode", action="store_const", const="pe-relocation")
     expectation.add_argument("--expect-pe-recovery", dest="mode", action="store_const", const="pe-recovery")
     expectation.add_argument("--expect-pe-execution", dest="mode", action="store_const",
                              const="pe-execution", help="Verify original import-free PE probes in user mode")

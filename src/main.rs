@@ -100,6 +100,11 @@ mod pe_boot;
     not(feature = "exception-self-test")
 ))]
 mod pe_process;
+#[cfg(all(
+    feature = "pe-execution-self-test",
+    not(feature = "exception-self-test")
+))]
+mod pe_reloc;
 #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
 mod pointer;
 mod serial;

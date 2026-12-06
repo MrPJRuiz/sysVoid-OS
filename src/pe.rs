@@ -68,6 +68,7 @@ pub struct Image<'a> {
     count: usize,
     directories: [Directory; 16],
     directory_count: usize,
+    relocations_stripped: bool,
 }
 fn bytes(data: &[u8], at: usize, len: usize) -> Result<&[u8]> {
     data.get(at..at.checked_add(len).ok_or(Error::Truncated)?)
@@ -182,6 +183,7 @@ impl<'a> Image<'a> {
             count,
             directories: [Directory::default(); 16],
             directory_count,
+            relocations_stripped: flags & 1 != 0,
         };
         let first_rva = rounded(headers_size, section_alignment)?;
         for (i, h) in table.chunks_exact(40).enumerate() {
@@ -296,6 +298,9 @@ impl<'a> Image<'a> {
     }
     /// Index 4 (security) is a file offset; other addresses are RVAs.
     /// Presence does not imply usable imports, valid inner structures or signature trust.
+    pub fn relocations_stripped(&self) -> bool {
+        self.relocations_stripped
+    }
     pub fn directory(&self, index: usize) -> Option<Directory> {
         (index < self.directory_count).then(|| self.directories[index])
     }
