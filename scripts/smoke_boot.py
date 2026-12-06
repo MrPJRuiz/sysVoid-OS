@@ -228,7 +228,13 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode == "pe-relocation":
+            if mode == "pe-pair":
+                marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
+                if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
+                    and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
+                    and b"task 0x0000000000004002 exited with status=0x000000000000002b" in output):
+                    return "two DLL-backed PE processes called named and ordinal imports, returned 43, and reclaimed frames; ELF tasks unchanged"
+            elif mode == "pe-relocation":
                 marker = b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified"
                 if marker in output and PE_EXECUTED in output and PE_RECLAIMED in output:
                     return "original PE relocated to two bases, executed with private data, reclaimed frames; ELF tasks unchanged"
@@ -824,6 +830,7 @@ def main() -> None:
     expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
     expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
     expectation.add_argument("--expect-pe-kernel-fault", dest="mode", action="store_const", const="pe-kernel-fault")
+    expectation.add_argument("--expect-pe-pair", dest="mode", action="store_const", const="pe-pair")
     expectation.add_argument("--expect-pe-relocation", dest="mode", action="store_const", const="pe-relocation")
     expectation.add_argument("--expect-pe-recovery", dest="mode", action="store_const", const="pe-recovery")
     expectation.add_argument("--expect-pe-execution", dest="mode", action="store_const",
