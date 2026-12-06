@@ -642,6 +642,8 @@ pub fn verify_pe_execution(
     verify_win32_memory(frames, timer_verified)?;
     #[cfg(feature = "win32-env-self-test")]
     verify_win32_env(frames, timer_verified)?;
+    #[cfg(feature = "win32-multi-self-test")]
+    verify_win32_multi(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
     verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
@@ -1248,5 +1250,74 @@ fn verify_win32_env(
         return Err(b"Win32 env frames not reclaimed");
     }
     serial::write(b"sysVoid: Win32 PEB TEB GS switching and private last-error state verified; frames reclaimed\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "win32-multi-self-test")]
+fn verify_win32_multi(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    use crate::win32_env::{Blocks, TEB};
+    const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/multi.exe");
+    const KERNEL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    const NT: &[u8] = include_bytes!("../target/pe-fixture/win32/ntdll.dll");
+    let mut exe = [0u8; 12288];
+    let mut kernel = [0u8; 12288];
+    let mut nt = [0u8; 12288];
+    let plan = crate::pe_multi_process::Plan::fixed(EXE, KERNEL, NT, &mut exe, &mut kernel, &mut nt)
+        .map_err(|_| &b"Win32 multi-library plan refused"[..])?;
+    let layout = plan.layout().map_err(|_| &b"Win32 multi-library layout refused"[..])?;
+    let a = Blocks::new(0x4501, 0x7f8000010000).ok_or(&b"Win32 multi env A refused"[..])?;
+    let b = Blocks::new(0x4502, 0x7f8000010000).ok_or(&b"Win32 multi env B refused"[..])?;
+    let la = a.layout(&layout).ok_or(&b"Win32 multi env A layout refused"[..])?;
+    let lb = b.layout(&layout).ok_or(&b"Win32 multi env B layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let gs = read_gs_base();
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut first = Task::new(frames, &la, 0x4501, 0x4500, timer.is_some(), false)
+            .ok_or(&b"Win32 multi A task refused"[..])?;
+        let mut second = Task::new(frames, &lb, 0x4502, 0x4501, timer.is_some(), false)
+            .ok_or(&b"Win32 multi B task refused"[..])?;
+        let root = first.pages.root_address();
+        if root == second.pages.root_address() {
+            return Err(&b"Win32 multi roots overlap"[..]);
+        }
+        for task in [&mut first, &mut second] {
+            task.context.gs_base = TEB as u64;
+            for address in [0x7f8000021000, 0x7f8000031000] {
+                if task.pages.copy_to_user(address, b"X") {
+                    return Err(&b"Win32 multi DLL code writable"[..]);
+                }
+            }
+        }
+        let mut service = crate::file_calls::Unavailable;
+        while !first.finished || !second.finished {
+            for task in [&mut first, &mut second] {
+                if !task.finished {
+                    task.dispatch(timer.as_ref(), &mut service)?;
+                    if task.faulted || read_gs_base() != gs {
+                        return Err(&b"Win32 multi fault or GS restoration failed"[..]);
+                    }
+                }
+            }
+        }
+        for task in [&mut first, &mut second] {
+            if task.read_last_error()? != task.id as u32 {
+                return Err(&b"Win32 multi private TEB error mismatch"[..]);
+            }
+        }
+        Ok(root)
+    })();
+    unsafe { frames.rewind(checkpoint) };
+    let root = outcome?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) {
+        return Err(b"Win32 multi frames not reclaimed");
+    }
+    serial::write(b"sysVoid: Win32 two-library Kernel32 NTDLL binding and coherent private TEB errors verified; frames reclaimed\r\n");
     Ok(())
 }
