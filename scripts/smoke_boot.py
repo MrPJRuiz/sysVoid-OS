@@ -228,7 +228,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -238,7 +238,12 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                     if (b"sysVoid: DLL invalid instruction contained; healthy DLL peer returned 43; frames reclaimed" in output
                         and b"task 0x0000000000004101 terminated after user fault vector=" in output
                         and b"task 0x0000000000004102 exited with status=0x000000000000002b" in output):
-                        return "DLL fault contained, healthy peer and later ELF tasks completed, frames reclaimed"
+                        if mode == "pe-pair-fault":
+                            return "DLL fault contained, healthy peer and later ELF tasks completed, frames reclaimed"
+                        if (b"sysVoid: original Kernel32 process APIs verified; distinct process IDs and explicit exits; frames reclaimed" in output
+                            and b"task 0x0000000000004201 exited with status=0x0000000000004201" in output
+                            and b"task 0x0000000000004202 exited with status=0x0000000000004202" in output):
+                            return "original Kernel32 process APIs returned distinct IDs and explicit exit; previous PE and ELF gates passed"
             elif mode == "pe-relocation":
                 marker = b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified"
                 if marker in output and PE_EXECUTED in output and PE_RECLAIMED in output:
@@ -835,6 +840,7 @@ def main() -> None:
     expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
     expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
     expectation.add_argument("--expect-pe-kernel-fault", dest="mode", action="store_const", const="pe-kernel-fault")
+    expectation.add_argument("--expect-win32-process", dest="mode", action="store_const", const="win32-process")
     expectation.add_argument("--expect-pe-pair-fault", dest="mode", action="store_const", const="pe-pair-fault")
     expectation.add_argument("--expect-pe-pair", dest="mode", action="store_const", const="pe-pair")
     expectation.add_argument("--expect-pe-relocation", dest="mode", action="store_const", const="pe-relocation")
