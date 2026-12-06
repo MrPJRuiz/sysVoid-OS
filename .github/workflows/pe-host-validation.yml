@@ -51,3 +51,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-memory-self-test --target-dir target/win32-memory-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-memory-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-memory
+      - name: Build and verify original Win32 process environment
+        run: |
+          cargo build --release --locked --offline --features win32-env-self-test --target-dir target/win32-env-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-env-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-env
