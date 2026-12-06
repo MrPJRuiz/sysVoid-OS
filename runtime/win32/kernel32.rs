@@ -69,4 +69,16 @@ sysvoid_close_handle:
     mov eax, 30
     int 0x80
     ret
+
+.globl sysvoid_write_file
+sysvoid_write_file:
+    mov r10, [rsp + 40]
+    mov eax, 31
+    int 0x80
+    ret
+.globl sysvoid_create_directory_w
+sysvoid_create_directory_w:
+    mov eax, 32
+    int 0x80
+    ret
 "#);
