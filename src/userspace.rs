@@ -141,6 +141,8 @@ struct Task {
     context: Context,
     id: u64,
     expected_status: u64,
+    #[cfg(feature = "win32-memory-self-test")]
+    last_error: u32,
     finished: bool,
     faulted: bool,
 }
@@ -185,6 +187,8 @@ impl Task {
             context,
             id,
             expected_status: input + 1,
+            #[cfg(feature = "win32-memory-self-test")]
+            last_error: 0,
             finished: false,
             faulted: false,
         })
@@ -234,11 +238,23 @@ impl Task {
             #[cfg(feature = "win32-memory-self-test")]
             7 => {
                 let r = &self.context.registers;
-                self.context.registers.rax = match r.rax {
+                let result = match r.rax {
                     5 => self.pages.win32_allocate(r.rcx, r.rdx, r.r8, r.r9),
                     6 => self.pages.win32_release(r.rcx, r.rdx, r.r8),
                     7 => self.pages.win32_protect(r.rcx, r.rdx, r.r8, r.r9),
-                    _ => 0,
+                    8 => Ok(u64::from(self.last_error)),
+                    9 => {
+                        self.last_error = r.rcx as u32;
+                        Ok(0)
+                    }
+                    _ => Err(87),
+                };
+                self.context.registers.rax = match result {
+                    Ok(value) => value,
+                    Err(code) => {
+                        self.last_error = code;
+                        0
+                    }
                 };
             }
             #[cfg(feature = "win32-process-self-test")]
@@ -483,7 +499,7 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         #[cfg(feature = "win32-process-self-test")]
         4 => 6, // Resolve the current process ID on the owned scheduler stack.
         #[cfg(feature = "win32-memory-self-test")]
-        5..=7 => 7, // Page-table changes only after restoring the boot root.
+        5..=9 => 7, // Page-table changes only after restoring the boot root.
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
