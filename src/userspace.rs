@@ -351,6 +351,18 @@ pub fn run_session(
                 task.dispatch(timer.as_ref(), service)?;
             }
         }
+        #[cfg(feature = "file-fault-recovery-self-test")]
+        {
+            if !tasks[0].faulted
+                || tasks[1].faulted
+                || tasks[0].context.fault[0] != 14
+                || tasks[0].context.fault[1] != 5
+                || tasks[0].context.fault[3] != tasks[0].pages.supervisor_alias
+            {
+                return Err(b"file crash recovery metadata or peer failed");
+            }
+            serial::write(b"sysVoid: file crash contained; healthy peer completed\r\n");
+        }
         first_root
     };
 
@@ -555,7 +567,7 @@ pub fn verify_pe_execution(
     Ok(())
 }
 
-/// Deliberate terminal fault probe; per-process fault recovery remains future work.
+/// Deliberate terminal diagnostic; do not combine with the opt-in recovery gate.
 #[cfg(any(
     feature = "pe-nx-self-test",
     feature = "pe-code-write-self-test",

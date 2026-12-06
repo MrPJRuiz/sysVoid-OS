@@ -7,7 +7,10 @@ publish = false
 
 [features]
 pe-self-test = []
-pe-fault-recovery-self-test = ["pe-execution-self-test"]
+user-page-fault-recovery = []
+file-fault-recovery-self-test = ["file-syscall-self-test", "user-page-fault-recovery"]
+file-fault-preemption-self-test = ["file-fault-recovery-self-test", "preemption-self-test"]
+pe-fault-recovery-self-test = ["pe-execution-self-test", "user-page-fault-recovery"]
 pe-kernel-fault-self-test = ["pe-fault-recovery-self-test"]
 pe-execution-self-test = ["pe-self-test"]
 pe-nx-self-test = ["pe-execution-self-test"]

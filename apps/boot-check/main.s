@@ -242,8 +242,16 @@ file_probe:
     mov esi, 15
     file_call 16
     file_ok
-    cmp byte ptr [rip + file_abort_after_unlink], 0
-    jne file_fail
+    cmp byte ptr [rip + file_abort_after_unlink], 1
+    je file_fail
+    cmp byte ptr [rip + file_abort_after_unlink], 2
+    jne 8f
+    cmp ebp, 1000
+    jne 8f
+    // Task 1 faults with its unlinked inode still open; task 2 must survive.
+    mov al, [r15]
+    ud2
+8:
     mov rdi, r12
     lea rsi, [rip + file_stat]
     mov edx, 32

@@ -63,7 +63,8 @@ payload is included and no arbitrary downloaded EXE is executed by these tests.
 
 ## Experimental page-fault containment
 
-`pe-fault-recovery-self-test` enables recovery only for CPU page faults whose
+`pe-fault-recovery-self-test` enables the shared `user-page-fault-recovery` gate,
+which recovers only CPU page faults whose
 saved code selector is the exact ring-3 user selector and which have an active
 scheduler context. The exception bridge records vector, error bits, instruction
 pointer and CR2, abandons the failed user context, and restores the suspended
@@ -79,7 +80,8 @@ native ELF tasks must also finish. Run the recovery build with
 `--expect-pe-recovery`. `pe-kernel-fault-self-test` adds a deliberate kernel UD2
 after all recovery checks; `--expect-pe-kernel-fault` requires the fatal diagnostic.
 
-This gate uses the unavailable file service. The cleanup hook is called, but
-open-file crash cleanup, desktop recovery UX, other exception classes, SMP and
-individual frame reclamation while long-lived peers remain active are not yet
-qualified. Paired allocations are reclaimed only after both tasks finish.
+The PE gate uses the unavailable file service. A separate native [file crash
+recovery gate](file-crash-recovery.md) now checks real open-file/orphan cleanup.
+Desktop recovery UX, other exception classes, SMP and individual frame reclamation
+while long-lived peers remain active are not yet qualified. Paired allocations
+are reclaimed only after both tasks finish.

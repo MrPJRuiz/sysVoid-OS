@@ -44,7 +44,7 @@ JOURNAL_PUBLISH_FAILURES = {
     "ext4-journal-publish-guard": b"NVMe write fixture signature or guard-sector mismatch",
     "ext4-journal-publish-nonempty": b"JBD2 publish requires an empty disposable log",
 }
-FILE_CALL_MODES = ("file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
+FILE_CALL_MODES = ("file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption","file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
 MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
@@ -139,6 +139,15 @@ def verify_display(process: subprocess.Popen, screenshot: Path) -> None:
 
 
 def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
+    if mode in ("file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption"):
+        markers = [b"sysVoid: file crash contained; healthy peer completed",
+            b"sysVoid: faulted task file handles and orphan reclaimed; peer cleanup verified",
+            b"sysVoid: ring-3 file calls finished with task cleanup and quiesced NVMe", COMPLETED_TASKS,
+            b"sysVoid: task 0x0000000000000002 exited with status=0x0000000000000007"]
+        faults = re.findall(rb"task 0x0000000000000001 terminated after user fault vector=0x000000000000000e 0x0000000000000005 0x([0-9a-f]{16}) 0x([0-9a-f]{16})", output)
+        if ("preemption" not in mode or b"sysVoid: task 0x0000000000000001 preempted" in output) and all(m in output for m in markers) and len(faults)==1 and all(int(v,16)!=0 for v in faults[0]) and b"sysVoid: CPU exception vector=" not in output:
+            return "user fault contained with real file/orphan cleanup; healthy peer, frame reuse and NVMe quiesce passed"
+        return None
     if mode in ("pe-nx", "pe-write", "pe-guard"):
         fault=PE_FAULT.search(output)
         kind=mode.removeprefix("pe-")
@@ -646,11 +655,11 @@ def smoke(
             if mode not in ("exception", "missing"):
                 executable = boot.parent / "SYSVOID" / "BOOTCHK.ELF"
                 executable.parent.mkdir()
-                if mode in ("file-syscalls-abort", "file-syscalls-accounts-abort"):
+                if mode in ("file-syscalls-abort", "file-syscalls-accounts-abort", "file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption"):
                     payload=program.read_bytes()
                     marker=b"SYSVOID FILE ABORT AFTER UNLINK"+bytes(1)
                     if payload.count(marker)!=1: raise SystemExit("Missing unique guest-abort test marker")
-                    executable.write_bytes(payload.replace(marker,marker[:-1]+bytes([1])))
+                    executable.write_bytes(payload.replace(marker,marker[:-1]+bytes([2 if "recovery" in mode else 1])))
                 else:
                     shutil.copyfile(program, executable)
             boot_media = ["-drive", "format=raw,file=fat:rw:esp"]

@@ -1453,6 +1453,8 @@ fn verify_file_calls(
                 {
                     return Err(b"incomplete guest file-call coverage or task cleanup");
                 }
+                #[cfg(feature = "file-fault-recovery-self-test")]
+                serial::write(b"sysVoid: faulted task file handles and orphan reclaimed; peer cleanup verified\r\n");
             }
         }
         for path in [
