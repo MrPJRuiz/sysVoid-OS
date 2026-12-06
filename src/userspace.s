@@ -15,9 +15,26 @@ sysvoid_enter_user:
     fxsave64 [rsp]
     mov [rip + sysvoid_kernel_rsp], rsp
     mov [rip + sysvoid_running_context], rcx
+    .if {env_enabled}
+        mov ax, gs
+        mov [rip + sysvoid_saved_kernel_gs_selector], ax
+        mov ecx, 0xc0000101
+        rdmsr
+        mov [rip + sysvoid_saved_kernel_gs], eax
+        mov [rip + sysvoid_saved_kernel_gs + 4], edx
+    .endif
 
 sysvoid_resume_user:
     mov rsi, [rip + sysvoid_running_context]
+    .if {env_enabled}
+        xor eax, eax
+        mov gs, ax
+        mov rax, [rsi + {gs_offset}]
+        mov rdx, rax
+        shr rdx, 32
+        mov ecx, 0xc0000101
+        wrmsr
+    .endif
     fxrstor64 [rsi]
     add rsi, {register_offset}
     sub rsp, {frame_bytes}
@@ -41,6 +58,17 @@ sysvoid_resume_user:
     pop rcx
     pop rax
     iretq
+
+.macro restore_kernel_gs
+    .if {env_enabled}
+        mov ax, [rip + sysvoid_saved_kernel_gs_selector]
+        mov gs, ax
+        mov eax, [rip + sysvoid_saved_kernel_gs]
+        mov edx, [rip + sysvoid_saved_kernel_gs + 4]
+        mov ecx, 0xc0000101
+        wrmsr
+    .endif
+.endm
 
 .macro user_event source
     // The CPU pushed RIP, CS, RFLAGS, RSP and SS on the ring-0 stack.
@@ -66,6 +94,7 @@ sysvoid_resume_user:
     mov ecx, {frame_qwords}
     cld
     rep movsq
+    restore_kernel_gs
     mov rcx, [rip + sysvoid_running_context]
     sub rsp, 32
     mov edx, \source
@@ -87,6 +116,10 @@ sysvoid_finish_event:
     jz sysvoid_resume_user
 
 sysvoid_return_kernel:
+    // Preserve the scheduler action while restoring kernel segment state.
+    mov r11d, eax
+    restore_kernel_gs
+    mov eax, r11d
     // Yield and exit both return to the suspended kernel invocation.
     mov dx, {kernel_data}
     mov ss, dx
@@ -112,6 +145,13 @@ sysvoid_kernel_rsp:
     .quad 0
 sysvoid_running_context:
     .quad 0
+    .if {env_enabled}
+    .p2align 3
+sysvoid_saved_kernel_gs:
+    .quad 0
+sysvoid_saved_kernel_gs_selector:
+    .word 0
+    .endif
 
 .text
 .globl sysvoid_user_fault_entry
