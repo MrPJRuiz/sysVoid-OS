@@ -103,10 +103,22 @@ fn wait_for_capture()->Result<()>{
         core::hint::spin_loop();
     }
 }
-fn run(frames:&mut FrameAllocator,t:Transport)->Result<()>{
+fn run(frames:&mut FrameAllocator,t:Transport,
+    #[cfg(feature="virtio-texture-self-test")] guest_frame:&[u32;1024],
+)->Result<()>{
     let mut q=Queue::new(frames,t)?;
-    let pixels=if cfg!(feature="virtio-texture-self-test"){crate::software_gpu::qualification_pipeline()}else if cfg!(feature="virtio-depth-self-test"){crate::software_gpu::qualification_depth()}else{crate::software_gpu::qualification()}
+    #[cfg(not(feature="virtio-texture-self-test"))]
+    let pixels=if cfg!(feature="virtio-depth-self-test"){crate::software_gpu::qualification_depth()}else{crate::software_gpu::qualification()}
         .map_err(|_| &b"GPU software reference refused"[..])?;
+    #[cfg(feature="virtio-texture-self-test")]
+    let pixels={
+        // Compare against a separate native reference but transfer the guest's
+        // published copy, not the newly generated reference.
+        let expected=crate::software_gpu::qualification_pipeline().map_err(|_| &b"GPU texture reference refused"[..])?;
+        if guest_frame!=&expected{return Err(b"GPU published PE frame differs from native reference");}
+        crate::serial::write(b"sysVoid: transferring captured PE texture frame to virtual GPU\r\n");
+        *guest_frame
+    };
     // The transport probe uses one 32x32 page. The scanout probe uses
     // four independently allocated pages, each containing 16 rows.
     const SIDE:usize=if cfg!(feature="virtio-scanout-self-test"){64}else{32};
@@ -182,12 +194,17 @@ fn bus_master(address:u32,enabled:bool)->bool{
     unsafe{core::arch::asm!("in ax,dx",in("dx")0xcfcu16,out("ax")observed,options(nomem,nostack,preserves_flags));}
     observed==after
 }
-pub fn qualify(frames:&mut FrameAllocator,endpoint:Endpoint)->Result<()>{
+pub fn qualify(frames:&mut FrameAllocator,endpoint:Endpoint,
+    #[cfg(feature="virtio-texture-self-test")] guest_frame:&[u32;1024],
+)->Result<()>{
     let t=endpoint.transport;let address=endpoint.config_address;
     if !bus_master(address,false)||!reset(t.common.base){return Err(b"virtio GPU initial isolation/reset refused");}
     if !bus_master(address,true){return Err(b"virtio GPU bus mastering refused");}
     let checkpoint=frames.checkpoint();
-    let result=run(frames,t);
+    let result=run(frames,t,
+        #[cfg(feature="virtio-texture-self-test")]
+        guest_frame,
+    );
     // Attempt both independently; never recycle DMA pages unless the device
     // confirmed reset and PCI bus-master enable was cleared and read back.
     let quiesced=reset(t.common.base);

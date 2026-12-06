@@ -314,11 +314,16 @@ fn kernel_main(
     } else {
         serial::write(b"sysVoid: local APIC timer probe unavailable\r\n");
     }
+    #[cfg(all(feature="virtio-texture-self-test",not(feature="exception-self-test")))]
+    let mut texture_frame=[0u32;1024];
     #[cfg(all(
         feature = "pe-execution-self-test",
         not(feature = "exception-self-test")
     ))]
-    if let Err(error) = userspace::verify_pe_execution(&mut frames, timer_verified) {
+    if let Err(error) = userspace::verify_pe_execution(&mut frames, timer_verified,
+        #[cfg(feature="virtio-texture-self-test")]
+        &mut texture_frame,
+    ) {
         serial::write(error);
         halt();
     }
@@ -352,7 +357,10 @@ fn kernel_main(
         }
         #[cfg(feature = "virtio-gpu-self-test")]
         {
-            let result=virtio_gpu.ok_or(&b"virtio GPU transport unavailable"[..]).and_then(|t|virtio_gpu::qualify(&mut frames,t));
+            let result=virtio_gpu.ok_or(&b"virtio GPU transport unavailable"[..]).and_then(|t|virtio_gpu::qualify(&mut frames,t,
+                #[cfg(feature="virtio-texture-self-test")]
+                &texture_frame,
+            ));
             if let Err(e)=result{serial::write(e);serial::write(b"\r\n");halt();}
             serial::write(b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified\r\n");
         }

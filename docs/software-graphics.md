@@ -21,3 +21,7 @@ Private state 4 is ShaderRead. SvUploadImage copies exactly 4096 checked bytes i
 ## Texture application ABI qualification
 
 The guarded virtio-texture-self-test adds two isolated PE clients importing the private texture-upload and double-buffer APIs, checks invalid pointers and pixel values, malformed late commands, fence rollback, front-buffer protection, alternating images and full pixel readback. It independently sends the kernel reference textured image through the virtual GPU and checks all 4096 displayed pixels. Existing depth and untextured modes retain their original screenshot expectations. This is a private software API, not DXGI swap-chain or Direct3D 12 compatibility. Qualification pending.
+
+## Direct application-to-virtual-display qualification
+
+The trusted scheduler now copies the first published frame from the first isolated texture PE's private software front buffer before the app continues. It checks all pixels against the independent expected formula, keeps only an owned kernel array, and passes that copy explicitly through the boot qualification to the virtio driver. The driver compares it to a separate reference render but transfers the captured application frame. The host requires both serial markers and the exact virtual-device screenshot. No application pointer is exposed to DMA. This proves one captured frame's end-to-end software presentation; continuous compositing, hardware rendering and actual DXGI/D3D12 support remain outside this test. Qualification pending.
