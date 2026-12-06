@@ -29,6 +29,12 @@ def main():
     import_exe=ROOT/'assets/pe/imports.exe'
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_import_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0',f'/out:{import_exe}',str(output/'imports.obj'),str(output/'SysVoidFixture.lib')],check=True,cwd=ROOT)
     print(import_exe,import_exe.stat().st_size)
+    # Separate fixed-address pair for the hosted process-layout experiment.
+    # Keep the ordinary inspection fixtures and their existing contracts unchanged.
+    paired = output / 'paired'
+    paired.mkdir(exist_ok=True)
+    subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000020000',f'/def:{ROOT/"apps/pe-fixture/imports.def"}',f'/implib:{paired/"SysVoidFixture.lib"}',f'/out:{paired/"SysVoidFixture.dll"}',str(output/'exports.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_import_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{paired/"imports.exe"}',str(output/'imports.obj'),str(paired/"SysVoidFixture.lib")],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',
