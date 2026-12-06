@@ -1,0 +1,23 @@
+name: Hosted registry core validation
+on:
+  push:
+    branches: [dev/win32-registry-core]
+  pull_request:
+    branches: [main, dev/pe-binding-staging]
+    paths: [src/win32_registry.rs, .github/workflows/win32-registry-validation.yml]
+permissions:
+  contents: read
+jobs:
+  registry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile and test allocation-free registry core
+        run: |
+          rustup show
+          mkdir -p target/registry-host
+          rustc --edition=2024 --test src/win32_registry.rs --target x86_64-unknown-linux-gnu -o target/registry-host/tests
+          target/registry-host/tests
