@@ -129,6 +129,32 @@ impl<D: Device> Access<'_, '_, '_, D> {
             }
         }
     }
+    /// Narrow Win32 closed-file mutation contract. The mutable mount borrow
+    /// serializes preflight, destination checks and the native operation.
+    #[cfg(feature = "win32-write-self-test")]
+    pub fn mutate_closed_file(&mut self, old: &[u8], new: Option<&[u8]>,
+        now: u32) -> core::result::Result<(), u32> {
+        let map = |e: &'static [u8]| if e == MISSING { 2u32 }
+            else if e == DENIED { 5 } else { 31 };
+        self.task().map_err(map)?;
+        self.mutation_parent(old).map_err(map)?;
+        let metadata = self.entry(old).map_err(map)?;
+        if metadata.directory || metadata.uid != self.credentials.uid
+            || metadata.mode & 0o200 == 0 { return Err(5); }
+        self.credentials.allow(&metadata, 2).map_err(map)?;
+        if self.fs.path_is_pinned(old).map_err(map)? { return Err(32); }
+        if let Some(new) = new {
+            self.mutation_parent(new).map_err(map)?;
+            match self.entry(new) {
+                Ok(_) => return Err(183),
+                Err(e) if e == MISSING => {},
+                Err(e) => return Err(map(e)),
+            }
+            self.rename(old,new,now).map_err(map)
+        } else {
+            self.remove(old,now).map_err(map)
+        }
+    }
     /// Access rights are captured at open, while inode data/size remain live.
     pub fn read_file(&mut self, descriptor: u64, out: &mut [u8]) -> Result<usize> {
         let index = self.descriptor(descriptor)?;

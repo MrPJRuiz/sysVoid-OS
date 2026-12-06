@@ -43,6 +43,9 @@ pub trait Service {
     fn create_new(&mut self, _task: u64, _path: &[u8]) -> Reply {
         Reply { value: 0, status: Status::Unavailable }
     }
+    #[cfg(feature = "win32-write-self-test")]
+    fn mutate_closed_file(&mut self, _task: u64, _old: &[u8], _new: Option<&[u8]>)
+        -> core::result::Result<(),u32> { Err(50) }
     fn close_task(&mut self, task: u64) -> core::result::Result<(), &'static [u8]>;
     /// Called only by the scheduler when no task remains runnable.
     fn idle(&mut self) -> core::result::Result<(), &'static [u8]> {
@@ -403,6 +406,14 @@ mod storage {
                 Ok(Err(e)) if e == b"create-new target exists" => Reply { value: 80, status: Status::Operation },
                 _ => Reply::result(Err(Status::Operation)),
             }
+        }
+        #[cfg(feature = "win32-write-self-test")]
+        fn mutate_closed_file(&mut self, task: u64, old: &[u8], new: Option<&[u8]>)
+            -> core::result::Result<(),u32> {
+            let credentials = &self.identities.iter().find(|(id, _)| *id == task)
+                .ok_or(5u32)?.1;
+            let mut session = self.mount.task_access(task,credentials).map_err(|_| 5u32)?;
+            session.mutate_closed_file(old,new,self.now)
         }
         fn idle(&mut self) -> core::result::Result<(), &'static [u8]> {
             if self.identities.is_empty() {

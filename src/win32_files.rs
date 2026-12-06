@@ -202,6 +202,23 @@ impl Handles {
         Ok(1)
     }
 
+    #[cfg(feature = "win32-write-self-test")]
+    pub fn mutate_file(&self, task: u64, memory: &impl UserMemory, service: &mut impl Service,
+        old: u64, new: Option<u64>) -> Result<u64> {
+        if !self.1 { return Err(5); }
+        let mut source = [0;266];
+        let n = read_path(memory,old,&mut source)?;
+        if !self.writable_path(task,&source[..n]) { return Err(5); }
+        let mut destination = [0;266];
+        let target = if let Some(address) = new {
+            let len = read_path(memory,address,&mut destination)?;
+            if !self.writable_path(task,&destination[..len]) { return Err(5); }
+            Some(&destination[..len])
+        } else { None };
+        service.mutate_closed_file(task,&source[..n],target)?;
+        Ok(1)
+    }
+
     pub fn close(&mut self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service, handle: u64) -> Result<u64> {
         let slot = self.0.iter().position(|h| *h == Some(handle)).ok_or(BAD_HANDLE)?;
         // Native close invalidates the descriptor even on a deferred I/O error.

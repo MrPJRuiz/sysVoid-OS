@@ -184,6 +184,89 @@ sysvoid_win32_write_entry:
     jz 9f
     cmp dword ptr [rsp+64],0
     jne 9f
+    // Reject delete/rename of the still-open data file.
+    lea r12,[rip+temp1]
+    lea r14,[rip+moved1]
+    cmp esi,0x4701
+    je 3f
+    lea r12,[rip+temp2]
+    lea r14,[rip+moved2]
+3:
+    mov rcx,r13
+    call qword ptr [rip+__imp_DeleteFileW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,32
+    jne 9f
+    mov rcx,r13
+    mov rdx,r14
+    call qword ptr [rip+__imp_MoveFileW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,32
+    jne 9f
+    // Create a second empty file and close it before mutation.
+    mov rcx,r12
+    mov edx,0xc0000000
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],1
+    mov qword ptr [rsp+40],128
+    mov qword ptr [rsp+48],0
+    call qword ptr [rip+__imp_CreateFileW]
+    cmp rax,-1
+    je 9f
+    mov rcx,rax
+    call qword ptr [rip+__imp_CloseHandle]
+    test eax,eax
+    jz 9f
+    // MoveFileW must never overwrite an existing file.
+    mov rcx,r12
+    mov rdx,r13
+    call qword ptr [rip+__imp_MoveFileW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,183
+    jne 9f
+    mov rcx,r12
+    mov rdx,r14
+    call qword ptr [rip+__imp_MoveFileW]
+    test eax,eax
+    jz 9f
+    mov rcx,r12
+    call qword ptr [rip+__imp_DeleteFileW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,2
+    jne 9f
+    // Open the renamed file to prove the new name actually exists.
+    mov rcx,r14
+    mov edx,0x80000000
+    mov r8d,1
+    xor r9d,r9d
+    mov qword ptr [rsp+32],3
+    call qword ptr [rip+__imp_CreateFileW]
+    cmp rax,-1
+    je 9f
+    mov rcx,rax
+    call qword ptr [rip+__imp_CloseHandle]
+    test eax,eax
+    jz 9f
+    mov rcx,r14
+    call qword ptr [rip+__imp_DeleteFileW]
+    test eax,eax
+    jz 9f
+    mov rcx,r14
+    call qword ptr [rip+__imp_DeleteFileW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,2
+    jne 9f
     // Keep read handle open; task teardown must reclaim it.
     mov ecx,esi
     call qword ptr [rip+__imp_ExitProcess]
@@ -208,4 +291,12 @@ foreign2:
     .short 67,58,92,85,115,101,114,115,92,85,115,101,114,50,92,68,101,110,105,101,100,0
 system:
     .short 67,58,92,87,105,110,100,111,119,115,92,68,101,110,105,101,100,0
+temp1:
+    .short 67,58,92,85,115,101,114,115,92,85,115,101,114,49,92,65,112,112,92,84,101,109,112,46,98,105,110,0
+temp2:
+    .short 67,58,92,85,115,101,114,115,92,85,115,101,114,50,92,65,112,112,92,84,101,109,112,46,98,105,110,0
+moved1:
+    .short 67,58,92,85,115,101,114,115,92,85,115,101,114,49,92,65,112,112,92,77,111,118,101,100,46,98,105,110,0
+moved2:
+    .short 67,58,92,85,115,101,114,115,92,85,115,101,114,50,92,65,112,112,92,77,111,118,101,100,46,98,105,110,0
 "#);

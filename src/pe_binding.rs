@@ -27,7 +27,7 @@ impl Library {
             },
             Self::Kernel32 => match symbol {
                 pe_imports::Symbol::Name { name, .. } =>
-                    [b"GetCurrentProcessId".as_slice(), b"GetCurrentProcess", b"ExitProcess", b"VirtualAlloc", b"VirtualFree", b"VirtualProtect", b"GetLastError", b"SetLastError", b"CreateFileW", b"ReadFile", b"CloseHandle", b"WriteFile", b"CreateDirectoryW", b"SetFilePointerEx", b"FlushFileBuffers"].contains(&name),
+                    [b"GetCurrentProcessId".as_slice(), b"GetCurrentProcess", b"ExitProcess", b"VirtualAlloc", b"VirtualFree", b"VirtualProtect", b"GetLastError", b"SetLastError", b"CreateFileW", b"ReadFile", b"CloseHandle", b"WriteFile", b"CreateDirectoryW", b"SetFilePointerEx", b"FlushFileBuffers", b"DeleteFileW", b"MoveFileW"].contains(&name),
                 _ => false,
             },
         }

@@ -1576,7 +1576,8 @@ fn verify_win32_disk(
                 crate::userspace::run_win32_write(frames,timer,&mut service)?;
                 if service.handles_remaining() != 0 || service.closed_tasks != 2
                     || service.successes[2] != 2 || service.successes[11] != 2
-                    || service.successes[1] != 4 || service.successes[4] != 2
+                    || service.successes[1] != 4 || service.successes[4] != 6
+                    || service.successes[0] != 4
                     || service.successes[3] != 6 || service.successes[9] != 2 {
                     return Err(b"Win32 write service counts or cleanup mismatch");
                 }
@@ -1596,7 +1597,9 @@ fn verify_win32_disk(
                     return Err(b"Win32 persisted private file mismatch");
                 }
             }
-            for path in [b"win32/windows/denied" as &[u8], b"win32/users/user1/denied", b"win32/users/user2/denied"] {
+            for path in [b"win32/windows/denied" as &[u8], b"win32/users/user1/denied", b"win32/users/user2/denied",
+                b"win32/users/user1/app/temp.bin", b"win32/users/user1/app/moved.bin",
+                b"win32/users/user2/app/temp.bin", b"win32/users/user2/app/moved.bin"] {
                 if !matches!(system.metadata(path), Err(e) if e == b"ext4 path entry is missing") {
                     return Err(b"Win32 write confinement failed");
                 }

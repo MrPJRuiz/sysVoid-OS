@@ -92,4 +92,15 @@ sysvoid_flush_file_buffers:
     mov eax, 34
     int 0x80
     ret
+
+.globl sysvoid_delete_file_w
+sysvoid_delete_file_w:
+    mov eax, 35
+    int 0x80
+    ret
+.globl sysvoid_move_file_w
+sysvoid_move_file_w:
+    mov eax, 36
+    int 0x80
+    ret
 "#);

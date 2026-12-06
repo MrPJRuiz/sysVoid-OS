@@ -24,6 +24,16 @@ impl<D: Device> Filesystem<'_, D> {
     pub(super) fn is_pinned(&self, inode: u32) -> bool {
         self.pins.iter().any(|p| p.live && p.inode == inode)
     }
+    /// For the restricted Windows namespace, refuse rename/delete while any
+    /// live descriptor pins the inode, including through another hard link.
+    #[cfg(feature = "win32-write-self-test")]
+    pub(crate) fn path_is_pinned(&mut self, path: &[u8]) -> Result<bool> {
+        self.begin()?;
+        let (number, _) = self.resolve(path)?;
+        let pinned = self.is_pinned(number);
+        self.used = 0;
+        Ok(pinned)
+    }
     pub(crate) fn pin_file(&mut self, path: &[u8]) -> Result<Pin> {
         self.begin()?;
         let (number, inode) = self.resolve(path)?;

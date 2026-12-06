@@ -15,3 +15,5 @@ EXPORTS
     CreateDirectoryW=sysvoid_create_directory_w
     SetFilePointerEx=sysvoid_set_file_pointer_ex
     FlushFileBuffers=sysvoid_flush_file_buffers
+    DeleteFileW=sysvoid_delete_file_w
+    MoveFileW=sysvoid_move_file_w
