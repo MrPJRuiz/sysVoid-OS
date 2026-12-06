@@ -317,7 +317,7 @@ fn kernel_main(
         serial::write(b"sysVoid: local APIC timer probe unavailable\r\n");
     }
     #[cfg(all(feature="virtio-texture-self-test",not(feature="exception-self-test")))]
-    let mut texture_frame=[0u32;1024];
+    let mut texture_frame=[[0u32;1024];2];
     #[cfg(all(
         feature = "pe-execution-self-test",
         not(feature = "exception-self-test")

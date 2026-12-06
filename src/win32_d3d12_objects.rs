@@ -59,8 +59,8 @@ impl Objects{
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
-    pub fn capture_draw(&self,out:&mut [u32;1024])->bool{
-        if self.removed||self.submitted!=1||self.count!=1||self.open{return false;}
+    pub fn capture_draw(&self,sequence:u64,out:&mut [u32;1024])->bool{
+        if sequence==0||self.removed||self.submitted!=sequence||self.count!=1||self.open{return false;}
         let Work::Draw{target,..}=self.work[0]else{return false;};
         if !self.current(target)||self.buffers[target.slot].size!=4096{return false;}
         let bytes=&self.buffers[target.slot].bytes;

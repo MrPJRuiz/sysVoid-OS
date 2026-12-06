@@ -805,7 +805,7 @@ pub fn verify_pe_execution(
     frames: &mut FrameAllocator,
     timer_verified: bool,
     #[cfg(feature="virtio-texture-self-test")]
-    texture_frame:&mut [u32;1024],
+    texture_frame:&mut [[u32;1024];2],
 ) -> Result<(), &'static [u8]> {
     let plan = crate::pe_process::Plan::parse(include_bytes!("../assets/pe/return42-user.exe"))
         .map_err(|_| &b"PE process plan refused\r\n"[..])?;
@@ -2286,7 +2286,7 @@ pub fn run_desktop_gui(frames:&mut FrameAllocator,timer_verified:bool,display:&m
 }
 
 #[cfg(feature = "win32-dxgi-self-test")]
-fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u64,exe:&[u8],dll:&[u8],library:crate::pe_binding::Library,#[allow(unused_mut,unused_variables)] mut capture:Option<&mut [u32;1024]>)->Result<(),&'static [u8]>{
+fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u64,exe:&[u8],dll:&[u8],library:crate::pe_binding::Library,#[allow(unused_mut,unused_variables)] mut capture:Option<&mut [[u32;1024]]>)->Result<(),&'static [u8]>{
     use crate::win32_env::{Blocks,TEB};
     const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
     let mut e=[0;12288];let mut k=[0;12288];let mut u=[0;12288];
@@ -2306,25 +2306,32 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
         if root==b.pages.root_address(){return Err(&b"DXGI roots overlap"[..]);}
         for task in [&mut a,&mut b]{task.context.gs_base=TEB as u64;if library==crate::pe_binding::Library::Dxgi{task.dxgi=Some(crate::win32_dxgi::Dxgi::new(0x7f8000072000,0x7f8000073000));}else if library==crate::pe_binding::Library::D3d12{task.d3d12=true;
                 #[cfg(feature="win32-d3d12-object-self-test")]
-                if matches!(first,0x5701|0x5801|0x5901|0x5a01|0x5b01|0x5c01|0x5d01){task.d3objects=Some(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008));}
+                if matches!(first,0x5701|0x5801|0x5901|0x5a01|0x5b01|0x5c01|0x5d01|0x5e01){task.d3objects=Some(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008));}
             }
             #[cfg(feature = "win32-render-self-test")]
             if library==crate::pe_binding::Library::SvRender{task.pages.prepare_win32_heap(frames).ok_or(&b"software readback heap unavailable"[..])?;task.software=Some(crate::software_gpu::Device::new(task.id as u32).map_err(|_| &b"software device refused"[..])?);}}
         let mut service=crate::file_calls::Unavailable;
+        #[cfg(feature="virtio-d3d12-present-self-test")]
+        let mut sequence=1u64;
         for _ in 0..1024{
             for task in [&mut a,&mut b]{
                 if !task.finished{task.dispatch(timer.as_ref(),&mut service)?;}
                 if task.faulted || read_gs_base()!=gs{return Err(&b"DXGI isolation or GS failed"[..]);}
                 #[cfg(feature="virtio-d3d12-present-self-test")]
-                if first==0x5d01&&task.id==first&&!task.finished{
+                if matches!(first,0x5d01|0x5e01)&&task.id==first&&!task.finished{
                     if let (Some(d),Some(out))=(task.d3objects.as_ref(),capture.as_deref_mut()){
-                        if d.capture_draw(out){
+                        let index=(sequence-1)as usize;
+                        if index>=out.len(){return Err(b"D3D12 capture capacity exceeded");}
+                        if d.capture_draw(sequence,&mut out[index]){
                             for y in 0..32{for x in 0..32{
-                                let expected=if x>=4&&y>=4&&x+y<=27{0x123456}else{0};
-                                if out[y*32+x]!=expected{return Err(b"D3D12 committed frame mismatch");}
+                                let expected=if sequence==1{
+                                    if x>=4&&y>=4&&x+y<=27{0x123456}else{0}
+                                }else{if x>=8&&y>=8&&x+y<=31{0x65ab21}else{0}};
+                                if out[index][y*32+x]!=expected{return Err(b"D3D12 committed frame mismatch");}
                             }}
-                            capture=None;
                             serial::write(b"sysVoid: trusted scheduler captured committed D3D12 draw frame\r\n");
+                            sequence+=1;
+                            if index+1==out.len(){capture=None;}
                         }
                     }
                 }
@@ -2342,7 +2349,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
                                         return Err(&b"guest texture frame mismatch"[..]);
                                     }
                                 }}
-                                *capture.take().unwrap()=*pixels;
+                                capture.take().unwrap()[0]=*pixels;
                                 serial::write(b"sysVoid: trusted scheduler captured published PE texture frame\r\n");
                             }
                         }
@@ -2371,7 +2378,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
 
 #[cfg(feature = "win32-dxgi-self-test")]
 fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
-    #[cfg(feature="virtio-texture-self-test")] texture_frame:&mut [u32;1024],
+    #[cfg(feature="virtio-texture-self-test")] texture_frame:&mut [[u32;1024];2],
 )->Result<(),&'static [u8]>{
     use crate::pe_binding::Library;
     verify_win32_dxgi_pair(frames,timer_verified,0x5001,include_bytes!("../target/pe-fixture/win32/dxgi.exe"),include_bytes!("../target/pe-fixture/win32/dxgi.dll"),Library::Dxgi,None)?;
@@ -2422,15 +2429,15 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
             serial::write(b"sysVoid: two isolated PE clients verified interpolated depth and bounded pixel program\r\n");
             #[cfg(feature = "virtio-texture-self-test")]
             {
-                verify_win32_dxgi_pair(frames,timer_verified,0x5401,include_bytes!("../target/pe-fixture/win32/svtexture.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,Some(texture_frame))?;
+                verify_win32_dxgi_pair(frames,timer_verified,0x5401,include_bytes!("../target/pe-fixture/win32/svtexture.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,Some(&mut texture_frame[..1]))?;
                 serial::write(b"sysVoid: two isolated PE texture clients verified upload, atomic submission, protected double-buffer flips and readback\r\n");
                 #[cfg(feature="virtio-perspective-self-test")]
                 {
-                    verify_win32_dxgi_pair(frames,timer_verified,0x5501,include_bytes!("../target/pe-fixture/win32/svperspective.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,Some(texture_frame))?;
+                    verify_win32_dxgi_pair(frames,timer_verified,0x5501,include_bytes!("../target/pe-fixture/win32/svperspective.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,Some(&mut texture_frame[..1]))?;
                     serial::write(b"sysVoid: two isolated PE perspective clients verified projection and rational texture interpolation\r\n");
                     #[cfg(feature="virtio-clipping-self-test")]
                     {
-                        verify_win32_dxgi_pair(frames,timer_verified,0x5601,include_bytes!("../target/pe-fixture/win32/svclip.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,Some(texture_frame))?;
+                        verify_win32_dxgi_pair(frames,timer_verified,0x5601,include_bytes!("../target/pe-fixture/win32/svclip.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,Some(&mut texture_frame[..1]))?;
                         serial::write(b"sysVoid: two isolated PE clipping clients verified partial geometry and perspective texture readback\r\n");
                     }
                 }
@@ -2441,8 +2448,13 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
     {
         // Keep the private-render regression gates above, then replace their
         // capture with the actual committed D3D12 application frame.
-        verify_win32_dxgi_pair(frames,timer_verified,0x5d01,include_bytes!("../target/pe-fixture/win32/d3ddraw.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,Some(texture_frame))?;
+        verify_win32_dxgi_pair(frames,timer_verified,0x5d01,include_bytes!("../target/pe-fixture/win32/d3ddraw.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,Some(&mut texture_frame[..1]))?;
         serial::write(b"sysVoid: two isolated PE experimental D3D12 draw clients verified rasterized pixels and pipeline lifetime\r\n");
+        #[cfg(feature="virtio-d3d12-frames-self-test")]
+        {
+            verify_win32_dxgi_pair(frames,timer_verified,0x5e01,include_bytes!("../target/pe-fixture/win32/d3dframes.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,Some(&mut texture_frame[..]))?;
+            serial::write(b"sysVoid: two isolated PE D3D12 clients submitted two distinct draw frames with allocator reuse\r\n");
+        }
     }
     Ok(())
 }

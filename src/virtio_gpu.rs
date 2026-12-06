@@ -104,7 +104,7 @@ fn wait_for_capture()->Result<()>{
     }
 }
 fn run(frames:&mut FrameAllocator,t:Transport,
-    #[cfg(feature="virtio-texture-self-test")] guest_frame:&[u32;1024],
+    #[cfg(feature="virtio-texture-self-test")] guest_frame:&[[u32;1024];2],
 )->Result<()>{
     let mut q=Queue::new(frames,t)?;
     #[cfg(not(feature="virtio-texture-self-test"))]
@@ -117,13 +117,13 @@ fn run(frames:&mut FrameAllocator,t:Transport,
         let expected=if cfg!(feature="virtio-d3d12-present-self-test"){
             Ok(core::array::from_fn(|i|{let x=i%32;let y=i/32;if x>=4&&y>=4&&x+y<=27{0x123456}else{0}}))
         }else if cfg!(feature="virtio-clipping-self-test"){crate::software_gpu::qualification_clipping()}else if cfg!(feature="virtio-perspective-self-test"){crate::software_gpu::qualification_perspective()}else{crate::software_gpu::qualification_pipeline()}.map_err(|_| &b"GPU texture reference refused"[..])?;
-        if guest_frame!=&expected{return Err(b"GPU published PE frame differs from native reference");}
+        if guest_frame[0]!=expected{return Err(b"GPU published PE frame differs from native reference");}
         if cfg!(feature="virtio-d3d12-present-self-test"){
             crate::serial::write(b"sysVoid: transferring captured D3D12 draw frame to virtual GPU\r\n");
         }else{
             crate::serial::write(b"sysVoid: transferring captured PE texture frame to virtual GPU\r\n");
         }
-        *guest_frame
+        guest_frame[0]
     };
     // The transport probe uses one 32x32 page. The scanout probe uses
     // four independently allocated pages, each containing 16 rows.
@@ -170,12 +170,37 @@ fn run(frames:&mut FrameAllocator,t:Transport,
         word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);word(&mut b,40,1);
         q.submit(&b[..48],24,0x1100,6)?;
         wait_for_capture()?;
+        #[cfg(feature="virtio-d3d12-frames-self-test")]
+        {
+            let second=&guest_frame[1];
+            for y in 0..32{for x in 0..32{
+                let expected=if x>=8&&y>=8&&x+y<=31{0x65ab21}else{0};
+                if second[y*32+x]!=expected{return Err(b"second D3D12 frame reference mismatch");}
+            }}
+            // Transfer completed and screenshot acknowledged; update the same
+            // owned DMA backing only now. Keep the scanout attached.
+            for (n,p) in backing[..PAGES].iter_mut().enumerate(){
+                let mut raw=[0;4096];
+                for i in 0..1024{
+                    let index=n*1024+i;let x=index%SIDE;let y=index/SIDE;
+                    let c=second[(y*32/SIDE)*32+x*32/SIDE];
+                    raw[i*4..i*4+4].copy_from_slice(&[(c>>16)as u8,(c>>8)as u8,c as u8,255]);
+                }
+                p.as_mut().unwrap().copy_bytes(&raw);
+            }
+            let mut b=command(0x105,7);word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);word(&mut b,48,1);
+            q.submit(&b,24,0x1100,7)?;
+            let mut b=command(0x104,8);word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);word(&mut b,40,1);
+            q.submit(&b[..48],24,0x1100,8)?;
+            crate::serial::write(b"sysVoid: second captured D3D12 frame transferred without scanout reset\r\n");
+            wait_for_capture()?;
+        }
         // Disable the scanout before backing detachment.
-        q.submit(&command(0x103,7)[..48],24,0x1100,7)?;
+        q.submit(&command(0x103,9)[..48],24,0x1100,9)?;
         crate::serial::write(b"sysVoid: virtio GPU scanout capture acknowledged and output disabled\r\n");
     }
-    let mut b=command(0x107,8);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,8)?;
-    let mut b=command(0x102,9);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,9)?;
+    let mut b=command(0x107,10);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,10)?;
+    let mut b=command(0x102,11);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,11)?;
     // Do not recycle DMA memory until the device reset is observed.
     if !reset(t.common.base){return Err(b"virtio GPU quiescence failed");}
     Ok(())
@@ -201,7 +226,7 @@ fn bus_master(address:u32,enabled:bool)->bool{
     observed==after
 }
 pub fn qualify(frames:&mut FrameAllocator,endpoint:Endpoint,
-    #[cfg(feature="virtio-texture-self-test")] guest_frame:&[u32;1024],
+    #[cfg(feature="virtio-texture-self-test")] guest_frame:&[[u32;1024];2],
 )->Result<()>{
     let t=endpoint.transport;let address=endpoint.config_address;
     if !bus_master(address,false)||!reset(t.common.base){return Err(b"virtio GPU initial isolation/reset refused");}
