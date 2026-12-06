@@ -231,6 +231,16 @@ impl Task {
                 self.log(b" yielded\r\n");
             }
             3 => self.log(b" preempted\r\n"),
+            #[cfg(feature = "win32-memory-self-test")]
+            7 => {
+                let r = &self.context.registers;
+                self.context.registers.rax = match r.rax {
+                    5 => self.pages.win32_allocate(r.rcx, r.rdx, r.r8, r.r9),
+                    6 => self.pages.win32_release(r.rcx, r.rdx, r.r8),
+                    7 => self.pages.win32_protect(r.rcx, r.rdx, r.r8, r.r9),
+                    _ => 0,
+                };
+            }
             #[cfg(feature = "win32-process-self-test")]
             6 => {
                 // Return scheduler-owned process identity, never a guest-supplied ID.
@@ -472,6 +482,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         }
         #[cfg(feature = "win32-process-self-test")]
         4 => 6, // Resolve the current process ID on the owned scheduler stack.
+        #[cfg(feature = "win32-memory-self-test")]
+        5..=7 => 7, // Page-table changes only after restoring the boot root.
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -569,6 +581,8 @@ pub fn verify_pe_execution(
     verify_pe_pair_fault(frames, timer_verified)?;
     #[cfg(feature = "win32-process-self-test")]
     verify_win32_process(frames, timer_verified)?;
+    #[cfg(feature = "win32-memory-self-test")]
+    verify_win32_memory(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
     verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
@@ -1029,5 +1043,67 @@ fn verify_win32_process(
         return Err(b"Win32 API frames not reclaimed");
     }
     serial::write(b"sysVoid: original Kernel32 process APIs verified; distinct process IDs and explicit exits; frames reclaimed\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "win32-memory-self-test")]
+fn verify_win32_memory(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/memory.exe");
+    const DLL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    use crate::paging::WIN32_HEAP;
+    let mut exe = [0u8; 12288];
+    let mut dll = [0u8; 12288];
+    let plan = crate::pe_pair_process::Plan::fixed_selected(
+        crate::pe_binding::Library::Kernel32, EXE, DLL, &mut exe, &mut dll,
+    ).map_err(|_| &b"Win32 memory pair refused"[..])?;
+    let layout = plan.layout().map_err(|_| &b"Win32 memory layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut first = Task::new(frames, &layout, 0x4301, 0x4300, timer.is_some(), false)
+            .ok_or(&b"Win32 memory first task refused"[..])?;
+        let mut second = Task::new(frames, &layout, 0x4302, 0x4301, timer.is_some(), false)
+            .ok_or(&b"Win32 memory second task refused"[..])?;
+        let root = first.pages.root_address();
+        if root == second.pages.root_address() {
+            return Err(&b"Win32 memory task roots overlap"[..]);
+        }
+        for task in [&mut first, &mut second] {
+            task.pages.prepare_win32_heap(frames).ok_or(&b"Win32 heap frame unavailable"[..])?;
+            if task.pages.copy_from_user(WIN32_HEAP, &mut [0u8; 4]) {
+                return Err(&b"Win32 heap mapped before allocation"[..]);
+            }
+        }
+        let mut service = crate::file_calls::Unavailable;
+        while !first.finished || !second.finished {
+            for task in [&mut first, &mut second] {
+                if !task.finished {
+                    task.dispatch(timer.as_ref(), &mut service)?;
+                    if task.faulted {
+                        return Err(&b"Win32 memory test faulted"[..]);
+                    }
+                }
+            }
+        }
+        for task in [&mut first, &mut second] {
+            if task.pages.copy_from_user(WIN32_HEAP, &mut [0u8; 4])
+                || task.pages.copy_to_user(WIN32_HEAP, b"X") {
+                return Err(&b"Win32 released heap remained mapped"[..]);
+            }
+        }
+        Ok(root)
+    })();
+    unsafe { frames.rewind(checkpoint) };
+    let root = outcome?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) {
+        return Err(b"Win32 memory frames not reclaimed");
+    }
+    serial::write(b"sysVoid: Win32 virtual allocation protection and release verified; private zeroed reuse and frames reclaimed\r\n");
     Ok(())
 }
