@@ -20,7 +20,7 @@ impl Library {
             Self::Fixture => true,
             Self::Kernel32 => match symbol {
                 pe_imports::Symbol::Name { name, .. } =>
-                    [b"GetCurrentProcessId".as_slice(), b"GetCurrentProcess", b"ExitProcess"].contains(&name),
+                    [b"GetCurrentProcessId".as_slice(), b"GetCurrentProcess", b"ExitProcess", b"VirtualAlloc", b"VirtualFree", b"VirtualProtect"].contains(&name),
                 _ => false,
             },
         }
