@@ -5,6 +5,8 @@ pub mod depth;
 pub mod texture;
 #[path="software_perspective.rs"]
 pub mod perspective;
+#[path="software_clipping.rs"]
+pub mod clipping;
 pub const SIDE:usize=32;
 pub const PIXELS:usize=SIDE*SIDE;
 const SLOTS:usize=4;
@@ -40,6 +42,7 @@ pub enum Command{
     DepthTriangle{target:Handle,vertices:[depth::Vertex;3],program:depth::Program},
     TexturedTriangle{target:Handle,texture:Handle,vertices:[texture::Vertex;3]},
     PerspectiveTriangle{target:Handle,texture:Handle,vertices:[texture::Vertex;3]},
+    ClippedTriangle{target:Handle,texture:Handle,vertices:[texture::Vertex;3]},
 }
 #[derive(Clone,Copy)]
 struct Chain{images:[Handle;2],back:usize,front:Option<usize>}
@@ -108,7 +111,7 @@ impl Device{
         let mut states=core::array::from_fn::<Option<State>,SLOTS,_>(|i|self.resources[i].state);
         // Complete preflight before any resource or fence changes.
         for &cmd in commands{
-            let target=match cmd{Command::Barrier{resource,..}=>resource,Command::Clear{target,..}|Command::Copy{target,..}|Command::Triangle{target,..}|Command::ClearDepth{target,..}|Command::DepthTriangle{target,..}|Command::TexturedTriangle{target,..}|Command::PerspectiveTriangle{target,..}=>target};
+            let target=match cmd{Command::Barrier{resource,..}=>resource,Command::Clear{target,..}|Command::Copy{target,..}|Command::Triangle{target,..}|Command::ClearDepth{target,..}|Command::DepthTriangle{target,..}|Command::TexturedTriangle{target,..}|Command::PerspectiveTriangle{target,..}|Command::ClippedTriangle{target,..}=>target};
             if self.front()==Some(target){return Err(Error::State);}
             match cmd{
                 Command::Barrier{resource,from,to}=>{
@@ -123,6 +126,11 @@ impl Device{
                 Command::Copy{source,target}=>{
                     let s=self.index(source)?;let t=self.index(target)?;
                     if s==t||states[s]!=Some(State::CopySource)||states[t]!=Some(State::CopyDest){return Err(Error::State);}
+                }
+                Command::ClippedTriangle{target,texture,vertices}=>{
+                    let t=self.index(target)?;let s=self.index(texture)?;
+                    if t==s||states[t]!=Some(State::RenderTarget)||states[s]!=Some(State::ShaderRead){return Err(Error::State);}
+                    if !clipping::valid(vertices){return Err(Error::Invalid);}
                 }
                 Command::PerspectiveTriangle{target,texture,vertices}=>{
                     let t=self.index(target)?;let s=self.index(texture)?;
@@ -152,6 +160,10 @@ impl Device{
                 Command::Copy{source,target}=>{
                     let s=self.index(source).unwrap();let t=self.index(target).unwrap();
                     let pixels=self.resources[s].pixels;self.resources[t].pixels=pixels;
+                }
+                Command::ClippedTriangle{target,texture,vertices}=>{
+                    let s=self.index(texture).unwrap();let t=self.index(target).unwrap();let tex=self.resources[s].pixels;
+                    let r=&mut self.resources[t];clipping::raster(&mut r.pixels,&mut r.depth,&tex,vertices);
                 }
                 Command::PerspectiveTriangle{target,texture,vertices}=>{
                     let s=self.index(texture).unwrap();let t=self.index(target).unwrap();let tex=self.resources[s].pixels;
@@ -267,9 +279,25 @@ pub fn qualification_perspective()->Result<[u32;PIXELS]>{
     for y in 0..SIDE{for x in 0..SIDE{if image[y*SIDE+x]!=perspective::expected(x,y){return Err(Error::Invalid);}}}
     d.destroy_chain()?;d.release(t)?;if !d.empty(){return Err(Error::Invalid);}Ok(image)
 }
+pub fn qualification_clipping()->Result<[u32;PIXELS]>{
+    use Command::*;use State::*;
+    let mut d=Device::new(8)?;let t=d.allocate(CopyDest)?;
+    let tex=core::array::from_fn(|i|(i%32)as u32|(((i/32)as u32)<<8)|0x800000);
+    d.upload(t,&tex)?;d.create_chain()?;let h=d.back().ok_or(Error::State)?;
+    let mut invalid=clipping::vertices();invalid[0].x=129;
+    let prefix=Barrier{resource:t,from:CopyDest,to:ShaderRead};
+    let clear=Clear{target:h,color:0x201008};
+    if d.submit(1,&[prefix,clear,ClippedTriangle{target:h,texture:t,vertices:invalid}])!=Err(Error::Invalid)
+        ||d.completed()!=0||d.resources[d.index(h)?].pixels.iter().any(|&p|p!=0){return Err(Error::Invalid);}
+    d.submit(1,&[prefix,clear,ClippedTriangle{target:h,texture:t,vertices:clipping::vertices()},Barrier{resource:h,from:RenderTarget,to:Present}])?;
+    d.flip(1)?;let image=*d.present(h)?;
+    for y in 0..SIDE{for x in 0..SIDE{if image[y*SIDE+x]!=clipping::expected(x,y){return Err(Error::Invalid);}}}
+    d.destroy_chain()?;d.release(t)?;if !d.empty(){return Err(Error::Invalid);}Ok(image)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn clipping_pipeline(){assert!(qualification_clipping().is_ok());}
     #[test]fn perspective_pipeline(){assert!(qualification_perspective().is_ok());}
     #[test]fn texture_swap_pipeline(){assert!(qualification_pipeline().is_ok());}
     #[test]fn depth_pipeline(){assert!(qualification_depth().is_ok());}

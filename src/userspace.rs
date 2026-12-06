@@ -2308,7 +2308,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
                             if let Some(h)=d.front(){
                                 let pixels=d.present(h).map_err(|_| &b"guest front buffer refused"[..])?;
                                 for y in 0..32{for x in 0..32{
-                                    let expected=if first==0x5501{crate::software_gpu::perspective::expected(x,y)}else{crate::software_gpu::texture::expected(x,y)};
+                                    let expected=if first==0x5601{crate::software_gpu::clipping::expected(x,y)}else if first==0x5501{crate::software_gpu::perspective::expected(x,y)}else{crate::software_gpu::texture::expected(x,y)};
                                     if pixels[y*32+x]!=expected{
                                         return Err(&b"guest texture frame mismatch"[..]);
                                     }
@@ -2362,6 +2362,11 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
                 {
                     verify_win32_dxgi_pair(frames,timer_verified,0x5501,include_bytes!("../target/pe-fixture/win32/svperspective.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,Some(texture_frame))?;
                     serial::write(b"sysVoid: two isolated PE perspective clients verified projection and rational texture interpolation\r\n");
+                    #[cfg(feature="virtio-clipping-self-test")]
+                    {
+                        verify_win32_dxgi_pair(frames,timer_verified,0x5601,include_bytes!("../target/pe-fixture/win32/svclip.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,Some(texture_frame))?;
+                        serial::write(b"sysVoid: two isolated PE clipping clients verified partial geometry and perspective texture readback\r\n");
+                    }
                 }
             }
         }

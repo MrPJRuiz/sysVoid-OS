@@ -1,7 +1,7 @@
 name: Graphics device qualification
 on:
   push:
-    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging]
+    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging]
 permissions:
   contents: read
 concurrency:
@@ -55,3 +55,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features virtio-perspective-self-test --target-dir target/virtio-perspective-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-perspective-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-perspective
+      - name: Qualify six-plane clipping and clipped application scanout
+        run: |
+          cargo build --release --locked --offline --features virtio-clipping-self-test --target-dir target/virtio-clipping-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-clipping-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-clipping
