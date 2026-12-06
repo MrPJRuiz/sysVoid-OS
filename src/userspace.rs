@@ -498,6 +498,19 @@ fn install_segments() {
             out("rax") _,
         );
     }
+    // The firmware's old GS selector need not be valid in our new GDT.
+    // This single-core prototype has no kernel GS-relative data.
+    #[cfg(feature = "win32-env-self-test")]
+    unsafe {
+        asm!(
+            "xor eax, eax",
+            "mov gs, ax",
+            "mov ecx, 0xc0000101",
+            "xor edx, edx",
+            "wrmsr",
+            out("eax") _, out("ecx") _, out("edx") _, options(nostack),
+        );
+    }
 }
 
 #[unsafe(no_mangle)]
