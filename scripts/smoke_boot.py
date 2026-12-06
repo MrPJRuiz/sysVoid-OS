@@ -46,7 +46,7 @@ JOURNAL_PUBLISH_FAILURES = {
 }
 FILE_RECOVERY_MODES = ("file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption", "file-syscalls-invalid-recovery-preemption", "file-syscalls-divide-recovery-preemption")
 FILE_CALL_MODES = (*FILE_RECOVERY_MODES,"file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
-MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", *FILE_CALL_MODES)
+MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
@@ -228,7 +228,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -263,7 +263,13 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                         if (b"sysVoid: Win32 read-only file bridge verified; private handles cursors and teardown; frames reclaimed" in output
                                             and b"task 0x0000000000004601 exited with status=0x0000000000004601" in output
                                             and b"task 0x0000000000004602 exited with status=0x0000000000004602" in output):
-                                            return "Win32 read-only file service, ownership and cleanup passed with previous PE and ELF gates"
+                                            if mode == "win32-files":
+                                                return "Win32 read-only file service, ownership and cleanup passed with previous PE and ELF gates"
+                                            if (b"sysVoid: Win32 C drive provisioned flushed remounted and read by isolated PE tasks" in output
+                                                and b"sysVoid: file-call NVMe controller quiesced" in output
+                                                and output.count(b"task 0x0000000000004601 exited with status=0x0000000000004601") == 2
+                                                and output.count(b"task 0x0000000000004602 exited with status=0x0000000000004602") == 2):
+                                                return "Win32 C drive persisted on native NVMe ext4, read by isolated PE guests and controller quiesced"
             elif mode == "pe-relocation":
                 marker = b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified"
                 if marker in output and PE_EXECUTED in output and PE_RECLAIMED in output:
@@ -805,6 +811,16 @@ def smoke(
                             if outside_root_digest(work / "nvme.img") != outside_digest:
                                 raise SystemExit("Filesystem operations changed sectors outside the root partition")
                             verify_ext4_write(work, b"")
+                            if mode == "win32-disk":
+                                partition = work / "ext4-after.img"
+                                extracted = work / "win32-readme.txt"
+                                subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/readme.txt {extracted}", str(partition)], check=True)
+                                if extracted.read_bytes() != b"sysVoid file\n":
+                                    raise SystemExit("C drive content not persisted")
+                                for name in ("windows", "windows/system32", "program files", "programdata", "users", "temp"):
+                                    metadata = subprocess.check_output([ext4_tool("debugfs"), "-R", f'stat "/win32/{name}"', str(partition)])
+                                    if b"Type: directory" not in metadata or b"Mode:  0755" not in metadata:
+                                        raise SystemExit(f"C drive directory missing or wrong mode: {name}")
                         if mode == "ext4-write":
                             verify_ext4_write(work)
                         if mode == "ext4-trim":
@@ -860,6 +876,7 @@ def main() -> None:
     expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
     expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
     expectation.add_argument("--expect-pe-kernel-fault", dest="mode", action="store_const", const="pe-kernel-fault")
+    expectation.add_argument("--expect-win32-disk", dest="mode", action="store_const", const="win32-disk")
     expectation.add_argument("--expect-win32-files", dest="mode", action="store_const", const="win32-files")
     expectation.add_argument("--expect-win32-multi", dest="mode", action="store_const", const="win32-multi")
     expectation.add_argument("--expect-win32-env", dest="mode", action="store_const", const="win32-env")
