@@ -879,6 +879,7 @@ def smoke(
 
         command = [
             qemu, "-machine", "q35,accel=tcg", "-m", "256M",
+            *(["-cpu","max"] if mode=="win32-desktop" else []),
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd",
             *boot_media,
@@ -982,6 +983,8 @@ def smoke(
                             key=desktop_keys.pop(0)
                             qmp({"execute":"human-monitor-command","arguments":{"command-line":f"sendkey {key} 80"}})
                             next_key=now+0.4
+                    if mode=="win32-desktop" and b"sysVoid: file syscall test failed:" in output:
+                        raise SystemExit("Desktop startup failed:\n"+output.decode(errors="replace"))
                     outcome = boot_outcome(output, mode, ext4_damage)
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
                     if mode not in NVME_FAILURE_MODES:
