@@ -175,7 +175,7 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
         print("PASS: independently captured moved, scaled and keyboard-responsive installed PE")
         return
 
-    if mode in ("win32-render","virtio-gpu"):
+    if mode=="win32-render":
         for y in range(32):
             for x in range(32):
                 expected=(32+4*x,16+4*y,128) if x>=4 and y>=4 and x+y<=27 else (8,16,32)
@@ -395,14 +395,14 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                             and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5001,0x5002,0x5101,0x5102))):
                                                                             if mode=="win32-dxgi":
                                                                                 return "DXGI COM software enumeration and D3D12 capability rejection passed with previous disk gates"
-                                                                            if (b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP" in output
+                                                                            if ((b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP" if mode=="win32-render" else b"sysVoid: protected software graphics reference pixels verified before virtual GPU transfer") in output
                                                                                 and b"sysVoid: read-only PCI graphics catalog survived firmware handoff; physical acceleration remains unbound" in output
                                                                                 and b"sysVoid: two isolated PE tasks used private software render ABI with checked command submission pixel readback and cleanup verified" in output
                                                                                 and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5201,0x5202))):
                                                                                 if mode=="win32-render":
                                                                                     return "protected software reference rendering pipeline and framebuffer verified"
                                                                                 if b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified" in output:
-                                                                                    return "virtio GPU fenced 2D transfer and reset plus reference rendering verified"
+                                                                                    return "virtio GPU fenced 2D transfer and reset plus reference pixels verified (headless transport)"
                                                                         if (b"sysVoid: original GUI-subsystem PE rendered client pixels to physical GOP; DC lease and cleanup verified" in output
                                                                             and b"sysVoid: User32 user-mode callbacks and trusted synthetic key pointer delivery verified" in output
                                                                             and b"task 0x0000000000004e01 exited with status=0x0000000000004e01" in output):
@@ -1011,8 +1011,18 @@ def smoke(
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
                     if mode not in NVME_FAILURE_MODES:
                         markers += (TIMER, b"sysVoid: owned kernel stack and boundary canary verified")
+                    if mode=="virtio-gpu":
+                        markers=tuple(m for m in markers if m!=GRAPHICS)
                     if outcome and all(marker in output for marker in markers):
-                        verify_display(process, work / "screen.ppm", mode)
+                        if mode=="virtio-gpu":
+                            # No GOP requirement here: the separate win32-render
+                            # test independently qualifies the software screenshot.
+                            requests=b'{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n'
+                            replies,_=process.communicate(input=requests,timeout=10)
+                            if any("error" in json.loads(line) for line in replies.splitlines()):
+                                raise SystemExit("headless GPU VM shutdown failed")
+                        else:
+                            verify_display(process, work / "screen.ppm", mode)
                         if expected_disk_digest is not None:
                             with (work / "nvme.img").open("rb") as disk:
                                 if hashlib.file_digest(disk, "sha256").digest() != expected_disk_digest:

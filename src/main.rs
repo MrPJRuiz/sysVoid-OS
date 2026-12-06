@@ -331,11 +331,25 @@ fn kernel_main(
             serial::write(b"sysVoid: graphics hardware inventory qualification refused\r\n");halt();
         }
         serial::write(b"sysVoid: read-only PCI graphics catalog survived firmware handoff; physical acceleration remains unbound\r\n");
-        let result=software_gpu::qualification().ok().and_then(|pixels|{
-            if framebuffer.as_mut().is_some_and(|display|display.present_reference(&pixels)){Some(())}else{None}
-        });
-        if result.is_none(){serial::write(b"sysVoid: software graphics reference qualification failed\r\n");halt();}
-        serial::write(b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP\r\n");
+        // Multi-adapter OVMF configurations may provide no usable linear
+        // GOP. The transport fixture is deliberately independent of firmware
+        // display ownership; the separate reference fixture still requires GOP.
+        let pixels=match software_gpu::qualification(){
+            Ok(pixels)=>pixels,
+            Err(_)=>{serial::write(b"sysVoid: software graphics reference qualification failed\r\n");halt();}
+        };
+        #[cfg(not(feature = "virtio-gpu-self-test"))]
+        {
+            if !framebuffer.as_mut().is_some_and(|display|display.present_reference(&pixels)){
+                serial::write(b"sysVoid: software graphics reference GOP failed\r\n");halt();
+            }
+            serial::write(b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP\r\n");
+        }
+        #[cfg(feature = "virtio-gpu-self-test")]
+        {
+            if pixels[0]!=0x201008{halt();}
+            serial::write(b"sysVoid: protected software graphics reference pixels verified before virtual GPU transfer\r\n");
+        }
         #[cfg(feature = "virtio-gpu-self-test")]
         {
             let result=virtio_gpu.ok_or(&b"virtio GPU transport unavailable"[..]).and_then(|t|virtio_gpu::qualify(&mut frames,t));

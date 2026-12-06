@@ -30,11 +30,14 @@ jobs:
           target/graphics-host/pci
       - name: Build guarded graphics device kernel and boot image
         run: |
+          cargo build --release --locked --offline --features win32-render-self-test --target-dir target/win32-render-native
           cargo build --release --locked --offline --features virtio-gpu-self-test --target-dir target/virtio-gpu-native
           cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
       - name: Install QEMU and OVMF
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 ovmf e2fsprogs
+      - name: Independently qualify software reference screenshot on VGA
+        run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-render-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-render
       - name: Native virtual GPU transport, PE rendering and storage qualification
         run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-gpu-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-gpu
