@@ -46,7 +46,7 @@ JOURNAL_PUBLISH_FAILURES = {
 }
 FILE_RECOVERY_MODES = ("file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption", "file-syscalls-invalid-recovery-preemption", "file-syscalls-divide-recovery-preemption")
 FILE_CALL_MODES = (*FILE_RECOVERY_MODES,"file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
-MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", *FILE_CALL_MODES)
+MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
@@ -111,7 +111,7 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
         {"execute": "screendump", "arguments": {"filename": screenshot.name}},
         {"execute": "quit"},
     ]
-    if mode in ("win32-input", "win32-mouse"):
+    if mode in ("win32-input", "win32-mouse", "win32-compositor"):
         commands = commands[1:]  # QMP capabilities were negotiated before sending the key.
     requests = "\n".join(map(json.dumps, commands)).encode() + b"\n"
     output, _ = process.communicate(input=requests, timeout=10)
@@ -129,19 +129,31 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
             raise SystemExit("QEMU screenshot is not 8-bit RGB")
         pixels = ppm.read()
 
-    if mode in ("win32-present", "win32-input", "win32-mouse"):
+    if mode in ("win32-present", "win32-input", "win32-mouse", "win32-compositor"):
         for y in range(76,161):
             for x in range(95,161):
                 expected = (38,52,67)
                 if 96 <= x < 160 and 96 <= y < 160:
                     expected = (0,255,255) if x == y else (255,128,0) if x+y==255 else (0,0,0)
-                if mode in ("win32-input", "win32-mouse") and (x,y)==(96,96):
+                if mode in ("win32-input", "win32-mouse", "win32-compositor") and (x,y)==(96,96):
                     expected = (0,255,0)
-                if mode == "win32-mouse" and (x,y)==(108,106):
+                if mode in ("win32-mouse", "win32-compositor") and (x,y)==(108,106):
                     expected = (255,0,0)
                 at=(y*width+x)*3
                 if pixels[at:at+3] != bytes(expected):
                     raise SystemExit(f"GUI screenshot mismatch at {x},{y}")
+        if mode == "win32-compositor":
+            for y in range(192,232):
+                for x in range(192,232):
+                    expected = (32,40,48)
+                    if 208 <= x < 224 and 208 <= y < 224:
+                        expected = (0,0,255)
+                    if 200 <= x < 216 and 200 <= y < 216:
+                        expected = (255,0,0)
+                    at=(y*width+x)*3
+                    if pixels[at:at+3] != bytes(expected):
+                        raise SystemExit(f"compositor screenshot mismatch at {x},{y}")
+            print("PASS: independently captured two overlapping GUI clients and raised order")
         print("PASS: independently captured original GUI PE client and border pixels")
         return
 
@@ -246,7 +258,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -304,7 +316,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                     and b"task 0x0000000000004702 exited with status=0x0000000000004702" in output):
                                                     if mode == "win32-write":
                                                         return "Win32 private file creation and writing persisted on NVMe; isolation, remount and teardown passed"
-                                                    if (mode in ("win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse")
+                                                    if (mode in ("win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor")
                                                         and b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed" in output
                                                         and b"sysVoid: registry session checkpoint replaced existing hives; invalid update preserved old snapshot" in output
                                                         and b"sysVoid: registry snapshots persisted on NVMe; fresh cache remount and PE restoration verified" in output
@@ -347,7 +359,12 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                                     return "device keyboard event reached a native GUI PE and changed captured pixels"
                                                                                 if (b"sysVoid: GUI received decoded i8042 mouse click and selected focused window" in output
                                                                                     and b"sysVoid: native i8042 mouse click dispatched to GUI PE and responsive framebuffer update verified" in output):
-                                                                                    return "device keyboard and mouse events reached GUI PE and changed captured pixels"
+                                                                                    if mode == "win32-mouse":
+                                                                                        return "device keyboard and mouse events reached GUI PE and changed captured pixels"
+                                                                                    if (b"sysVoid: two isolated GUI PE clients composed with overlap focus and targeted callbacks verified; frames reclaimed" in output
+                                                                                        and b"task 0x0000000000004f01 exited with status=0x0000000000004f01" in output
+                                                                                        and b"task 0x0000000000004f02 exited with status=0x0000000000004f02" in output):
+                                                                                        return "two native GUI clients composed with cross-process focus and targeted callbacks"
             elif mode == "pe-relocation":
                 marker = b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified"
                 if marker in output and PE_EXECUTED in output and PE_RECLAIMED in output:
@@ -877,13 +894,13 @@ def smoke(
                 while time.monotonic() < deadline:
                     if log.exists():
                         output = log.read_bytes()
-                    if mode in ("win32-input", "win32-mouse") and not key_sent and b"sysVoid: GUI keyboard input ready after first presentation" in output:
+                    if mode in ("win32-input", "win32-mouse", "win32-compositor") and not key_sent and b"sysVoid: GUI keyboard input ready after first presentation" in output:
                         commands = [{"execute":"qmp_capabilities"}, {"execute":"human-monitor-command","arguments":{"command-line":"sendkey b"}}]
                         assert process.stdin is not None
                         process.stdin.write(("\n".join(map(json.dumps,commands))+"\n").encode())
                         process.stdin.flush()
                         key_sent = True
-                    if mode == "win32-mouse" and not mouse_sent and b"sysVoid: GUI mouse input ready after keyboard update" in output:
+                    if mode in ("win32-mouse", "win32-compositor") and not mouse_sent and b"sysVoid: GUI mouse input ready after keyboard update" in output:
                         commands = [{"execute":"human-monitor-command","arguments":{"command-line":"mouse_move 8 6"}},{"execute":"human-monitor-command","arguments":{"command-line":"mouse_button 1"}}]
                         assert process.stdin is not None
                         process.stdin.write(("\n".join(map(json.dumps,commands))+"\n").encode())
@@ -903,7 +920,7 @@ def smoke(
                             if outside_root_digest(work / "nvme.img") != outside_digest:
                                 raise SystemExit("Filesystem operations changed sectors outside the root partition")
                             verify_ext4_write(work, b"")
-                            if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse"):
+                            if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor"):
                                 partition = work / "ext4-after.img"
                                 extracted = work / "win32-readme.txt"
                                 subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/readme.txt {extracted}", str(partition)], check=True)
@@ -913,7 +930,7 @@ def smoke(
                                     metadata = subprocess.check_output([ext4_tool("debugfs"), "-R", f'stat "/win32/{name}"', str(partition)])
                                     if b"Type: directory" not in metadata or b"Mode:  0755" not in metadata:
                                         raise SystemExit(f"C drive directory missing or wrong mode: {name}")
-                            if mode in ("win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse"):
+                            if mode in ("win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor"):
                                 for user, pid in ((1, 0x4701), (2, 0x4702)):
                                     extracted = work / f"win32-user{user}.bin"
                                     subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/users/user{user}/app/data.bin {extracted}", str(partition)], check=True)
@@ -935,7 +952,7 @@ def smoke(
                                     expected += struct.pack("<HHIH", 2, 3, 4, 4) + b"pid" + struct.pack("<I",0x4801+i)
                                     if raw[24:] != expected:
                                         raise SystemExit("registry snapshot persisted wrong content")
-                            if mode in ("win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse"):
+                            if mode in ("win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor"):
                                 for name in ("parent", "child"):
                                     extracted = work / f"installed-{name}.exe"
                                     path = f"/win32/program files/sysvoid/{name}.exe"
@@ -1002,6 +1019,7 @@ def main() -> None:
     expectation.add_argument("--expect-win32-registry", dest="mode", action="store_const", const="win32-registry")
     expectation.add_argument("--expect-win32-write", dest="mode", action="store_const", const="win32-write")
     expectation.add_argument("--expect-win32-disk", dest="mode", action="store_const", const="win32-disk")
+    expectation.add_argument("--expect-win32-compositor", dest="mode", action="store_const", const="win32-compositor")
     expectation.add_argument("--expect-win32-mouse", dest="mode", action="store_const", const="win32-mouse")
     expectation.add_argument("--expect-win32-input", dest="mode", action="store_const", const="win32-input")
     expectation.add_argument("--expect-win32-present", dest="mode", action="store_const", const="win32-present")

@@ -178,6 +178,21 @@ impl Framebuffer {
         }
         true
     }
+    #[cfg(feature = "win32-compositor-self-test")]
+    pub fn present_scene(&mut self,scene:&crate::win32_compositor::Scene,surfaces:[&[u32];2])->bool{
+        use crate::win32_compositor::{X,Y,SIZE};
+        if X+SIZE>self.width||Y+SIZE>self.height{return false;}
+        // Validate all source pixels before touching the display.
+        for y in Y..Y+SIZE{for x in X..X+SIZE{if scene.sample(x,y,surfaces).is_none(){return false;}}}
+        for y in Y..Y+SIZE{for x in X..X+SIZE{
+            let color=scene.sample(x,y,surfaces).unwrap();
+            let expected=self.pixel([color as u8,(color>>8)as u8,(color>>16)as u8]);
+            let p=self.base.wrapping_add(y*self.stride+x);
+            unsafe{p.write_volatile(expected);}
+            if unsafe{p.read_volatile()}&0xffffff!=expected&0xffffff{return false;}
+        }}
+        true
+    }
     fn pixel(&self, [red, green, blue]: [u8; 3]) -> u32 {
         let bytes = if self.blue_first {
             [blue, green, red, 0]

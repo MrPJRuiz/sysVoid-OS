@@ -2058,3 +2058,96 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
     serial::write(b"sysVoid: original GUI-subsystem PE rendered client pixels to physical GOP; DC lease and cleanup verified\r\n");
     Ok(())
 }
+
+#[cfg(feature = "win32-compositor-self-test")]
+pub fn verify_win32_compositor(frames:&mut FrameAllocator,timer_verified:bool,display:&mut crate::framebuffer::Framebuffer)->Result<(),&'static [u8]>{
+    use crate::{win32_env::{Blocks,TEB},win32_compositor::{Scene,Layer}};
+    const E:&[u8]=include_bytes!("../target/pe-fixture/win32/compositor.exe");
+    const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    const U:&[u8]=include_bytes!("../target/pe-fixture/win32/User32.dll");
+    const G:&[u8]=include_bytes!("../target/pe-fixture/win32/Gdi32.dll");
+    let mut e=[0;12288];let mut k=[0;12288];let mut u=[0;12288];let mut g=[0;12288];
+    let plan=crate::pe_gui_process::Plan::fixed(E,K,U,G,&mut e,&mut k,&mut u,&mut g).map_err(|_| &b"compositor PE plan refused"[..])?;
+    let layout=plan.layout().map_err(|_| &b"compositor layout refused"[..])?;
+    let a=Blocks::new(0x4f01,0x7f8000010000).ok_or(&b"compositor environment A refused"[..])?;
+    let b=Blocks::new(0x4f02,0x7f8000010000).ok_or(&b"compositor environment B refused"[..])?;
+    let la=a.layout(&layout).ok_or(&b"compositor layout A refused"[..])?;
+    let lb=b.layout(&layout).ok_or(&b"compositor layout B refused"[..])?;
+    let timer=SliceTimer::after_probe(timer_verified);let gs=read_gs_base();let checkpoint=frames.checkpoint();
+    let result=(||{
+        let mut a=Task::new(frames,&la,0x4f01,0x4f00,timer.is_some(),false).ok_or(&b"compositor task A refused"[..])?;
+        let mut b=Task::new(frames,&lb,0x4f02,0x4f01,timer.is_some(),false).ok_or(&b"compositor task B refused"[..])?;
+        let root=a.pages.root_address();
+        if root==b.pages.root_address(){return Err(&b"compositor roots overlap"[..]);}
+        let (start,end)=plan.code_range().ok_or(&b"compositor code refused"[..])?;
+        for task in [&mut a,&mut b]{
+            task.context.gs_base=TEB as u64;
+            let mut windows=crate::win32_user32::Windows::new(task.id as u32);
+            windows.enable_callbacks(start,end).map_err(|_| &b"compositor callbacks refused"[..])?;
+            task.windows=Some(windows);
+            task.graphics=Some(crate::win32_gdi32::Graphics::new(task.id as u32));
+        }
+        let mut service=crate::file_calls::Unavailable;
+        // Stop each client at the first released surface until both are ready.
+        for _ in 0..4096{
+            for task in [&mut a,&mut b]{
+                if task.graphics.as_ref().unwrap().present().is_none(){
+                    task.dispatch(timer.as_ref(),&mut service)?;
+                }
+                if task.finished||task.faulted||read_gs_base()!=gs{return Err(&b"compositor client terminated before presentation"[..]);}
+            }
+            if a.graphics.as_ref().unwrap().present().is_some()&&b.graphics.as_ref().unwrap().present().is_some(){break;}
+        }
+        fn layer(task:&Task,position:usize,color:u32)->Result<Layer,&'static [u8]>{
+            let (hwnd,w,h,pixels)=task.graphics.as_ref().unwrap().present().ok_or(&b"compositor surface missing"[..])?;
+            let (x,y,width,height,visible)=task.windows.as_ref().unwrap().view(hwnd).map_err(|_| &b"compositor window refused"[..])?;
+            if (x,y,width,height,w,h,visible)!=(position,position,16,16,16,16,true){return Err(b"compositor geometry mismatch");}
+            for yy in 0..64{for xx in 0..64{
+                if pixels[yy*64+xx]!=if xx<16&&yy<16{color}else{0}{return Err(b"compositor private pixel mismatch");}
+            }}
+            Ok(Layer{owner:task.id,hwnd,x,y,w,h})
+        }
+        let al=layer(&a,200,0xff)?;let bl=layer(&b,208,0xff0000)?;
+        let mut scene=Scene::new([al,bl]).ok_or(&b"compositor scene refused"[..])?;
+        // Initial overlap is blue, as B is on top.
+        {
+            let pixels=[a.graphics.as_ref().unwrap().present().unwrap().3,b.graphics.as_ref().unwrap().present().unwrap().3];
+            if scene.sample(210,210,pixels)!=Some(0xff0000)||!display.present_scene(&scene,pixels){return Err(&b"compositor initial output failed"[..]);}
+        }
+        // Cross-process targeting: B receives the overlap click, then A is
+        // raised by a click in its exposed region. Only A receives the key.
+        if scene.click(210,210,|l|l==bl&&b.windows.as_mut().unwrap().route_click(210,210)==Ok(Some(l.hwnd)))!=Some(bl){
+            return Err(&b"compositor topmost delivery failed"[..]);
+        }
+        if scene.click(201,201,|l|l==al&&a.windows.as_mut().unwrap().route_click(201,201)==Ok(Some(l.hwnd)))!=Some(al)||scene.focus()!=Some(al){
+            return Err(&b"compositor raise or focus failed"[..]);
+        }
+        if a.windows.as_mut().unwrap().key_down(al.hwnd,67)!=Ok(1){return Err(&b"compositor focused key failed"[..]);}
+        {
+            let pixels=[a.graphics.as_ref().unwrap().present().unwrap().3,b.graphics.as_ref().unwrap().present().unwrap().3];
+            if scene.sample(210,210,pixels)!=Some(0xff)||scene.sample(223,223,pixels)!=Some(0xff0000)
+                ||!display.present_scene(&scene,pixels){return Err(&b"compositor raised output failed"[..]);}
+        }
+        // Retain the last composed framebuffer only for independent screenshot
+        // verification. All actual windows and surface allocations are cleared.
+        for _ in 0..1024{
+            for task in [&mut a,&mut b]{
+                if !task.finished{task.dispatch(timer.as_ref(),&mut service)?;}
+                if task.faulted||read_gs_base()!=gs{return Err(&b"compositor client fault"[..]);}
+            }
+            if a.finished&&b.finished{
+                for task in [&a,&b]{
+                    if !task.windows.as_ref().unwrap().empty()||!task.graphics.as_ref().unwrap().empty(){return Err(&b"compositor cleanup failed"[..]);}
+                }
+                return Ok(root);
+            }
+        }
+        Err(&b"compositor client budget exhausted"[..])
+    })();
+    unsafe{frames.rewind(checkpoint);}
+    let root=result?;let checkpoint=frames.checkpoint();let reused=frames.allocate().map(|f|f.address());
+    unsafe{frames.rewind(checkpoint);}
+    if reused!=Some(root){return Err(b"compositor frames not reclaimed");}
+    serial::write(b"sysVoid: two isolated GUI PE clients composed with overlap focus and targeted callbacks verified; frames reclaimed\r\n");
+    Ok(())
+}

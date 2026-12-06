@@ -134,3 +134,11 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-mouse-self-test --target-dir target/win32-mouse-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-mouse-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-mouse
+      - name: Test two-client compositor ordering and focus
+        run: |
+          rustc --edition=2024 --test src/win32_compositor.rs --target x86_64-unknown-linux-gnu -o target/registry-host/compositor-tests
+          target/registry-host/compositor-tests
+      - name: Verify two isolated GUI processes and composited screenshot
+        run: |
+          cargo build --release --locked --offline --features win32-compositor-self-test --target-dir target/win32-compositor-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-compositor-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-compositor
