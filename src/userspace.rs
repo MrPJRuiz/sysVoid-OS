@@ -1201,7 +1201,7 @@ fn verify_win32_env(
         }
         for task in [&mut first, &mut second] {
             task.context.gs_base = TEB as u64;
-            if !task.pages.copy_to_user(PEB as u64 + 0x20, &[0; 8]) {
+            if !task.pages.copy_to_user(PEB as u64 + 0xff0, &[0; 8]) {
                 return Err(&b"Win32 env PEB not writable"[..]);
             }
         }
@@ -1218,7 +1218,7 @@ fn verify_win32_env(
         }
         for task in [&mut first, &mut second] {
             let mut bytes = [0; 8];
-            if !task.pages.copy_from_user(PEB as u64 + 0x20, &mut bytes)
+            if !task.pages.copy_from_user(PEB as u64 + 0xff0, &mut bytes)
                 || u64::from_le_bytes(bytes) != task.id
                 || task.read_last_error()? != task.id as u32 {
                 return Err(&b"Win32 env private metadata mismatch"[..]);
