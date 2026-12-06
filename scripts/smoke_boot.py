@@ -278,7 +278,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                 if (b"sysVoid: Win32 private directory creation exclusive file writes and remount readback verified" in output
                                                     and b"task 0x0000000000004701 exited with status=0x0000000000004701" in output
                                                     and b"task 0x0000000000004702 exited with status=0x0000000000004702" in output):
-                                                    if mode in ("win32-write", "win32-registry-disk"):
+                                                    if mode == "win32-write":
                                                         return "Win32 private file creation and writing persisted on NVMe; isolation, remount and teardown passed"
                                                     if (mode == "win32-registry-disk"
                                                         and b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed" in output
@@ -839,7 +839,7 @@ def smoke(
                                     metadata = subprocess.check_output([ext4_tool("debugfs"), "-R", f'stat "/win32/{name}"', str(partition)])
                                     if b"Type: directory" not in metadata or b"Mode:  0755" not in metadata:
                                         raise SystemExit(f"C drive directory missing or wrong mode: {name}")
-                            if mode == "win32-write":
+                            if mode in ("win32-write", "win32-registry-disk"):
                                 for user, pid in ((1, 0x4701), (2, 0x4702)):
                                     extracted = work / f"win32-user{user}.bin"
                                     subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/users/user{user}/app/data.bin {extracted}", str(partition)], check=True)
