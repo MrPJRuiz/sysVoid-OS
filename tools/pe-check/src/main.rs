@@ -3,6 +3,9 @@ mod load_layout;
 #[cfg(test)]
 #[path = "../../../src/pe_binding.rs"]
 mod pe_binding;
+#[cfg(test)]
+#[path = "../../../src/pe_pair_process.rs"]
+mod pe_pair_process;
 #[path = "../../../src/pe.rs"]
 mod pe;
 #[path = "../../../src/pe_exports.rs"]
