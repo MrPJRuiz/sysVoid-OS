@@ -1672,6 +1672,38 @@ fn verify_win32_disk(
         serial::write(b"sysVoid: registry session checkpoint replaced existing hives; invalid update preserved old snapshot\r\n");
         serial::write(b"sysVoid: registry snapshots persisted on NVMe; fresh cache remount and PE restoration verified\r\n");
     }
+    #[cfg(feature = "win32-install-self-test")]
+    {
+        use crate::win32_install as installer;
+        {
+            let mut fs=ext4::write::Filesystem::open(&mut cached)?;
+            {
+                let mut mount=crate::access::Mount::new(&mut fs,false);
+                installer::install(&mut mount,NOW)?;
+                if installer::install(&mut mount,NOW).is_ok(){return Err(b"installer replaced existing bundle");}
+                for uid in [1000,1001]{
+                    let credentials=crate::access::Credentials::new(uid,uid,&[],0o077)?;
+                    let mut guest=mount.access(&credentials);
+                    if guest.write_at(installer::PARENT_PATH,0,b"X",NOW).is_ok()
+                        || guest.remove(installer::CHILD_PATH,NOW).is_ok(){
+                        return Err(b"unprivileged install mutation accepted");
+                    }
+                }
+            }
+            fs.sync()?;
+        }
+        drop(cached);
+        cached=crate::block_cache::Cached::new(&mut device);
+        let mut parent=[0;installer::MAX_EXE];
+        let mut child=[0;installer::MAX_EXE];
+        let (pn,cn)={
+            let mut fs=ext4::write::Filesystem::open_read_only(&mut cached)?;
+            let mut mount=crate::access::Mount::new(&mut fs,true);
+            installer::load(&mut mount,&mut parent,&mut child)?
+        };
+        crate::userspace::run_win32_spawn(frames,timer,&parent[..pn],&child[..cn])?;
+        serial::write(b"sysVoid: protected PE bundle installed persisted and executed from NVMe bytes\r\n");
+    }
     drop(cached);
     check_scratch(io, scratch, &[0x69; 512])?;
     serial::write(b"sysVoid: Win32 C drive provisioned flushed remounted and read by isolated PE tasks\r\n");

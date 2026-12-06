@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -94,3 +94,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-spawn-self-test --target-dir target/win32-spawn-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-spawn-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-spawn
+      - name: Install and execute original Win32 package from protected NVMe storage
+        run: |
+          cargo build --release --locked --offline --features win32-install-self-test --target-dir target/win32-install-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-install-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-install

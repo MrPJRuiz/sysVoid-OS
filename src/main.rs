@@ -140,6 +140,8 @@ mod win32_env;
 mod win32_files;
 #[cfg(all(feature = "win32-spawn-self-test", not(feature = "exception-self-test")))]
 mod win32_spawn;
+#[cfg(all(feature = "win32-install-self-test", not(feature = "exception-self-test")))]
+mod win32_install;
 #[cfg(all(any(feature = "win32-registry-self-test", feature = "registry-editor-preview"), not(feature = "exception-self-test")))]
 mod win32_registry;
 #[cfg(all(feature = "registry-editor-preview", not(feature = "exception-self-test")))]

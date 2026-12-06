@@ -1618,15 +1618,20 @@ pub fn run_registry_probe(frames: &mut FrameAllocator,timer_verified: bool,
 
 #[cfg(feature = "win32-spawn-self-test")]
 fn verify_win32_spawn(frames:&mut FrameAllocator,timer_verified:bool)->Result<(),&'static [u8]>{
+    run_win32_spawn(frames,timer_verified,
+        include_bytes!("../target/pe-fixture/win32/spawn-parent.exe"),
+        include_bytes!("../target/pe-fixture/win32/spawn-child.exe"))
+}
+
+#[cfg(feature = "win32-spawn-self-test")]
+pub fn run_win32_spawn(frames:&mut FrameAllocator,timer_verified:bool,p_bytes:&[u8],c_bytes:&[u8])->Result<(),&'static [u8]>{
     use crate::win32_spawn::{Fixture,PARENT,CHILD};
     use crate::win32_env::{Blocks,TEB,PEB};
-    const P:&[u8]=include_bytes!("../target/pe-fixture/win32/spawn-parent.exe");
-    const C:&[u8]=include_bytes!("../target/pe-fixture/win32/spawn-child.exe");
     const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
     let mut pe=[0;12288];let mut ce=[0;12288];let mut pd=[0;12288];let mut cd=[0;12288];
-    let parent=crate::pe_pair_process::Plan::fixed_selected(crate::pe_binding::Library::Kernel32,P,K,&mut pe,&mut pd)
+    let parent=crate::pe_pair_process::Plan::fixed_selected(crate::pe_binding::Library::Kernel32,p_bytes,K,&mut pe,&mut pd)
         .map_err(|_| &b"spawn parent pair refused"[..])?;
-    let child=crate::pe_pair_process::Plan::fixed_selected(crate::pe_binding::Library::Kernel32,C,K,&mut ce,&mut cd)
+    let child=crate::pe_pair_process::Plan::fixed_selected(crate::pe_binding::Library::Kernel32,c_bytes,K,&mut ce,&mut cd)
         .map_err(|_| &b"spawn child pair refused"[..])?;
     let pl=parent.layout().map_err(|_| &b"spawn parent layout refused"[..])?;
     let cl=child.layout().map_err(|_| &b"spawn child layout refused"[..])?;
