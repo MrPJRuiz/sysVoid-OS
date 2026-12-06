@@ -729,7 +729,7 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         #[cfg(feature = "win32-dynamic-self-test")]
         57..=60 => 13,
         #[cfg(feature = "win32-user32-self-test")]
-        61..=68 => 14,
+        61..=68 | 77..=79 => 14,
         #[cfg(feature = "win32-gdi32-self-test")]
         69..=76 => 15,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
@@ -1846,6 +1846,7 @@ fn verify_win32_user32(frames:&mut FrameAllocator,timer_verified:bool)->Result<(
     let root=outcome?;let checkpoint=frames.checkpoint();let reused=frames.allocate().map(|f|f.address());
     unsafe{frames.rewind(checkpoint);}
     if reused!=Some(root){return Err(b"User32 frames not reclaimed");}
+    serial::write(b"sysVoid: User32 private message queues filtering quit and cleanup verified\r\n");
     serial::write(b"sysVoid: original User32 window objects titles visibility geometry and ownership verified; frames reclaimed\r\n");
     Ok(())
 }

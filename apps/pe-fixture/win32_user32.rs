@@ -7,7 +7,7 @@ sysvoid_user32_entry:
     push rbx
     push rsi
     push r12
-    sub rsp,192
+    sub rsp,256
     call qword ptr [rip+__imp_GetCurrentProcessId]
     mov r12d,eax
     mov qword ptr [rsp+32],20
@@ -98,6 +98,87 @@ sysvoid_user32_entry:
     jne 9f
     cmp dword ptr [rsp+128],0x00440043
     jne 9f
+    // Queue a private application message, then inspect and remove it.
+    mov rcx,rbx
+    mov edx,0x8001
+    mov r8d,0x12345678
+    mov r9d,0x11223344
+    call qword ptr [rip+__imp_PostMessageW]
+    cmp eax,1
+    jne 9f
+    mov rcx,rbx
+    mov edx,0x100
+    xor r8d,r8d
+    xor r9d,r9d
+    call qword ptr [rip+__imp_PostMessageW]
+    test eax,eax
+    jnz 9f
+    mov ecx,1
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],1
+    call qword ptr [rip+__imp_PeekMessageW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,998
+    jne 9f
+    lea rcx,[rsp+160]
+    mov rdx,rbx
+    mov r8d,0x8002
+    mov r9d,0x8002
+    call qword ptr [rip+__imp_PeekMessageW]
+    test eax,eax
+    jnz 9f
+    lea rcx,[rsp+160]
+    mov rdx,rbx
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    call qword ptr [rip+__imp_PeekMessageW]
+    cmp eax,1
+    jne 9f
+    cmp [rsp+160],rbx
+    jne 9f
+    cmp dword ptr [rsp+168],0x8001
+    jne 9f
+    cmp qword ptr [rsp+176],0x12345678
+    jne 9f
+    cmp qword ptr [rsp+184],0x11223344
+    jne 9f
+    lea rcx,[rsp+160]
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],1
+    call qword ptr [rip+__imp_PeekMessageW]
+    cmp eax,1
+    jne 9f
+    lea rcx,[rsp+160]
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    call qword ptr [rip+__imp_PeekMessageW]
+    test eax,eax
+    jnz 9f
+    mov ecx,42
+    call qword ptr [rip+__imp_PostQuitMessage]
+    lea rcx,[rsp+160]
+    mov rdx,-1
+    mov r8d,0x8001
+    mov r9d,0x8001
+    call qword ptr [rip+__imp_PeekMessageW]
+    cmp eax,1
+    jne 9f
+    cmp qword ptr [rsp+160],0
+    jne 9f
+    cmp dword ptr [rsp+168],0x12
+    jne 9f
+    cmp qword ptr [rsp+176],42
+    jne 9f
+    // Restore the ShowWindow argument tail before subsequent CreateWindowExW.
+    mov qword ptr [rsp+32],20
     mov rcx,rbx
     xor edx,edx
     call qword ptr [rip+__imp_ShowWindow]

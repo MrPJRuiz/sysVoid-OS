@@ -308,6 +308,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                 if mode == "win32-dynamic":
                                                                     return "runtime DLL mapping and unloading passed with persistent package and registry gates"
                                                                 if (b"sysVoid: original User32 window objects titles visibility geometry and ownership verified; frames reclaimed" in output
+                                                                    and b"sysVoid: User32 private message queues filtering quit and cleanup verified" in output
                                                                     and b"task 0x0000000000004c01 exited with status=0x0000000000004c01" in output
                                                                     and b"task 0x0000000000004c02 exited with status=0x0000000000004c02" in output):
                                                                     if mode == "win32-user32":

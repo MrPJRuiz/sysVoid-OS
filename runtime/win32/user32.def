@@ -8,3 +8,6 @@ EXPORTS
     GetClientRect=sysvoid_GetClientRect
     ShowWindow=sysvoid_ShowWindow
     IsWindowVisible=sysvoid_IsWindowVisible
+    PostMessageW=sysvoid_PostMessageW
+    PeekMessageW=sysvoid_PeekMessageW
+    PostQuitMessage=sysvoid_PostQuitMessage

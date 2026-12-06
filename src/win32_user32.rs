@@ -8,7 +8,23 @@ const TAG:u64=0x5357_0000_0000_0000;
 struct Window {title:[u16;TITLE],len:usize,width:u32,height:u32,visible:bool}
 #[derive(Clone,Copy)]
 struct Slot {generation:u16,window:Option<Window>}
-pub struct Windows {owner:u32,slots:[Slot;MAX]}
+const QUEUE:usize=16;
+const WM_QUIT:u32=0x12;
+#[derive(Clone,Copy)]
+struct Message{hwnd:u64,id:u32,wparam:u64,lparam:u64}
+impl Message{
+    const EMPTY:Self=Self{hwnd:0,id:0,wparam:0,lparam:0};
+    fn encode(self)->[u8;48]{
+        let mut raw=[0;48];
+        raw[..8].copy_from_slice(&self.hwnd.to_le_bytes());
+        raw[8..12].copy_from_slice(&self.id.to_le_bytes());
+        raw[16..24].copy_from_slice(&self.wparam.to_le_bytes());
+        raw[24..32].copy_from_slice(&self.lparam.to_le_bytes());
+        // Timestamp and cursor coordinates remain zero in this experiment.
+        raw
+    }
+}
+pub struct Windows {owner:u32,slots:[Slot;MAX],queue:[Message;QUEUE],count:usize,quit:Option<u32>}
 fn wide(mem:&impl UserMemory,ptr:u64,out:&mut [u16])->Result<usize>{
     if ptr==0{return Err(998);}
     for (i,u) in out.iter_mut().enumerate(){
@@ -23,7 +39,7 @@ fn wide(mem:&impl UserMemory,ptr:u64,out:&mut [u16])->Result<usize>{
     Err(87)
 }
 impl Windows {
-    pub fn new(owner:u32)->Self{Self{owner,slots:[Slot{generation:0,window:None};MAX]}}
+    pub fn new(owner:u32)->Self{Self{owner,slots:[Slot{generation:0,window:None};MAX],queue:[Message::EMPTY;QUEUE],count:0,quit:None}}
     fn token(&self,index:usize)->u64{TAG|(u64::from(self.owner)<<16)|(u64::from(self.slots[index].generation)<<3)|(index as u64+1)}
     fn index(&self,handle:u64)->Result<usize>{
         let i=((handle&7)as usize).checked_sub(1).ok_or(1400u32)?;
@@ -43,8 +59,57 @@ impl Windows {
     fn window_mut(&mut self,handle:u64)->Result<&mut Window>{
         let i=self.index(handle)?;Ok(self.slots[i].window.as_mut().unwrap())
     }
-    pub fn clear(&mut self){for slot in &mut self.slots{slot.window=None;}}
-    pub fn empty(&self)->bool{self.slots.iter().all(|s|s.window.is_none())}
+    fn remove_message(&mut self,index:usize){
+        self.queue.copy_within(index+1..self.count,index);
+        self.count-=1;
+        self.queue[self.count]=Message::EMPTY;
+    }
+    fn destroy(&mut self,handle:u64)->Result<u64>{
+        let i=self.index(handle)?;
+        self.slots[i].window=None;
+        let mut index=0;
+        while index<self.count{
+            if self.queue[index].hwnd==handle{self.remove_message(index);}else{index+=1;}
+        }
+        Ok(1)
+    }
+    fn post(&mut self,hwnd:u64,id:u32,wparam:u64,lparam:u64)->Result<u64>{
+        self.index(hwnd)?;
+        // No system, input, pointer-bearing or foreign-process messages.
+        if !(0x8000..=0xbfff).contains(&id){return Err(50);}
+        if self.count==QUEUE{return Err(1816);}
+        self.queue[self.count]=Message{hwnd,id,wparam,lparam};
+        self.count+=1;
+        Ok(1)
+    }
+    fn peek(&mut self,mem:&mut impl UserMemory,args:[u64;5])->Result<u64>{
+        let [out,hwnd,first,last,tail]=args;
+        let mut flags=[0;8];
+        if !mem.copy_in(tail,&mut flags){return Err(998);}
+        let remove=u64::from_le_bytes(flags) as u32;
+        if !matches!(remove,0|1){return Err(87);}
+        if hwnd!=0 && hwnd!=u64::MAX{self.index(hwnd)?;}
+        let (first,last)=(first as u32,last as u32);
+        if first>last || last>0xffff{return Err(87);}
+        let index=self.queue[..self.count].iter().position(|m|
+            hwnd!=u64::MAX && (hwnd==0||m.hwnd==hwnd)
+            && ((first==0&&last==0)||(first..=last).contains(&m.id)));
+        let (message,is_quit)=if let Some(i)=index{(self.queue[i],false)}
+            else if let Some(code)=self.quit.filter(|_|hwnd==0||hwnd==u64::MAX){
+                (Message{hwnd:0,id:WM_QUIT,wparam:u64::from(code),lparam:0},true)
+            }else{return Ok(0);};
+        // A failed guest write leaves the queue and quit state unchanged.
+        if out==0||!mem.copy_out(out,&message.encode()){return Err(998);}
+        if remove==1{
+            if is_quit{self.quit=None;}else{self.remove_message(index.unwrap());}
+        }
+        Ok(1)
+    }
+    pub fn clear(&mut self){
+        for slot in &mut self.slots{slot.window=None;}
+        self.queue.fill(Message::EMPTY);self.count=0;self.quit=None;
+    }
+    pub fn empty(&self)->bool{self.slots.iter().all(|s|s.window.is_none())&&self.count==0&&self.quit.is_none()}
     pub fn call(&mut self,mem:&mut impl UserMemory,op:u64,args:[u64;5])->Result<u64>{
         let [a,b,c,d,tail]=args;
         match op{
@@ -60,7 +125,7 @@ impl Windows {
                 let mut title=[0;TITLE];let n=if c==0{0}else{wide(mem,c,&mut title)?};
                 self.create(&title[..n],q(2)as u32,q(3)as u32,d as u32==0x90000000)
             }
-            62=>{let i=self.index(a)?;self.slots[i].window=None;Ok(1)}
+            62=>self.destroy(a),
             63=>Ok(u64::from(self.index(a).is_ok())),
             64=>{
                 self.index(a)?;
@@ -90,6 +155,9 @@ impl Windows {
                 let w=self.window_mut(a)?;let old=w.visible;w.visible=b as u32==5;Ok(u64::from(old))
             }
             68=>Ok(u64::from(self.window(a)?.visible)),
+            77=>self.post(a,b as u32,c,d),
+            78=>self.peek(mem,args),
+            79=>{self.quit=Some(a as u32);Ok(0)},
             _=>Err(87),
         }
     }
@@ -102,6 +170,39 @@ mod tests{
         fn validate(&self,a:u64,n:usize,_:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=256)}
         fn copy_in(&self,a:u64,out:&mut [u8])->bool{if !self.validate(a,out.len(),false){return false;}out.copy_from_slice(&self.0[a as usize..a as usize+out.len()]);true}
         fn copy_out(&mut self,a:u64,bytes:&[u8])->bool{if !self.validate(a,bytes.len(),true){return false;}self.0[a as usize..a as usize+bytes.len()].copy_from_slice(bytes);true}
+    }
+    #[test]
+    fn queue_filtering_capacity_and_failed_copy_are_transactional(){
+        let mut a=Windows::new(1);let mut b=Windows::new(2);let mut m=Memory([0;256]);
+        let h=a.create(&[],20,20,false).unwrap();
+        let h2=a.create(&[],20,20,false).unwrap();
+        let foreign=b.create(&[],20,20,false).unwrap();
+        assert_eq!(a.post(foreign,0x8001,1,2),Err(1400));
+        assert_eq!(a.post(h,0x100,1,2),Err(50));
+        a.post(h,0x8001,1,2).unwrap();
+        a.post(h2,0x8002,3,4).unwrap();
+        m.copy_out(16,&1u64.to_le_bytes());
+        assert_eq!(a.peek(&mut m,[250,0,0,0,16]),Err(998));
+        assert_eq!(a.count,2);
+        assert_eq!(a.peek(&mut m,[32,0,0x8002,0x8002,16]),Ok(1));
+        assert_eq!(&m.0[32..40],&h2.to_le_bytes());
+        assert_eq!(&m.0[40..44],&0x8002u32.to_le_bytes());
+        assert_eq!(&m.0[48..56],&3u64.to_le_bytes());
+        assert_eq!(a.count,1);
+        m.copy_out(16,&0u64.to_le_bytes());
+        assert_eq!(a.peek(&mut m,[32,h,0,0,16]),Ok(1));
+        assert_eq!(a.count,1);
+        for _ in 1..QUEUE{a.post(h,0x8001,1,2).unwrap();}
+        assert_eq!(a.post(h,0x8001,1,2),Err(1816));
+        a.call(&mut m,79,[42,0,0,0,0]).unwrap();
+        a.destroy(h).unwrap();
+        assert_eq!(a.count,0);
+        m.copy_out(16,&1u64.to_le_bytes());
+        assert_eq!(a.peek(&mut m,[32,0,0x8002,0x8002,16]),Ok(1));
+        assert_eq!(&m.0[40..44],&WM_QUIT.to_le_bytes());
+        assert_eq!(&m.0[48..56],&42u64.to_le_bytes());
+        assert_eq!(a.peek(&mut m,[32,0,0,0,16]),Ok(0));
+        a.clear();assert!(a.empty());
     }
     #[test]
     fn owner_generation_and_bounded_window_lifecycle(){
