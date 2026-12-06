@@ -40,3 +40,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features pe-pair-fault-self-test --target-dir target/pe-pair-fault-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/pe-pair-fault-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-pe-pair-fault
+      - name: Build and verify original Win32 process API subset
+        run: |
+          cargo build --release --locked --offline --features win32-process-self-test --target-dir target/win32-process-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-process-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-process
