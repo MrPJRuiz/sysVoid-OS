@@ -19,6 +19,7 @@ pe-fault-recovery-self-test = ["pe-execution-self-test", "user-page-fault-recove
 pe-kernel-fault-self-test = ["pe-fault-recovery-self-test"]
 pe-execution-self-test = ["pe-self-test"]
 pe-pair-execution-self-test = ["pe-execution-self-test", "pe-exports-self-test"]
+pe-pair-fault-self-test = ["pe-pair-execution-self-test", "user-fault-recovery"]
 pe-nx-self-test = ["pe-execution-self-test"]
 pe-code-write-self-test = ["pe-execution-self-test"]
 pe-stack-guard-self-test = ["pe-execution-self-test"]
