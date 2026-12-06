@@ -42,7 +42,8 @@ impl Adapter{
 pub struct Catalog{adapters:[Option<Adapter>;8],count:usize,incomplete:bool}
 impl Catalog{
     pub fn record(&mut self,adapter:Adapter)->bool{
-        if let Some(existing)=self.iter().find(|a|a.address==adapter.address).copied(){
+        let existing=self.iter().find(|a|a.address==adapter.address).copied();
+        if let Some(existing)=existing{
             if existing!=adapter{self.incomplete=true;return false;}
             return true;
         }

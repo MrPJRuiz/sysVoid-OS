@@ -2288,7 +2288,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
         if root==b.pages.root_address(){return Err(&b"DXGI roots overlap"[..]);}
         for task in [&mut a,&mut b]{task.context.gs_base=TEB as u64;if library==crate::pe_binding::Library::Dxgi{task.dxgi=Some(crate::win32_dxgi::Dxgi::new(0x7f8000072000,0x7f8000073000));}else if library==crate::pe_binding::Library::D3d12{task.d3d12=true;}
             #[cfg(feature = "win32-render-self-test")]
-            if library==crate::pe_binding::Library::SvRender{task.software=Some(crate::software_gpu::Device::new(task.id as u32).map_err(|_| &b"software device refused"[..])?);}}
+            if library==crate::pe_binding::Library::SvRender{task.pages.prepare_win32_heap(frames).ok_or(&b"software readback heap unavailable"[..])?;task.software=Some(crate::software_gpu::Device::new(task.id as u32).map_err(|_| &b"software device refused"[..])?);}}
         let mut service=crate::file_calls::Unavailable;
         for _ in 0..1024{
             for task in [&mut a,&mut b]{
@@ -2298,7 +2298,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
             if a.finished&&b.finished{
                 if [&a,&b].iter().any(|t|t.dxgi.as_ref().is_some_and(|d|!d.empty())){return Err(&b"DXGI graphics cleanup failed"[..]);}
                 #[cfg(feature = "win32-render-self-test")]
-                if [&a,&b].iter().any(|t|t.software.as_ref().is_some_and(|d|!d.empty())){return Err(&b"software resource teardown failed"[..]);}
+                if [&a,&b].iter().any(|t|t.software.as_ref().is_some_and(|d|!d.empty()||!t.pages.win32_heap_empty())){return Err(&b"software resource teardown failed"[..]);}
                 return Ok(root);
             }
         }
