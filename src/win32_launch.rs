@@ -1,5 +1,7 @@
 //! Bounded, task-private launch environment. No access to host environment or filesystem.
 use crate::file_calls::UserMemory;
+#[path = "win32_paths.rs"]
+pub mod paths;
 const NAMES:usize=8;
 const NAME:usize=64;
 const VALUE:usize=128;

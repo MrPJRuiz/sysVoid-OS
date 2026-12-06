@@ -5,7 +5,7 @@ global_asm!(r#"
 .globl sysvoid_win32_env_entry
 sysvoid_win32_env_entry:
     push rbx
-    sub rsp, 96
+    sub rsp, 256
     call qword ptr [rip + __imp_GetCurrentProcessId]
     mov ebx, eax
     cmp qword ptr gs:[0x40], rbx
@@ -139,6 +139,90 @@ sysvoid_win32_env_entry:
     call qword ptr [rip+__imp_GetLastError]
     cmp eax,203
     jne 9f
+    // Executable filename: short output is NUL-terminated and reports 122.
+    xor ecx,ecx
+    lea rdx,[rsp+96]
+    mov r8d,3
+    call qword ptr [rip+__imp_GetModuleFileNameW]
+    cmp eax,3
+    jne 9f
+    cmp dword ptr [rsp+96],0x003a0043
+    jne 9f
+    cmp word ptr [rsp+100],0
+    jne 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,122
+    jne 9f
+    xor ecx,ecx
+    lea rdx,[rsp+96]
+    mov r8d,64
+    call qword ptr [rip+__imp_GetModuleFileNameW]
+    cmp eax,32
+    jne 9f
+    cmp word ptr [rsp+160],0
+    jne 9f
+    mov rcx,1
+    lea rdx,[rsp+96]
+    mov r8d,64
+    call qword ptr [rip+__imp_GetModuleFileNameW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,6
+    jne 9f
+    xor ecx,ecx
+    xor edx,edx
+    call qword ptr [rip+__imp_GetCurrentDirectoryW]
+    cmp eax,25
+    jne 9f
+    lea rcx,[rip+cwd_a]
+    cmp ebx,0x4401
+    je 3f
+    lea rcx,[rip+cwd_b]
+3:
+    call qword ptr [rip+__imp_SetCurrentDirectoryW]
+    test eax,eax
+    jz 9f
+    lea rcx,[rip+cwd_bad]
+    call qword ptr [rip+__imp_SetCurrentDirectoryW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,3
+    jne 9f
+    // Relative full path resolution, with a checked filename pointer.
+    lea rcx,[rip+relative_file]
+    mov edx,64
+    lea r8,[rsp+96]
+    lea r9,[rsp+232]
+    call qword ptr [rip+__imp_GetFullPathNameW]
+    mov r10d,15
+    mov r11d,8
+    cmp ebx,0x4401
+    je 4f
+    mov r10d,18
+    mov r11d,11
+4:
+    cmp eax,r10d
+    jne 9f
+    lea rax,[rsp+96+r11*2]
+    cmp [rsp+232],rax
+    jne 9f
+    cmp word ptr [rax],97
+    jne 9f
+    // A rejected traversal must not change the previous output.
+    lea rcx,[rip+relative_bad]
+    mov edx,64
+    lea r8,[rsp+96]
+    lea r9,[rsp+232]
+    call qword ptr [rip+__imp_GetFullPathNameW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,123
+    jne 9f
+    cmp word ptr [rsp+96],67
+    jne 9f
     mov ecx, ebx
     call qword ptr [rip + __imp_SetLastError]
     mov ecx, ebx
@@ -156,4 +240,14 @@ local_name:
     .short 108,111,99,97,108,0
 temp_name:
     .short 116,101,109,112,0
+cwd_a:
+    .short 99,58,92,84,69,77,80,0
+cwd_b:
+    .short 67,58,92,87,105,110,100,111,119,115,0
+cwd_bad:
+    .short 67,58,92,77,105,115,115,105,110,103,0
+relative_file:
+    .short 97,112,112,46,101,120,101,0
+relative_bad:
+    .short 46,46,92,120,0
 "#);

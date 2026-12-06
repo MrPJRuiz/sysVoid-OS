@@ -149,6 +149,8 @@ struct Task {
     last_error: u32,
     #[cfg(feature = "win32-env-self-test")]
     launch_env: Option<crate::win32_env::launch::Environment>,
+    #[cfg(feature = "win32-env-self-test")]
+    launch_paths: Option<crate::win32_env::launch::paths::Paths>,
     #[cfg(feature = "win32-files-self-test")]
     win32_handles: crate::win32_files::Handles,
     #[cfg(feature = "win32-files-self-test")]
@@ -201,6 +203,8 @@ impl Task {
             last_error: 0,
             #[cfg(feature = "win32-env-self-test")]
             launch_env: None,
+            #[cfg(feature = "win32-env-self-test")]
+            launch_paths: None,
             #[cfg(feature = "win32-files-self-test")]
             win32_handles: crate::win32_files::Handles::new(),
             #[cfg(feature = "win32-files-self-test")]
@@ -333,6 +337,25 @@ impl Task {
                 };
                 self.context.registers.rax=match result{
                     Ok((n,clear))=>{if clear{self.write_last_error(0)?;}n},
+                    Err(code)=>{self.write_last_error(code)?;0},
+                };
+            }
+            #[cfg(feature = "win32-env-self-test")]
+            11 => {
+                let r=&self.context.registers;
+                let args=[r.rcx,r.rdx,r.r8,r.r9];
+                let result=match self.launch_paths.as_mut(){
+                    Some(paths)=>match r.rax {
+                        49=>paths.module_user(&mut self.pages,args[0],args[1],args[2]as u32),
+                        50=>paths.current_user(&mut self.pages,args[0]as u32,args[1]).map(|n|(n,false)),
+                        51=>paths.set_user(&self.pages,args[0]).map(|n|(n,false)),
+                        52=>paths.full_user(&mut self.pages,args[0],args[1]as u32,args[2],args[3]).map(|n|(n,false)),
+                        _=>Err(87),
+                    },
+                    None=>Err(50),
+                };
+                self.context.registers.rax=match result{
+                    Ok((n,truncated))=>{if truncated{self.write_last_error(122)?;}n},
                     Err(code)=>{self.write_last_error(code)?;0},
                 };
             }
@@ -624,6 +647,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         37..=45 => 9,
         #[cfg(feature = "win32-env-self-test")]
         46..=48 => 10,
+        #[cfg(feature = "win32-env-self-test")]
+        49..=52 => 11,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -1308,6 +1333,7 @@ fn verify_win32_env(
             }
         }
         for (task,ch) in [(&mut first,65u16),(&mut second,66u16)] {
+            task.launch_paths=Some(crate::win32_env::launch::paths::Paths::fixture());
             task.launch_env=Some(crate::win32_env::launch::Environment::fixture(ch)
                 .map_err(|_| &b"launch environment refused"[..])?);
             if task.pages.copy_to_user(crate::win32_env::COMMAND_LINE as u64,&[0]) {
@@ -1332,6 +1358,9 @@ fn verify_win32_env(
                 || task.read_last_error()? != task.id as u32 {
                 return Err(&b"Win32 env private metadata mismatch"[..]);
             }
+            let paths=task.launch_paths.as_ref().ok_or(&b"launch paths missing"[..])?;
+            let expected: &[u16]=if task.id==0x4401 {&[67,58,92,84,101,109,112]}else{&[67,58,92,87,105,110,100,111,119,115]};
+            if paths.current()!=expected{return Err(&b"working directory isolation mismatch"[..]);}
             let env=task.launch_env.as_ref().ok_or(&b"launch environment missing"[..])?;
             let ch=(task.id-0x4401)as u16+65;
             if env.get(&[76,79,67,65,76])!=Ok(&[ch][..]) || env.get(&[84,69,77,80])!=Err(203) {
@@ -1348,6 +1377,7 @@ fn verify_win32_env(
     if reused != Some(root) {
         return Err(b"Win32 env frames not reclaimed");
     }
+    serial::write(b"sysVoid: Win32 executable path and isolated working directory APIs verified\r\n");
     serial::write(b"sysVoid: Win32 command line and private environment APIs verified\r\n");
     serial::write(b"sysVoid: Win32 PEB TEB GS switching and private last-error state verified; frames reclaimed\r\n");
     Ok(())

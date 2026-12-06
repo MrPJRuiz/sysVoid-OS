@@ -20,3 +20,7 @@ EXPORTS
     GetCommandLineW=sysvoid_get_command_line_w
     GetEnvironmentVariableW=sysvoid_get_environment_variable_w
     SetEnvironmentVariableW=sysvoid_set_environment_variable_w
+    GetModuleFileNameW=sysvoid_get_module_file_name_w
+    GetCurrentDirectoryW=sysvoid_get_current_directory_w
+    SetCurrentDirectoryW=sysvoid_set_current_directory_w
+    GetFullPathNameW=sysvoid_get_full_path_name_w

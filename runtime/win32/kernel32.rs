@@ -119,4 +119,25 @@ sysvoid_set_environment_variable_w:
     mov eax, 48
     int 0x80
     ret
+
+.globl sysvoid_get_module_file_name_w
+sysvoid_get_module_file_name_w:
+    mov eax, 49
+    int 0x80
+    ret
+.globl sysvoid_get_current_directory_w
+sysvoid_get_current_directory_w:
+    mov eax, 50
+    int 0x80
+    ret
+.globl sysvoid_set_current_directory_w
+sysvoid_set_current_directory_w:
+    mov eax, 51
+    int 0x80
+    ret
+.globl sysvoid_get_full_path_name_w
+sysvoid_get_full_path_name_w:
+    mov eax, 52
+    int 0x80
+    ret
 "#);
