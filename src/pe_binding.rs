@@ -7,17 +7,24 @@ const MAX_IMPORTS: usize = 256;
 pub enum Library {
     Fixture,
     Kernel32,
+    Ntdll,
 }
 impl Library {
-    fn name(self) -> &'static [u8] {
+    pub(crate) fn name(self) -> &'static [u8] {
         match self {
             Self::Fixture => b"SysVoidFixture.dll",
             Self::Kernel32 => b"Kernel32.dll",
+            Self::Ntdll => b"ntdll.dll",
         }
     }
-    fn permits(self, symbol: pe_imports::Symbol<'_>) -> bool {
+    pub(crate) fn permits(self, symbol: pe_imports::Symbol<'_>) -> bool {
         match self {
             Self::Fixture => true,
+            Self::Ntdll => match symbol {
+                pe_imports::Symbol::Name { name, .. } =>
+                    [b"RtlGetLastWin32Error".as_slice(), b"RtlSetLastWin32Error", b"RtlGetCurrentPeb"].contains(&name),
+                _ => false,
+            },
             Self::Kernel32 => match symbol {
                 pe_imports::Symbol::Name { name, .. } =>
                     [b"GetCurrentProcessId".as_slice(), b"GetCurrentProcess", b"ExitProcess", b"VirtualAlloc", b"VirtualFree", b"VirtualProtect", b"GetLastError", b"SetLastError"].contains(&name),
@@ -46,7 +53,7 @@ struct Patch {
     value: u64,
 }
 
-fn image_end(image: &pe::Image<'_>, base: usize) -> Result<usize, Error> {
+pub(crate) fn image_end(image: &pe::Image<'_>, base: usize) -> Result<usize, Error> {
     if base % 65536 != 0 || base < load_layout::BASE
         || image.sections().any(|s| !s.readable() || (s.writable() && s.executable()))
     {
