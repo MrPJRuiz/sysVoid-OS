@@ -32,6 +32,14 @@ sysvoid_win32_files_entry:
     cmp rax, -1
     je 9f
     mov rbx, rax
+    // Native file calls must not bypass the restricted Windows namespace.
+    mov rdi, rbx
+    lea rsi, [rsp+68]
+    mov edx, 4
+    mov eax, 11
+    int 0x80
+    cmp rdx, 4
+    jne 9f
     // The second task must not read the first task's opaque handle.
     cmp esi, 0x4602
     jne 1f
