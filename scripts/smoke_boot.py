@@ -228,7 +228,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -258,7 +258,12 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                     if (b"sysVoid: Win32 two-library Kernel32 NTDLL binding and coherent private TEB errors verified; frames reclaimed" in output
                                         and b"task 0x0000000000004501 exited with status=0x0000000000004501" in output
                                         and b"task 0x0000000000004502 exited with status=0x0000000000004502" in output):
-                                        return "Win32 dual-library binding and coherent private TEB errors passed with previous PE and ELF gates"
+                                        if mode == "win32-multi":
+                                            return "Win32 dual-library binding and coherent private TEB errors passed with previous PE and ELF gates"
+                                        if (b"sysVoid: Win32 read-only file bridge verified; private handles cursors and teardown; frames reclaimed" in output
+                                            and b"task 0x0000000000004601 exited with status=0x0000000000004601" in output
+                                            and b"task 0x0000000000004602 exited with status=0x0000000000004602" in output):
+                                            return "Win32 read-only file service, ownership and cleanup passed with previous PE and ELF gates"
             elif mode == "pe-relocation":
                 marker = b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified"
                 if marker in output and PE_EXECUTED in output and PE_RECLAIMED in output:
@@ -855,6 +860,7 @@ def main() -> None:
     expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
     expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
     expectation.add_argument("--expect-pe-kernel-fault", dest="mode", action="store_const", const="pe-kernel-fault")
+    expectation.add_argument("--expect-win32-files", dest="mode", action="store_const", const="win32-files")
     expectation.add_argument("--expect-win32-multi", dest="mode", action="store_const", const="win32-multi")
     expectation.add_argument("--expect-win32-env", dest="mode", action="store_const", const="win32-env")
     expectation.add_argument("--expect-win32-memory", dest="mode", action="store_const", const="win32-memory")
