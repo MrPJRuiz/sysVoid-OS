@@ -83,6 +83,8 @@ def main():
         subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(source),'-o',str(obj)],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000060000',f'/def:{ROOT/"runtime/win32/gdi32.def"}',f'/implib:{win32/"Gdi32.lib"}',f'/out:{win32/"Gdi32.dll"}',str(win32/'gdi32.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_gdi32_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"gdi32.exe"}',str(win32/'gdi32-probe.obj'),str(win32/'Kernel32.lib'),str(win32/'Gdi32.lib')],check=True,cwd=ROOT)
+    subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_present.rs'),'-o',str(win32/'present.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_present_entry','/subsystem:windows','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"present.exe"}',str(win32/'present.obj'),str(win32/'Kernel32.lib'),str(win32/'User32.lib'),str(win32/'Gdi32.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',

@@ -31,7 +31,7 @@ impl Library {
                 _=>false,
             },
             Self::User32 => match symbol {
-                pe_imports::Symbol::Name {name,..} => [b"CreateWindowExW".as_slice(), b"DestroyWindow", b"IsWindow", b"SetWindowTextW", b"GetWindowTextW", b"GetClientRect", b"ShowWindow", b"IsWindowVisible", b"PostMessageW", b"PeekMessageW", b"PostQuitMessage"].contains(&name),
+                pe_imports::Symbol::Name {name,..} => [b"CreateWindowExW".as_slice(), b"DestroyWindow", b"IsWindow", b"SetWindowTextW", b"GetWindowTextW", b"GetClientRect", b"ShowWindow", b"IsWindowVisible", b"PostMessageW", b"PeekMessageW", b"PostQuitMessage", b"GetDC", b"ReleaseDC"].contains(&name),
                 _=>false,
             },
             Self::Advapi32 => match symbol {

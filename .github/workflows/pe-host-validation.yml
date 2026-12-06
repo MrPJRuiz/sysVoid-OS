@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -118,3 +118,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-gdi32-self-test --target-dir target/win32-gdi32-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-gdi32-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-gdi32
+      - name: Build and verify original GUI PE physical presentation and screenshot
+        run: |
+          cargo build --release --locked --offline --features win32-present-self-test --target-dir target/win32-present-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-present-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-present

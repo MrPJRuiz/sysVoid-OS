@@ -158,6 +158,26 @@ impl Framebuffer {
         }
     }
 
+    /// The trusted presenter supplies a checked window rectangle and pixels.
+    #[cfg(feature = "win32-present-self-test")]
+    pub fn present_probe(&mut self,x:usize,y:usize,w:usize,h:usize,pixels:&[u32])->bool{
+        if x<1||y<20||w==0||h==0||w>64||h>64||pixels.len()!=4096
+            || x.checked_add(w).is_none_or(|e|e>=self.width)
+            || y.checked_add(h).is_none_or(|e|e>=self.height){return false;}
+        for yy in y-20..=y+h{
+            for xx in x-1..=x+w{
+                let rgb=if xx>=x&&xx<x+w&&yy>=y&&yy<y+h{
+                    let value=pixels[(yy-y)*64+xx-x];
+                    [value as u8,(value>>8)as u8,(value>>16)as u8]
+                }else{[38,52,67]};
+                let p=self.base.wrapping_add(yy*self.stride+xx);
+                let expected=self.pixel(rgb);
+                unsafe{p.write_volatile(expected);}
+                if unsafe{p.read_volatile()}&0xffffff!=expected&0xffffff{return false;}
+            }
+        }
+        true
+    }
     fn pixel(&self, [red, green, blue]: [u8; 3]) -> u32 {
         let bytes = if self.blue_first {
             [blue, green, red, 0]

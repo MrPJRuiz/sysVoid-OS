@@ -59,4 +59,14 @@ sysvoid_PostQuitMessage:
     mov eax,79
     int 0x80
     ret
+.globl sysvoid_GetDC
+sysvoid_GetDC:
+    mov eax,80
+    int 0x80
+    ret
+.globl sysvoid_ReleaseDC
+sysvoid_ReleaseDC:
+    mov eax,81
+    int 0x80
+    ret
 "#);

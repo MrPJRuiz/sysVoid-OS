@@ -148,6 +148,8 @@ mod win32_dynamic;
 mod win32_user32;
 #[cfg(all(feature = "win32-gdi32-self-test", not(feature = "exception-self-test")))]
 mod win32_gdi32;
+#[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
+mod pe_gui_process;
 #[cfg(all(any(feature = "win32-registry-self-test", feature = "registry-editor-preview"), not(feature = "exception-self-test")))]
 mod win32_registry;
 #[cfg(all(feature = "registry-editor-preview", not(feature = "exception-self-test")))]
@@ -225,7 +227,7 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
 
 fn kernel_main(
     memory_map: uefi::MemoryMap,
-    framebuffer: Option<framebuffer::Framebuffer>,
+    #[allow(unused_mut)] mut framebuffer: Option<framebuffer::Framebuffer>,
     #[cfg(feature = "nvme-self-test")] nvme_bar: Option<usize>,
     #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
     xhci_bar: Option<(usize, u32)>,
@@ -283,6 +285,12 @@ fn kernel_main(
     if let Err(error) = userspace::verify_pe_execution(&mut frames, timer_verified) {
         serial::write(error);
         halt();
+    }
+    #[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
+    {
+        let result=framebuffer.as_mut().ok_or(&b"GOP unavailable for presentation test"[..])
+            .and_then(|display|userspace::verify_win32_present(&mut frames,timer_verified,display));
+        if let Err(error)=result{serial::write(error);halt();}
     }
     #[cfg(feature = "exception-self-test")]
     unsafe {

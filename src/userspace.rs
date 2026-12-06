@@ -425,6 +425,20 @@ impl Task {
             14 => {
                 let r=&self.context.registers;
                 let op=r.rax;let args=[r.rcx,r.rdx,r.r8,r.r9,r.r10];
+                #[cfg(feature = "win32-present-self-test")]
+                let result=if matches!(op,80|81){
+                    match (self.windows.as_ref(),self.graphics.as_mut()){
+                        (Some(w),Some(g))=>w.view(args[0]).and_then(|(_,_,width,height,_)|{
+                            if op==80{g.get_dc(args[0],width,height)}else{g.release_dc(args[0],args[1])}
+                        }),
+                        _=>Err(50),
+                    }
+                }else{
+                    let result=self.windows.as_mut().map_or(Err(50),|w|w.call(&mut self.pages,op,args));
+                    if op==62&&result.is_ok(){if let Some(g)=self.graphics.as_mut(){g.detach(args[0]);}}
+                    result
+                };
+                #[cfg(not(feature = "win32-present-self-test"))]
                 let result=self.windows.as_mut().map_or(Err(50),|w|w.call(&mut self.pages,op,args));
                 self.context.registers.rax=match result{Ok(n)=>n,Err(code)=>{self.write_last_error(code)?;0}};
             }
@@ -729,7 +743,7 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         #[cfg(feature = "win32-dynamic-self-test")]
         57..=60 => 13,
         #[cfg(feature = "win32-user32-self-test")]
-        61..=68 | 77..=79 => 14,
+        61..=68 | 77..=81 => 14,
         #[cfg(feature = "win32-gdi32-self-test")]
         69..=76 => 15,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
@@ -1891,5 +1905,58 @@ fn verify_win32_gdi32(frames:&mut FrameAllocator,timer_verified:bool)->Result<()
     unsafe{frames.rewind(checkpoint);}
     if reused!=Some(root){return Err(b"Gdi32 frames not reclaimed");}
     serial::write(b"sysVoid: original Gdi32 memory DC bitmap pixel copy and ownership verified; frames reclaimed\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "win32-present-self-test")]
+pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,display:&mut crate::framebuffer::Framebuffer)->Result<(),&'static [u8]>{
+    use crate::win32_env::{Blocks,TEB};
+    const E:&[u8]=include_bytes!("../target/pe-fixture/win32/present.exe");
+    const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    const U:&[u8]=include_bytes!("../target/pe-fixture/win32/User32.dll");
+    const G:&[u8]=include_bytes!("../target/pe-fixture/win32/Gdi32.dll");
+    let mut e=[0;12288];let mut k=[0;12288];let mut u=[0;12288];let mut g=[0;12288];
+    let plan=crate::pe_gui_process::Plan::fixed(E,K,U,G,&mut e,&mut k,&mut u,&mut g).map_err(|_| &b"GUI PE plan refused"[..])?;
+    let layout=plan.layout().map_err(|_| &b"GUI layout refused"[..])?;
+    let blocks=Blocks::new(0x4e01,0x7f8000010000).ok_or(&b"GUI environment refused"[..])?;
+    let layout=blocks.layout(&layout).ok_or(&b"GUI combined layout refused"[..])?;
+    let timer=SliceTimer::after_probe(timer_verified);let gs=read_gs_base();let checkpoint=frames.checkpoint();
+    let result=(||{
+        let mut task=Task::new(frames,&layout,0x4e01,0x4e00,timer.is_some(),false).ok_or(&b"GUI task refused"[..])?;
+        let root=task.pages.root_address();
+        task.context.gs_base=TEB as u64;
+        task.windows=Some(crate::win32_user32::Windows::new(task.id as u32));
+        task.graphics=Some(crate::win32_gdi32::Graphics::new(task.id as u32));
+        let mut service=crate::file_calls::Unavailable;
+        let mut presented=false;
+        for _ in 0..4096{
+            task.dispatch(timer.as_ref(),&mut service)?;
+            if task.faulted||read_gs_base()!=gs{return Err(&b"GUI task fault or GS mismatch"[..]);}
+            if !task.finished&&!presented{
+                if let Some((hwnd,w,h,pixels))=task.graphics.as_ref().unwrap().present(){
+                    let (x,y,width,height,visible)=task.windows.as_ref().unwrap().view(hwnd).map_err(|_| &b"GUI window lookup failed"[..])?;
+                    if (x,y,width,height,w,h,visible)!=(96,96,64,64,64,64,true){return Err(&b"GUI geometry mismatch"[..]);}
+                    for yy in 0..64{for xx in 0..64{
+                        let expected=if xx==yy{0xffff00}else if xx+yy==63{0x0080ff}else{0};
+                        if pixels[yy*64+xx]!=expected{return Err(&b"GUI surface mismatch"[..]);}
+                    }}
+                    if !display.present_probe(x,y,w,h,pixels){return Err(&b"GUI framebuffer presentation failed"[..]);}
+                    presented=true;
+                }
+            }
+            if task.finished{
+                if !presented||!task.windows.as_ref().unwrap().empty()||!task.graphics.as_ref().unwrap().empty(){
+                    return Err(&b"GUI presentation or cleanup missing"[..]);
+                }
+                return Ok(root);
+            }
+        }
+        Err(&b"GUI dispatch budget exhausted"[..])
+    })();
+    unsafe{frames.rewind(checkpoint);}
+    let root=result?;let checkpoint=frames.checkpoint();let reused=frames.allocate().map(|f|f.address());
+    unsafe{frames.rewind(checkpoint);}
+    if reused!=Some(root){return Err(b"GUI frames not reclaimed");}
+    serial::write(b"sysVoid: original GUI-subsystem PE rendered client pixels to physical GOP; DC lease and cleanup verified\r\n");
     Ok(())
 }

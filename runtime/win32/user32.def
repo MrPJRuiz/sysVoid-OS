@@ -11,3 +11,5 @@ EXPORTS
     PostMessageW=sysvoid_PostMessageW
     PeekMessageW=sysvoid_PeekMessageW
     PostQuitMessage=sysvoid_PostQuitMessage
+    GetDC=sysvoid_GetDC
+    ReleaseDC=sysvoid_ReleaseDC

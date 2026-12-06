@@ -5,7 +5,7 @@ const MAX:usize=4;
 const TITLE:usize=96;
 const TAG:u64=0x5357_0000_0000_0000;
 #[derive(Clone,Copy)]
-struct Window {title:[u16;TITLE],len:usize,width:u32,height:u32,visible:bool}
+struct Window {title:[u16;TITLE],len:usize,x:u32,y:u32,width:u32,height:u32,visible:bool}
 #[derive(Clone,Copy)]
 struct Slot {generation:u16,window:Option<Window>}
 const QUEUE:usize=16;
@@ -52,7 +52,7 @@ impl Windows {
         let i=self.slots.iter().position(|s|s.window.is_none() && s.generation<8191).ok_or(8u32)?;
         let mut text=[0;TITLE];text[..title.len()].copy_from_slice(title);
         self.slots[i].generation+=1;
-        self.slots[i].window=Some(Window{title:text,len:title.len(),width,height,visible});
+        self.slots[i].window=Some(Window{title:text,len:title.len(),x:0,y:0,width,height,visible});
         Ok(self.token(i))
     }
     fn window(&self,handle:u64)->Result<&Window>{Ok(self.slots[self.index(handle)?].window.as_ref().unwrap())}
@@ -110,6 +110,11 @@ impl Windows {
         self.queue.fill(Message::EMPTY);self.count=0;self.quit=None;
     }
     pub fn empty(&self)->bool{self.slots.iter().all(|s|s.window.is_none())&&self.count==0&&self.quit.is_none()}
+    #[cfg(feature = "win32-present-self-test")]
+    pub fn view(&self,handle:u64)->Result<(usize,usize,usize,usize,bool)>{
+        let w=self.window(handle)?;
+        Ok((w.x as usize,w.y as usize,w.width as usize,w.height as usize,w.visible))
+    }
     pub fn call(&mut self,mem:&mut impl UserMemory,op:u64,args:[u64;5])->Result<u64>{
         let [a,b,c,d,tail]=args;
         match op{
@@ -123,7 +128,8 @@ impl Windows {
                 let q=|i:usize|u64::from_le_bytes(raw[i*8..i*8+8].try_into().unwrap());
                 if q(4)!=0||q(5)!=0||q(6)!=0||q(7)!=0 || q(0)as u32>1919 || q(1)as u32>1079{return Err(87);}
                 let mut title=[0;TITLE];let n=if c==0{0}else{wide(mem,c,&mut title)?};
-                self.create(&title[..n],q(2)as u32,q(3)as u32,d as u32==0x90000000)
+                let handle=self.create(&title[..n],q(2)as u32,q(3)as u32,d as u32==0x90000000)?;
+                let w=self.window_mut(handle)?;w.x=q(0)as u32;w.y=q(1)as u32;Ok(handle)
             }
             62=>self.destroy(a),
             63=>Ok(u64::from(self.index(a).is_ok())),

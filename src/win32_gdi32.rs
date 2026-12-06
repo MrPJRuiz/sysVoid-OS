@@ -13,9 +13,10 @@ struct Dc {bitmap:Option<usize>,stock:u32}
 #[derive(Clone,Copy)]
 struct Slot<T:Copy>{generation:u16,object:Option<T>}
 impl<T:Copy> Slot<T>{const EMPTY:Self=Self{generation:0,object:None};}
-pub struct Graphics{owner:u32,dcs:[Slot<Dc>;N],bitmaps:[Slot<Bitmap>;N]}
+struct Surface{hwnd:u64,width:usize,height:usize,pixels:[u32;PIXELS],leased:bool}
+pub struct Graphics{owner:u32,dcs:[Slot<Dc>;N],bitmaps:[Slot<Bitmap>;N],surface:Option<Surface>,lease_generation:u16}
 impl Graphics{
-    pub fn new(owner:u32)->Self{Self{owner,dcs:[Slot::EMPTY;N],bitmaps:[Slot::EMPTY;N]}}
+    pub fn new(owner:u32)->Self{Self{owner,dcs:[Slot::EMPTY;N],bitmaps:[Slot::EMPTY;N],surface:None,lease_generation:0}}
     fn token(&self,kind:u64,index:usize,generation:u16)->u64{
         TAG|(u64::from(self.owner)<<16)|(u64::from(generation)<<4)|(kind<<2)|(index as u64+1)
     }
@@ -24,7 +25,34 @@ impl Graphics{
         if i>=N||slots[i].object.is_none()||handle!=self.token(kind,i,slots[i].generation){return Err(6);}
         Ok(i)
     }
-    fn dc(&self,h:u64)->Result<usize>{self.find(&self.dcs,h,0)}
+    fn dc(&self,h:u64)->Result<usize>{
+        if self.surface.as_ref().is_some_and(|s|s.leased) && h==self.token(3,0,self.lease_generation){return Ok(N);}
+        self.find(&self.dcs,h,0)
+    }
+    #[cfg(feature = "win32-present-self-test")]
+    pub fn get_dc(&mut self,hwnd:u64,width:usize,height:usize)->Result<u64>{
+        if !(1..=SIZE).contains(&width)||!(1..=SIZE).contains(&height){return Err(87);}
+        if self.surface.as_ref().is_some_and(|s|s.hwnd!=hwnd||s.leased){return Err(170);}
+        if self.lease_generation==4095{return Err(8);}
+        if self.surface.is_none(){self.surface=Some(Surface{hwnd,width,height,pixels:[0;PIXELS],leased:false});}
+        self.lease_generation+=1;
+        self.surface.as_mut().unwrap().leased=true;
+        Ok(self.token(3,0,self.lease_generation))
+    }
+    #[cfg(feature = "win32-present-self-test")]
+    pub fn release_dc(&mut self,hwnd:u64,handle:u64)->Result<u64>{
+        if self.dc(handle)?!=N{return Err(6);}
+        let surface=self.surface.as_mut().unwrap();
+        if surface.hwnd!=hwnd{return Err(1400);}
+        surface.leased=false;Ok(1)
+    }
+    #[cfg(feature = "win32-present-self-test")]
+    pub fn detach(&mut self,hwnd:u64){if self.surface.as_ref().is_some_and(|s|s.hwnd==hwnd){self.surface=None;}}
+    #[cfg(feature = "win32-present-self-test")]
+    pub fn present(&self)->Option<(u64,usize,usize,&[u32])>{
+        let s=self.surface.as_ref().filter(|s|!s.leased)?;
+        Some((s.hwnd,s.width,s.height,&s.pixels))
+    }
     fn bitmap(&self,h:u64)->Result<usize>{self.find(&self.bitmaps,h,1)}
     fn stock(&self,i:usize)->u64{self.token(2,i,self.dcs[i].generation)}
     fn next<T:Copy>(slots:&[Slot<T>;N])->Result<usize>{
@@ -47,6 +75,7 @@ impl Graphics{
     }
     fn select(&mut self,handle:u64,object:u64)->Result<u64>{
         let d=self.dc(handle)?;
+        if d==N{return Err(50);}
         let current=self.dcs[d].object.unwrap().bitmap;
         let next=if object==self.stock(d){None}else{Some(self.bitmap(object)?)};
         if let Some(i)=next{
@@ -59,6 +88,11 @@ impl Graphics{
         Ok(previous)
     }
     fn pixel(&self,d:usize,x:usize,y:usize)->Result<u32>{
+        if d==N{
+            let s=self.surface.as_ref().unwrap();
+            if x>=s.width||y>=s.height{return Err(87);}
+            return Ok(s.pixels[y*SIZE+x]);
+        }
         let dc=self.dcs[d].object.as_ref().unwrap();
         if let Some(i)=dc.bitmap{
             let b=self.bitmaps[i].object.as_ref().unwrap();
@@ -67,8 +101,13 @@ impl Graphics{
         }else if x==0&&y==0{Ok(dc.stock)}else{Err(87)}
     }
     fn set_pixel(&mut self,d:usize,x:usize,y:usize,color:u32)->Result<u64>{
-        let dc=self.dcs[d].object.as_mut().unwrap();
         if color>0xffffff{return Err(87);}
+        if d==N{
+            let s=self.surface.as_mut().unwrap();
+            if x>=s.width||y>=s.height{return Err(87);}
+            s.pixels[y*SIZE+x]=color;return Ok(u64::from(color));
+        }
+        let dc=self.dcs[d].object.as_mut().unwrap();
         if let Some(i)=dc.bitmap{
             let b=self.bitmaps[i].object.as_mut().unwrap();
             if x>=b.width||y>=b.height{return Err(87);}
@@ -77,6 +116,7 @@ impl Graphics{
         Ok(u64::from(color))
     }
     fn dimensions(&self,d:usize)->(usize,usize){
+        if d==N{let s=self.surface.as_ref().unwrap();return(s.width,s.height);}
         self.dcs[d].object.unwrap().bitmap.map_or((1,1),|i|{
             let b=self.bitmaps[i].object.as_ref().unwrap();(b.width,b.height)
         })
@@ -99,10 +139,11 @@ impl Graphics{
         Ok(1)
     }
     pub fn clear(&mut self){
+        self.surface=None;
         for slot in &mut self.dcs{slot.object=None;}
         for slot in &mut self.bitmaps{slot.object=None;}
     }
-    pub fn empty(&self)->bool{self.dcs.iter().all(|s|s.object.is_none())&&self.bitmaps.iter().all(|s|s.object.is_none())}
+    pub fn empty(&self)->bool{self.dcs.iter().all(|s|s.object.is_none())&&self.bitmaps.iter().all(|s|s.object.is_none())&&self.surface.is_none()}
     pub fn call(&mut self,mem:&impl UserMemory,op:u64,args:[u64;5])->Result<u64>{
         let [a,b,c,d,_]=args;
         match op{
@@ -113,7 +154,7 @@ impl Graphics{
             73=>Ok(u64::from(self.pixel(self.dc(a)?,b as u32 as usize,c as u32 as usize)?)),
             74=>self.blit(mem,args),
             75=>{let i=self.bitmap(a)?;if self.bitmaps[i].object.as_ref().unwrap().selected.is_some(){return Err(170);}self.bitmaps[i].object=None;Ok(1)}
-            76=>{let i=self.dc(a)?;if let Some(b)=self.dcs[i].object.unwrap().bitmap{self.bitmaps[b].object.as_mut().unwrap().selected=None;}self.dcs[i].object=None;Ok(1)}
+            76=>{let i=self.dc(a)?;if i==N{return Err(50);}if let Some(b)=self.dcs[i].object.unwrap().bitmap{self.bitmaps[b].object.as_mut().unwrap().selected=None;}self.dcs[i].object=None;Ok(1)}
             _=>Err(87),
         }
     }
