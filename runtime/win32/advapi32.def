@@ -1,0 +1,7 @@
+LIBRARY Advapi32.dll
+EXPORTS
+    RegCreateKeyExW=sysvoid_RegCreateKeyExW
+    RegOpenKeyExW=sysvoid_RegOpenKeyExW
+    RegSetValueExW=sysvoid_RegSetValueExW
+    RegQueryValueExW=sysvoid_RegQueryValueExW
+    RegCloseKey=sysvoid_RegCloseKey

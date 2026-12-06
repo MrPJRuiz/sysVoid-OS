@@ -1,0 +1,137 @@
+//! Checked user-mode bridge for a restricted original Advapi32 ABI.
+use crate::file_calls::{Service,UserMemory,Request,Reply,Status};
+use crate::win32_registry::{Hive,Principal,Error,HKCU,QUERY,SET,CREATE,REG_DWORD};
+type Result<T> = core::result::Result<T,u32>;
+
+fn name(memory: &impl UserMemory, ptr: u64, out: &mut [u16;97]) -> Result<usize> {
+    if ptr == 0 { return Ok(0); }
+    for i in 0..out.len() {
+        let address = ptr.checked_add((i*2) as u64).ok_or(998u32)?;
+        let mut bytes = [0;2];
+        if !memory.copy_in(address,&mut bytes) { return Err(998); }
+        let unit = u16::from_le_bytes(bytes);
+        if unit == 0 { return Ok(i); }
+        out[i] = unit;
+    }
+    Err(87)
+}
+fn tail<const N: usize>(memory: &impl UserMemory, ptr: u64) -> Result<[u64;N]> {
+    let mut result = [0;N];
+    for i in 0..N {
+        let mut bytes = [0;8];
+        if !memory.copy_in(ptr.checked_add((8*i) as u64).ok_or(998u32)?,&mut bytes) { return Err(998); }
+        result[i] = u64::from_le_bytes(bytes);
+    }
+    Ok(result)
+}
+fn output(mem: &impl UserMemory, ptr: u64, n: usize) -> Result<()> {
+    if ptr == 0 || ptr.checked_add(n as u64).is_none() || !mem.validate(ptr,n,true) { Err(998) } else { Ok(()) }
+}
+fn overlap(a:u64, n:usize,b:u64,m:usize) -> bool {
+    n != 0 && m != 0 && a < b.saturating_add(m as u64) && b < a.saturating_add(n as u64)
+}
+fn copy(mem: &mut impl UserMemory, ptr:u64, bytes:&[u8]) -> Result<()> {
+    if mem.copy_out(ptr,bytes) { Ok(()) } else { Err(998) }
+}
+fn dispatch(hive:&mut Hive,p:Principal,memory:&mut impl UserMemory,op:u64,args:[u64;5]) -> Result<()> {
+    let [key,ptr,a,b,stack] = args;
+    if op == 41 { return hive.close(p,key).map_err(Error::win32); }
+    let mut units = [0;97];
+    let n = name(memory,ptr,&mut units)?;
+    let label = &units[..n];
+    match op {
+        37 | 38 => {
+            let (rights,handle,disp) = if op == 37 {
+                let [options,sam,security,result,disposition] = tail::<5>(memory,stack)?;
+                if a as u32 != 0 || b != 0 || options as u32 != 0 || security != 0 { return Err(87); }
+                (sam as u32,result,disposition)
+            } else {
+                let [result] = tail::<1>(memory,stack)?;
+                if a as u32 != 0 { return Err(87); }
+                (b as u32,result,0)
+            };
+            output(memory,handle,8)?;
+            if disp != 0 {
+                output(memory,disp,4)?;
+                if overlap(handle,8,disp,4) { return Err(998); }
+            }
+            let (token,created) = hive.open(p,key,label,rights,op==37).map_err(Error::win32)?;
+            // All output mappings have been checked; the task is not running.
+            copy(memory,handle,&token.to_le_bytes())?;
+            if disp != 0 { copy(memory,disp,&(if created {1u32} else {2}).to_le_bytes())?; }
+            Ok(())
+        }
+        39 => {
+            let [data,size] = tail::<2>(memory,stack)?;
+            if a as u32 != 0 { return Err(87); }
+            let count = size as u32 as usize;
+            if count > 256 { return Err(8); }
+            let mut bytes = [0;256];
+            if count != 0 && (data==0 || !memory.copy_in(data,&mut bytes[..count])) { return Err(998); }
+            hive.set(p,key,label,b as u32,&bytes[..count]).map_err(Error::win32)
+        }
+        40 => {
+            let [data,size] = tail::<2>(memory,stack)?;
+            if a != 0 { return Err(87); }
+            output(memory,size,4)?;
+            if b != 0 {
+                output(memory,b,4)?;
+                if overlap(b,4,size,4) { return Err(998); }
+            }
+            let (kind,needed) = hive.query(p,key,label,None).map_err(Error::win32)?;
+            let mut cap = [0;4];
+            if data != 0 && !memory.copy_in(size,&mut cap) { return Err(998); }
+            let enough = data == 0 || u32::from_le_bytes(cap) as usize >= needed;
+            let mut bytes = [0;256];
+            if data != 0 && enough && needed != 0 {
+                output(memory,data,needed)?;
+                if overlap(data,needed,size,4) || (b != 0 && overlap(data,needed,b,4)) { return Err(998); }
+                hive.query(p,key,label,Some(&mut bytes[..needed])).map_err(Error::win32)?;
+                copy(memory,data,&bytes[..needed])?;
+            }
+            if b != 0 { copy(memory,b,&kind.to_le_bytes())?; }
+            copy(memory,size,&(needed as u32).to_le_bytes())?;
+            if enough { Ok(()) } else { Err(234) }
+        }
+        _ => Err(87),
+    }
+}
+
+pub struct Fixture { hives:[Hive;2], closed:[bool;2] }
+impl Fixture {
+    pub fn new() -> core::result::Result<Self,Error> {
+        Ok(Self { hives:[Hive::new(1000)?,Hive::new(1001)?],closed:[false;2] })
+    }
+    fn identity(task:u64) -> Option<(usize,Principal)> {
+        let i = match task { 0x4801=>0,0x4802=>1,_=>return None };
+        Some((i,Principal{uid:1000+i as u32,task}))
+    }
+    pub fn verify(&mut self) -> bool {
+        if self.closed != [true;2] || !self.hives.iter().all(Hive::handles_empty) { return false; }
+        for (i,hive) in self.hives.iter_mut().enumerate() {
+            let peer = Principal{uid:1000+i as u32,task:0x4901+i as u64};
+            let path: [u16;16] = [83,111,102,116,119,97,114,101,92,83,121,115,86,111,105,100];
+            let Ok((h,false)) = hive.open(peer,HKCU,&path,QUERY,false) else { return false; };
+            let mut bytes = [0;4];
+            if hive.query(peer,h,&[80,105,100],Some(&mut bytes)) != Ok((REG_DWORD,4))
+                || u32::from_le_bytes(bytes) != 0x4801+i as u32
+                || hive.close_task(peer).is_err() { return false; }
+        }
+        self.hives.iter().all(Hive::handles_empty)
+    }
+}
+impl Service for Fixture {
+    fn enabled(&self)->bool { false }
+    fn call(&mut self,_:u64,_:&mut impl UserMemory,_:Request)->Reply { Reply{value:0,status:Status::Unavailable} }
+    fn registry_call(&mut self,task:u64,memory:&mut impl UserMemory,op:u64,args:[u64;5])->u32 {
+        let Some((i,p)) = Self::identity(task) else { return 5; };
+        if self.closed[i] { return 6; }
+        match dispatch(&mut self.hives[i],p,memory,op,args) { Ok(())=>0,Err(code)=>code }
+    }
+    fn close_task(&mut self,task:u64)->core::result::Result<(),&'static [u8]> {
+        let (i,p) = Self::identity(task).ok_or(&b"unknown registry task"[..])?;
+        self.hives[i].close_task(p).map_err(|_| &b"registry close task failed"[..])?;
+        self.closed[i]=true;
+        Ok(())
+    }
+}

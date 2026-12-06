@@ -1,0 +1,36 @@
+name: Hosted registry core validation
+on:
+  push:
+    branches: [dev/win32-registry-core]
+  pull_request:
+    branches: [main, dev/pe-binding-staging]
+    paths: [src/win32_registry.rs, .github/workflows/win32-registry-validation.yml]
+permissions:
+  contents: read
+jobs:
+  registry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile and test allocation-free registry core
+        run: |
+          rustup show
+          mkdir -p target/registry-host
+          rustc --edition=2024 --test src/win32_registry.rs --target x86_64-unknown-linux-gnu -o target/registry-host/tests
+          target/registry-host/tests
+      - name: Build reproducible original PE fixtures
+        run: python3 scripts/check_pe.py
+      - name: Build native registry kernel and ELF regression
+        run: |
+          cargo fetch --locked --target x86_64-unknown-uefi
+          cargo build --release --locked --offline --features win32-registry-self-test --target-dir target/win32-registry-native
+          cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
+      - name: Install supplemental QEMU and OVMF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf
+      - name: Verify native Advapi32 registry bridge
+        run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-registry-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-registry

@@ -228,7 +228,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -265,6 +265,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                             and b"task 0x0000000000004602 exited with status=0x0000000000004602" in output):
                                             if mode == "win32-files":
                                                 return "Win32 read-only file service, ownership and cleanup passed with previous PE and ELF gates"
+                                            if mode == "win32-registry" and (b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed" in output
+                                                and b"task 0x0000000000004801 exited with status=0x0000000000004801" in output
+                                                and b"task 0x0000000000004802 exited with status=0x0000000000004802" in output):
+                                                return "Advapi32 registry calls, isolated hives and handle cleanup passed with previous PE and ELF gates"
                                             if (b"sysVoid: Win32 C drive provisioned flushed remounted and read by isolated PE tasks" in output
                                                 and b"sysVoid: file-call NVMe controller quiesced" in output
                                                 and output.count(b"task 0x0000000000004601 exited with status=0x0000000000004601") == 2
@@ -887,6 +891,7 @@ def main() -> None:
     expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
     expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
     expectation.add_argument("--expect-pe-kernel-fault", dest="mode", action="store_const", const="pe-kernel-fault")
+    expectation.add_argument("--expect-win32-registry", dest="mode", action="store_const", const="win32-registry")
     expectation.add_argument("--expect-win32-write", dest="mode", action="store_const", const="win32-write")
     expectation.add_argument("--expect-win32-disk", dest="mode", action="store_const", const="win32-disk")
     expectation.add_argument("--expect-win32-files", dest="mode", action="store_const", const="win32-files")

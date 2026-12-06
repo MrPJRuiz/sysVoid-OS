@@ -13,10 +13,16 @@ pub struct Plan<'a> {
 impl<'a> Plan<'a> {
     pub fn fixed(exe: &'a [u8], kernel: &'a [u8], nt: &'a [u8],
         out: &'a mut [u8], k_out: &'a mut [u8], n_out: &'a mut [u8]) -> Result<Self, Error> {
+        Self::fixed_selected(Library::Ntdll, exe, kernel, nt, out, k_out, n_out)
+    }
+
+    pub fn fixed_selected(second: Library, exe: &'a [u8], kernel: &'a [u8], nt: &'a [u8],
+        out: &'a mut [u8], k_out: &'a mut [u8], n_out: &'a mut [u8]) -> Result<Self, Error> {
+        if !matches!(second, Library::Ntdll | Library::Advapi32) { return Err(Error::Unsupported); }
         let images = [pe::Image::parse(exe).map_err(Error::Image)?,
             pe::Image::inspect_dll(kernel).map_err(Error::Image)?,
             pe::Image::inspect_dll(nt).map_err(Error::Image)?];
-        let libraries = [Library::Kernel32, Library::Ntdll];
+        let libraries = [Library::Kernel32, second];
         if images[0].subsystem() != pe::Subsystem::Console
             || (0..16).any(|i| ![1,12].contains(&i) && images[0].directory(i).is_some_and(|d| d.size != 0))
             || images[1..].iter().any(|m| m.entry_rva() != 0 ||

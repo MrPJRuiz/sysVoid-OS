@@ -305,6 +305,14 @@ impl Task {
                     }
                 };
             }
+            #[cfg(feature = "win32-registry-self-test")]
+            9 => {
+                let r = &self.context.registers;
+                let status = service.registry_call(self.id, &mut self.pages, r.rax,
+                    [r.rcx,r.rdx,r.r8,r.r9,r.r10]);
+                // Registry APIs return LSTATUS directly, not GetLastError.
+                self.context.registers.rax = u64::from(status);
+            }
             4 => {
                 let r = &self.context.registers;
                 let request = Request {
@@ -589,6 +597,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         28..=30 => 8,
         #[cfg(feature = "win32-write-self-test")]
         31..=36 => 8,
+        #[cfg(feature = "win32-registry-self-test")]
+        37..=41 => 9,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -694,6 +704,8 @@ pub fn verify_pe_execution(
     verify_win32_multi(frames, timer_verified)?;
     #[cfg(feature = "win32-files-self-test")]
     verify_win32_files(frames, timer_verified)?;
+    #[cfg(feature = "win32-registry-self-test")]
+    verify_win32_registry(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
     verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
@@ -1453,5 +1465,57 @@ fn run_win32_file_probe(frames: &mut FrameAllocator, timer_verified: bool,
     let reused = frames.allocate().map(|f| f.address());
     unsafe { frames.rewind(checkpoint) };
     if reused != Some(root) { return Err(b"Win32 file frames not reclaimed"); }
+    Ok(())
+}
+
+#[cfg(feature = "win32-registry-self-test")]
+fn verify_win32_registry(frames: &mut FrameAllocator, timer_verified: bool) -> Result<(), &'static [u8]> {
+    use crate::win32_env::{Blocks, TEB};
+    const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/registry.exe");
+    const KERNEL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    const ADV: &[u8] = include_bytes!("../target/pe-fixture/win32/Advapi32.dll");
+    let mut exe = [0;12288];
+    let mut kernel = [0;12288];
+    let mut adv = [0;12288];
+    let plan = crate::pe_multi_process::Plan::fixed_selected(crate::pe_binding::Library::Advapi32,
+        EXE,KERNEL,ADV,&mut exe,&mut kernel,&mut adv).map_err(|_| &b"registry PE plan refused"[..])?;
+    let layout = plan.layout().map_err(|_| &b"registry PE layout refused"[..])?;
+    let a = Blocks::new(0x4801,0x7f8000010000).ok_or(&b"registry A env refused"[..])?;
+    let b = Blocks::new(0x4802,0x7f8000010000).ok_or(&b"registry B env refused"[..])?;
+    let la = a.layout(&layout).ok_or(&b"registry A layout refused"[..])?;
+    let lb = b.layout(&layout).ok_or(&b"registry B layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let gs = read_gs_base();
+    let checkpoint = frames.checkpoint();
+    let result = (|| {
+        let mut first = Task::new(frames,&la,0x4801,0x4800,timer.is_some(),false)
+            .ok_or(&b"registry A task refused"[..])?;
+        let mut second = Task::new(frames,&lb,0x4802,0x4801,timer.is_some(),false)
+            .ok_or(&b"registry B task refused"[..])?;
+        let root = first.pages.root_address();
+        if root == second.pages.root_address() { return Err(&b"registry roots overlap"[..]); }
+        first.context.gs_base = TEB as u64;
+        second.context.gs_base = TEB as u64;
+        let mut service = crate::win32_registry_calls::Fixture::new().map_err(|_| &b"registry hives refused"[..])?;
+        while !first.finished || !second.finished {
+            for task in [&mut first,&mut second] {
+                if !task.finished {
+                    task.dispatch(timer.as_ref(),&mut service)?;
+                    if task.faulted || read_gs_base() != gs {
+                        return Err(&b"registry task fault or GS restoration failed"[..]);
+                    }
+                }
+            }
+        }
+        if !service.verify() { return Err(&b"registry isolation or cleanup failed"[..]); }
+        Ok(root)
+    })();
+    unsafe { frames.rewind(checkpoint) };
+    let root = result?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) { return Err(b"registry frames not reclaimed"); }
+    serial::write(b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed\r\n");
     Ok(())
 }

@@ -8,6 +8,7 @@ pub enum Library {
     Fixture,
     Kernel32,
     Ntdll,
+    Advapi32,
 }
 impl Library {
     pub(crate) fn name(self) -> &'static [u8] {
@@ -15,11 +16,17 @@ impl Library {
             Self::Fixture => b"SysVoidFixture.dll",
             Self::Kernel32 => b"Kernel32.dll",
             Self::Ntdll => b"ntdll.dll",
+            Self::Advapi32 => b"Advapi32.dll",
         }
     }
     pub(crate) fn permits(self, symbol: pe_imports::Symbol<'_>) -> bool {
         match self {
             Self::Fixture => true,
+            Self::Advapi32 => match symbol {
+                pe_imports::Symbol::Name { name, .. } =>
+                    [b"RegCreateKeyExW".as_slice(), b"RegOpenKeyExW", b"RegSetValueExW", b"RegQueryValueExW", b"RegCloseKey"].contains(&name),
+                _ => false,
+            },
             Self::Ntdll => match symbol {
                 pe_imports::Symbol::Name { name, .. } =>
                     [b"RtlGetLastWin32Error".as_slice(), b"RtlSetLastWin32Error", b"RtlGetCurrentPeb"].contains(&name),

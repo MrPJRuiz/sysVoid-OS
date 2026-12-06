@@ -46,6 +46,9 @@ pub trait Service {
     #[cfg(feature = "win32-write-self-test")]
     fn mutate_closed_file(&mut self, _task: u64, _old: &[u8], _new: Option<&[u8]>)
         -> core::result::Result<(),u32> { Err(50) }
+    #[cfg(feature = "win32-registry-self-test")]
+    fn registry_call(&mut self, _task: u64, _memory: &mut impl UserMemory,
+        _operation: u64, _args: [u64;5]) -> u32 { 50 }
     fn close_task(&mut self, task: u64) -> core::result::Result<(), &'static [u8]>;
     /// Called only by the scheduler when no task remains runnable.
     fn idle(&mut self) -> core::result::Result<(), &'static [u8]> {
