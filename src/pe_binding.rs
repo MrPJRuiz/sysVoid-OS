@@ -3,7 +3,29 @@
 use crate::{load_layout, pe, pe_exports, pe_imports};
 
 const MAX_IMPORTS: usize = 256;
-const FIXTURE: &[u8] = b"SysVoidFixture.dll";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Library {
+    Fixture,
+    Kernel32,
+}
+impl Library {
+    fn name(self) -> &'static [u8] {
+        match self {
+            Self::Fixture => b"SysVoidFixture.dll",
+            Self::Kernel32 => b"Kernel32.dll",
+        }
+    }
+    fn permits(self, symbol: pe_imports::Symbol<'_>) -> bool {
+        match self {
+            Self::Fixture => true,
+            Self::Kernel32 => match symbol {
+                pe_imports::Symbol::Name { name, .. } =>
+                    [b"GetCurrentProcessId".as_slice(), b"GetCurrentProcess", b"ExitProcess"].contains(&name),
+                _ => false,
+            },
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -38,10 +60,22 @@ fn image_end(image: &pe::Image<'_>, base: usize) -> Result<usize, Error> {
 /// Both destination slices must match their parsed image sizes. All fallible
 /// validation precedes staging; neither destination is modified on rejection.
 /// The pair uses hypothetical bases, not validated relocation or execution addresses.
-/// Only the original fixture module is supported. The caller selects its bytes;
+/// The caller explicitly selects the supported module and its bytes;
 /// the embedded DLL name is not a trust credential. No mapping, relocation,
 /// DLL initialization, filesystem search, or execution is performed.
 pub fn stage_pair(
+    exe_bytes: &[u8],
+    dll_bytes: &[u8],
+    exe_base: usize,
+    dll_base: usize,
+    output: &mut [u8],
+    dll_output: &mut [u8],
+) -> Result<usize, Error> {
+    stage_selected(Library::Fixture, exe_bytes, dll_bytes, exe_base, dll_base, output, dll_output)
+}
+
+pub fn stage_selected(
+    library: Library,
     exe_bytes: &[u8],
     dll_bytes: &[u8],
     exe_base: usize,
@@ -76,8 +110,8 @@ pub fn stage_pair(
     if modules.next().is_some() {
         return Err(Error::Unsupported);
     }
-    if !module.name.eq_ignore_ascii_case(FIXTURE)
-        || !exports.dll_name().eq_ignore_ascii_case(FIXTURE)
+    if !module.name.eq_ignore_ascii_case(library.name())
+        || !exports.dll_name().eq_ignore_ascii_case(library.name())
     {
         return Err(Error::Identity);
     }
@@ -87,6 +121,9 @@ pub fn stage_pair(
     for import in imports.imports() {
         if count == MAX_IMPORTS {
             return Err(Error::Limit);
+        }
+        if !library.permits(import.symbol) {
+            return Err(Error::Symbol);
         }
         let export = match import.symbol {
             pe_imports::Symbol::Name { name, .. } => exports.by_name(name),
