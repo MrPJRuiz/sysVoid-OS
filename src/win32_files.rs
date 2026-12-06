@@ -71,9 +71,19 @@ fn backend(reply: Reply) -> Result<u64> {
     }
 }
 
-pub struct Handles([Option<u64>; 4]);
+pub struct Handles([Option<u64>; 4], bool);
 impl Handles {
-    pub const fn new() -> Self { Self([None; 4]) }
+    pub const fn new() -> Self { Self([None; 4], false) }
+    #[cfg(feature = "win32-write-self-test")]
+    pub fn allow_write(&mut self) { self.1 = true; }
+    #[cfg(feature = "win32-write-self-test")]
+    fn writable_path(&self, task: u64, path: &[u8]) -> bool {
+        self.1 && match task {
+            0x4701 => path.starts_with(b"win32/users/user1/"),
+            0x4702 => path.starts_with(b"win32/users/user2/"),
+            _ => false,
+        }
+    }
     pub fn open(&mut self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service,
         args: [u64; 5]) -> Result<u64> {
         let [path, access, share, security, tail] = args;
@@ -82,15 +92,28 @@ impl Handles {
         if !memory.copy_in(tail, &mut bytes) { return Err(NOACCESS); }
         let q = |i: usize| u64::from_le_bytes(bytes[i..i+8].try_into().unwrap());
         // DWORD stack arguments have unspecified upper bits.
-        if access as u32 != 0x80000000 || share as u32 != 1 || security != 0
-            || q(0) as u32 != 3 || !matches!(q(8) as u32, 0 | 128) || q(16) != 0 {
+        let read_only = access as u32 == 0x80000000 && share as u32 == 1 && q(0) as u32 == 3;
+        let create = cfg!(feature = "win32-write-self-test") && self.1
+            && access as u32 == 0xc0000000 && share as u32 == 0 && q(0) as u32 == 1;
+        if !(read_only || create) || security != 0
+            || !matches!(q(8) as u32, 0 | 128) || q(16) != 0 {
             return Err(INVALID);
         }
         let slot = self.0.iter().position(Option::is_none).ok_or(4u32)?;
         let mut normalized = [0; 266];
         let n = read_path(memory, path, &mut normalized)?;
-        let h = backend(service.call(task, &mut PathMemory(&normalized[..n]),
-            Request { operation: 10, args: [0,n as u64,0,0] }))?;
+        let h = if create {
+            #[cfg(feature = "win32-write-self-test")]
+            {
+                if !self.writable_path(task, &normalized[..n]) { return Err(5); }
+                backend(service.create_new(task, &normalized[..n]))?
+            }
+            #[cfg(not(feature = "win32-write-self-test"))]
+            return Err(INVALID);
+        } else {
+            backend(service.call(task, &mut PathMemory(&normalized[..n]),
+                Request { operation: 10, args: [0,n as u64,0,0] }))?
+        };
         if h == 0 || h == u64::MAX { return Err(GENERAL); }
         self.0[slot] = Some(h);
         Ok(h)
@@ -113,6 +136,42 @@ impl Handles {
         }
         Ok(1)
     }
+    #[cfg(feature = "win32-write-self-test")]
+    pub fn write(&self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service,
+        args: [u64; 5]) -> Result<u64> {
+        let [handle, buffer, size, count, overlapped] = args;
+        let n = size as u32 as usize;
+        if !self.1 { return Err(5); }
+        if overlapped != 0 || n > 4096 { return Err(INVALID); }
+        if !self.0.contains(&Some(handle)) { return Err(BAD_HANDLE); }
+        let end = buffer.checked_add(n as u64).ok_or(NOACCESS)?;
+        let count_end = count.checked_add(4).ok_or(NOACCESS)?;
+        if count == 0 || !memory.validate(count,4,true) || !memory.validate(buffer,n,false)
+            || (n != 0 && buffer < count_end && count < end) { return Err(NOACCESS); }
+        if !memory.copy_out(count,&[0;4]) { return Err(NOACCESS); }
+        let written = backend(service.call(task,memory,Request {
+            operation: 12, args: [handle,buffer,n as u64,0]
+        }))?;
+        if written > n as u64 || !memory.copy_out(count,&(written as u32).to_le_bytes()) {
+            return Err(GENERAL);
+        }
+        Ok(1)
+    }
+
+    #[cfg(feature = "win32-write-self-test")]
+    pub fn mkdir(&self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service,
+        path: u64, security: u64) -> Result<u64> {
+        if !self.1 { return Err(5); }
+        if security != 0 { return Err(INVALID); }
+        let mut normalized = [0;266];
+        let n = read_path(memory,path,&mut normalized)?;
+        if !self.writable_path(task,&normalized[..n]) { return Err(5); }
+        backend(service.call(task,&mut PathMemory(&normalized[..n]),Request {
+            operation: 21, args: [0,n as u64,0o700,0]
+        }))?;
+        Ok(1)
+    }
+
     pub fn close(&mut self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service, handle: u64) -> Result<u64> {
         let slot = self.0.iter().position(|h| *h == Some(handle)).ok_or(BAD_HANDLE)?;
         // Native close invalidates the descriptor even on a deferred I/O error.
