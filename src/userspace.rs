@@ -147,6 +147,8 @@ struct Task {
     expected_status: u64,
     #[cfg(feature = "win32-memory-self-test")]
     last_error: u32,
+    #[cfg(feature = "win32-files-self-test")]
+    win32_handles: crate::win32_files::Handles,
     finished: bool,
     faulted: bool,
 }
@@ -193,6 +195,8 @@ impl Task {
             expected_status: input + 1,
             #[cfg(feature = "win32-memory-self-test")]
             last_error: 0,
+            #[cfg(feature = "win32-files-self-test")]
+            win32_handles: crate::win32_files::Handles::new(),
             finished: false,
             faulted: false,
         })
@@ -265,6 +269,25 @@ impl Task {
             6 => {
                 // Return scheduler-owned process identity, never a guest-supplied ID.
                 self.context.registers.rax = u64::from(u32::try_from(self.id).map_err(|_| &b"process ID out of DWORD range"[..])?);
+            }
+            #[cfg(feature = "win32-files-self-test")]
+            8 => {
+                let r = &self.context.registers;
+                let op = r.rax;
+                let args = [r.rcx,r.rdx,r.r8,r.r9,r.r10];
+                let result = match op {
+                    28 => self.win32_handles.open(self.id, &mut self.pages, service, args),
+                    29 => self.win32_handles.read(self.id, &mut self.pages, service, args),
+                    30 => self.win32_handles.close(self.id, &mut self.pages, service, args[0]),
+                    _ => Err(87),
+                };
+                self.context.registers.rax = match result {
+                    Ok(value) => value,
+                    Err(code) => {
+                        self.write_last_error(code)?;
+                        if op == 28 { u64::MAX } else { 0 }
+                    }
+                };
             }
             4 => {
                 let r = &self.context.registers;
@@ -541,6 +564,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         4 => 6, // Resolve the current process ID on the owned scheduler stack.
         #[cfg(feature = "win32-memory-self-test")]
         5..=9 => 7, // Page-table changes only after restoring the boot root.
+        #[cfg(feature = "win32-files-self-test")]
+        28..=30 => 8,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -644,6 +669,8 @@ pub fn verify_pe_execution(
     verify_win32_env(frames, timer_verified)?;
     #[cfg(feature = "win32-multi-self-test")]
     verify_win32_multi(frames, timer_verified)?;
+    #[cfg(feature = "win32-files-self-test")]
+    verify_win32_files(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
     verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
@@ -1319,5 +1346,58 @@ fn verify_win32_multi(
         return Err(b"Win32 multi frames not reclaimed");
     }
     serial::write(b"sysVoid: Win32 two-library Kernel32 NTDLL binding and coherent private TEB errors verified; frames reclaimed\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "win32-files-self-test")]
+fn verify_win32_files(frames: &mut FrameAllocator, timer_verified: bool) -> Result<(), &'static [u8]> {
+    use crate::win32_env::{Blocks, TEB};
+    const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/files.exe");
+    const DLL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    let mut exe = [0u8; 12288];
+    let mut dll = [0u8; 12288];
+    let plan = crate::pe_pair_process::Plan::fixed_selected(
+        crate::pe_binding::Library::Kernel32, EXE, DLL, &mut exe, &mut dll,
+    ).map_err(|_| &b"Win32 file pair refused"[..])?;
+    let layout = plan.layout().map_err(|_| &b"Win32 file layout refused"[..])?;
+    let a = Blocks::new(0x4601,0x7f8000010000).ok_or(&b"Win32 file env A refused"[..])?;
+    let b = Blocks::new(0x4602,0x7f8000010000).ok_or(&b"Win32 file env B refused"[..])?;
+    let la = a.layout(&layout).ok_or(&b"Win32 file A layout refused"[..])?;
+    let lb = b.layout(&layout).ok_or(&b"Win32 file B layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let gs = read_gs_base();
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut first = Task::new(frames,&la,0x4601,0x4600,timer.is_some(),false)
+            .ok_or(&b"Win32 file A task refused"[..])?;
+        let mut second = Task::new(frames,&lb,0x4602,0x4601,timer.is_some(),false)
+            .ok_or(&b"Win32 file B task refused"[..])?;
+        let root = first.pages.root_address();
+        if root == second.pages.root_address() { return Err(&b"Win32 file roots overlap"[..]); }
+        first.context.gs_base = TEB as u64;
+        second.context.gs_base = TEB as u64;
+        let mut service = crate::win32_files::Fixture::new();
+        while !first.finished || !second.finished {
+            for task in [&mut first,&mut second] {
+                if !task.finished {
+                    task.dispatch(timer.as_ref(), &mut service)?;
+                    if task.faulted || read_gs_base() != gs {
+                        return Err(&b"Win32 file task fault or GS restore failed"[..]);
+                    }
+                }
+            }
+        }
+        if !service.empty() || service.closed_tasks != 2 {
+            return Err(&b"Win32 file teardown leaked descriptors"[..]);
+        }
+        Ok(root)
+    })();
+    unsafe { frames.rewind(checkpoint) };
+    let root = outcome?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) { return Err(b"Win32 file frames not reclaimed"); }
+    serial::write(b"sysVoid: Win32 read-only file bridge verified; private handles cursors and teardown; frames reclaimed\r\n");
     Ok(())
 }
