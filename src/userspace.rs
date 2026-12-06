@@ -231,6 +231,11 @@ impl Task {
                 self.log(b" yielded\r\n");
             }
             3 => self.log(b" preempted\r\n"),
+            #[cfg(feature = "win32-process-self-test")]
+            6 => {
+                // Return scheduler-owned process identity, never a guest-supplied ID.
+                self.context.registers.rax = u64::from(u32::try_from(self.id).map_err(|_| &b"process ID out of DWORD range"[..])?);
+            }
             4 => {
                 let r = &self.context.registers;
                 let request = Request {
@@ -465,6 +470,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
             registers.rax = 0;
             2 // Yield to the scheduler.
         }
+        #[cfg(feature = "win32-process-self-test")]
+        4 => 6, // Resolve the current process ID on the owned scheduler stack.
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -560,6 +567,8 @@ pub fn verify_pe_execution(
     verify_pe_pair(frames, timer_verified)?;
     #[cfg(feature = "pe-pair-fault-self-test")]
     verify_pe_pair_fault(frames, timer_verified)?;
+    #[cfg(feature = "win32-process-self-test")]
+    verify_win32_process(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
     verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
@@ -969,5 +978,56 @@ fn verify_pe_pair_fault(
         return Err(b"DLL fault pair frames not reclaimed");
     }
     serial::write(b"sysVoid: DLL invalid instruction contained; healthy DLL peer returned 43; frames reclaimed\r\n");
+    Ok(())
+}
+
+/// Original executable and independently authored Kernel32 subset only.
+#[cfg(feature = "win32-process-self-test")]
+fn verify_win32_process(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/process.exe");
+    const DLL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    let mut exe = [0u8; 12288];
+    let mut dll = [0u8; 12288];
+    let plan = crate::pe_pair_process::Plan::fixed_selected(
+        crate::pe_binding::Library::Kernel32, EXE, DLL, &mut exe, &mut dll,
+    ).map_err(|_| &b"Win32 API pair plan refused"[..])?;
+    let layout = plan.layout().map_err(|_| &b"Win32 API layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut first = Task::new(frames, &layout, 0x4201, 0x4200, timer.is_some(), false)
+            .ok_or(&b"Win32 first task allocation failed"[..])?;
+        let mut peer = Task::new(frames, &layout, 0x4202, 0x4201, timer.is_some(), false)
+            .ok_or(&b"Win32 peer task allocation failed"[..])?;
+        let root = first.pages.root_address();
+        if root == peer.pages.root_address() {
+            return Err(&b"Win32 API process roots overlap"[..]);
+        }
+        let mut service = crate::file_calls::Unavailable;
+        // Interleave queries and completion in two different private address spaces.
+        while !first.finished || !peer.finished {
+            for task in [&mut first, &mut peer] {
+                if !task.finished {
+                    task.dispatch(timer.as_ref(), &mut service)?;
+                    if task.faulted {
+                        return Err(&b"Win32 API process faulted"[..]);
+                    }
+                }
+            }
+        }
+        Ok(root)
+    })();
+    unsafe { frames.rewind(checkpoint) };
+    let root = outcome?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) {
+        return Err(b"Win32 API frames not reclaimed");
+    }
+    serial::write(b"sysVoid: original Kernel32 process APIs verified; distinct process IDs and explicit exits; frames reclaimed\r\n");
     Ok(())
 }
