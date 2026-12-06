@@ -39,6 +39,10 @@ pub trait UserMemory {
 pub trait Service {
     fn enabled(&self) -> bool;
     fn call(&mut self, task: u64, memory: &mut impl UserMemory, request: Request) -> Reply;
+    #[cfg(feature = "win32-write-self-test")]
+    fn create_new(&mut self, _task: u64, _path: &[u8]) -> Reply {
+        Reply { value: 0, status: Status::Unavailable }
+    }
     fn close_task(&mut self, task: u64) -> core::result::Result<(), &'static [u8]>;
     /// Called only by the scheduler when no task remains runnable.
     fn idle(&mut self) -> core::result::Result<(), &'static [u8]> {
@@ -384,6 +388,16 @@ mod storage {
             if result == Err(Status::Operation) {
                 self.rejected = self.rejected.saturating_add(1);
             }
+            Reply::result(result)
+        }
+        #[cfg(feature = "win32-write-self-test")]
+        fn create_new(&mut self, task: u64, path: &[u8]) -> Reply {
+            let result = (|| {
+                let credentials = &self.identities.iter().find(|(id, _)| *id == task)
+                    .ok_or(Status::Operation)?.1;
+                let mut session = self.mount.task_access(task, credentials).map_err(|_| Status::Operation)?;
+                session.create_new_file(path, self.now).map_err(|_| Status::Operation)
+            })();
             Reply::result(result)
         }
         fn idle(&mut self) -> core::result::Result<(), &'static [u8]> {
