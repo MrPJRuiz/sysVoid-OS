@@ -149,6 +149,8 @@ struct Task {
     last_error: u32,
     #[cfg(feature = "win32-files-self-test")]
     win32_handles: crate::win32_files::Handles,
+    #[cfg(feature = "win32-files-self-test")]
+    win32_file_only: bool,
     finished: bool,
     faulted: bool,
 }
@@ -197,6 +199,8 @@ impl Task {
             last_error: 0,
             #[cfg(feature = "win32-files-self-test")]
             win32_handles: crate::win32_files::Handles::new(),
+            #[cfg(feature = "win32-files-self-test")]
+            win32_file_only: false,
             finished: false,
             faulted: false,
         })
@@ -295,6 +299,11 @@ impl Task {
                     operation: r.rax,
                     args: [r.rdi, r.rsi, r.rdx, r.r10],
                 };
+                #[cfg(feature = "win32-files-self-test")]
+                let reply = if self.win32_file_only {
+                    crate::file_calls::Reply { value: 0, status: crate::file_calls::Status::Unavailable }
+                } else { service.call(self.id, &mut self.pages, request) };
+                #[cfg(not(feature = "win32-files-self-test"))]
                 let reply = service.call(self.id, &mut self.pages, request);
                 self.context.registers.rax = reply.value;
                 self.context.registers.rdx = reply.status as u64;
@@ -1351,6 +1360,18 @@ fn verify_win32_multi(
 
 #[cfg(feature = "win32-files-self-test")]
 fn verify_win32_files(frames: &mut FrameAllocator, timer_verified: bool) -> Result<(), &'static [u8]> {
+    let mut service = crate::win32_files::Fixture::new();
+    run_win32_files(frames, timer_verified, &mut service)?;
+    if !service.empty() || service.closed_tasks != 2 {
+        return Err(b"Win32 file teardown leaked descriptors");
+    }
+    serial::write(b"sysVoid: Win32 read-only file bridge verified; private handles cursors and teardown; frames reclaimed\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "win32-files-self-test")]
+pub fn run_win32_files(frames: &mut FrameAllocator, timer_verified: bool,
+    service: &mut impl Service) -> Result<(), &'static [u8]> {
     use crate::win32_env::{Blocks, TEB};
     const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/files.exe");
     const DLL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
@@ -1376,19 +1397,17 @@ fn verify_win32_files(frames: &mut FrameAllocator, timer_verified: bool) -> Resu
         if root == second.pages.root_address() { return Err(&b"Win32 file roots overlap"[..]); }
         first.context.gs_base = TEB as u64;
         second.context.gs_base = TEB as u64;
-        let mut service = crate::win32_files::Fixture::new();
+        first.win32_file_only = true;
+        second.win32_file_only = true;
         while !first.finished || !second.finished {
             for task in [&mut first,&mut second] {
                 if !task.finished {
-                    task.dispatch(timer.as_ref(), &mut service)?;
+                    task.dispatch(timer.as_ref(), service)?;
                     if task.faulted || read_gs_base() != gs {
                         return Err(&b"Win32 file task fault or GS restore failed"[..]);
                     }
                 }
             }
-        }
-        if !service.empty() || service.closed_tasks != 2 {
-            return Err(&b"Win32 file teardown leaked descriptors"[..]);
         }
         Ok(root)
     })();
@@ -1398,6 +1417,5 @@ fn verify_win32_files(frames: &mut FrameAllocator, timer_verified: bool) -> Resu
     let reused = frames.allocate().map(|f| f.address());
     unsafe { frames.rewind(checkpoint) };
     if reused != Some(root) { return Err(b"Win32 file frames not reclaimed"); }
-    serial::write(b"sysVoid: Win32 read-only file bridge verified; private handles cursors and teardown; frames reclaimed\r\n");
     Ok(())
 }
