@@ -17,17 +17,17 @@ pub fn translate(path: &[u16], out: &mut [u8; 266]) -> Result<usize> {
     let mut n = PREFIX.len();
     out[..n].copy_from_slice(PREFIX);
     for component in path[3..].split(|&c| c == 92) {
-        if component.is_empty() || component.len() > 255 || component[0] == 46
-            || component.last() == Some(&46) { return Err(123); }
+        if component.is_empty() || component.len() > 255 || matches!(component[0], 32 | 46)
+            || matches!(component.last(), Some(32 | 46)) { return Err(123); }
         let start = n;
         for &c in component {
             let b = u8::try_from(c).map_err(|_| 123u32)?;
-            if !(b.is_ascii_alphanumeric() || b"_.-".contains(&b)) { return Err(123); }
+            if !(b.is_ascii_alphanumeric() || b"_.- ".contains(&b)) { return Err(123); }
             out[n] = b.to_ascii_lowercase();
             n += 1;
         }
         let stem = out[start..n].split(|&b| b == b'.').next().unwrap();
-        if matches!(stem, b"con" | b"prn" | b"aux" | b"nul")
+        if stem.last() == Some(&b' ') || matches!(stem, b"con" | b"prn" | b"aux" | b"nul")
             || (stem.len() == 4 && matches!(&stem[..3], b"com" | b"lpt")
                 && stem[3].is_ascii_digit()) { return Err(123); }
         out[n] = b'/';
@@ -180,6 +180,9 @@ mod tests {
         let p: Vec<u16> = r"C:\Windows\ReadMe.TXT".encode_utf16().collect();
         let n = translate(&p,&mut out).unwrap();
         assert_eq!(&out[..n],b"win32/windows/readme.txt");
+        let p: Vec<u16> = r"C:\Program Files\sysVoid.exe".encode_utf16().collect();
+        let n = translate(&p,&mut out).unwrap();
+        assert_eq!(&out[..n],b"win32/program files/sysvoid.exe");
         for bad in [r"C:\..\secret",r"C:\CON.txt",r"C:\a:stream",r"C:\a.",r"C:\a\\b",r"D:\file",r"C:file",r"\\server\file",r"C:\a/b"] {
             assert!(translate(&bad.encode_utf16().collect::<Vec<_>>(), &mut out).is_err(),"{bad}");
         }
