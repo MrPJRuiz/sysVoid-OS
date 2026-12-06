@@ -35,6 +35,15 @@ def main():
     paired.mkdir(exist_ok=True)
     subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000020000',f'/def:{ROOT/"apps/pe-fixture/imports.def"}',f'/implib:{paired/"SysVoidFixture.lib"}',f'/out:{paired/"SysVoidFixture.dll"}',str(output/'exports.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_import_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{paired/"imports.exe"}',str(output/'imports.obj'),str(paired/"SysVoidFixture.lib")],check=True,cwd=ROOT)
+    # An independently built faulting DLL with the same export contract.
+    fault = paired / 'fault'
+    fault.mkdir(exist_ok=True)
+    fault_source = fault / 'exports.rs'
+    source = (ROOT/'apps/pe-fixture/exports.rs').read_text()
+    assert source.count('    lea eax, [rcx + 1]') == 1
+    fault_source.write_text(source.replace('    lea eax, [rcx + 1]', '    ud2'))
+    subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(fault_source),'-o',str(fault/'exports.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000020000',f'/def:{ROOT/"apps/pe-fixture/imports.def"}',f'/implib:{fault/"SysVoidFixture.lib"}',f'/out:{fault/"SysVoidFixture.dll"}',str(fault/'exports.obj')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',
