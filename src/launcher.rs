@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn hit_testing_follows_filtered_rows_and_dismisses_outside_clicks() {
         let mut m = Menu::new();
-        assert_eq!(m.hit(100, 600, 1920, 1080), Some(Key::Focus(200)));
+        assert_eq!(m.hit(100, if cfg!(feature = "registry-editor-preview") {515}else{600}, 1920, 1080), Some(Key::Focus(200)));
         for b in b"diagnostics" {
             m.input(Key::Text(*b));
         }

@@ -1,0 +1,9 @@
+# Authenticated graphical Registry Editor preview
+
+Opt-in feature: registry-editor-preview (extends desktop-session-preview, not the Windows PE test kernel). The application is listed in the existing Applications launcher. Search for Registry Editor and press Enter. Keyboard-only first release: Tab switches subkeys/values; arrows or Page Up/Down select rows; Enter opens a subkey; Backspace navigates up; N creates a child; E sets a decimal DWORD by name; D deletes the selected item only after typing DELETE; S explicitly saves; Esc closes and discards unsaved changes. Locking and switching applications also discard unsaved edits. Strings and binary values can be viewed but not edited in this preview.
+
+The account authority derives UID exclusively from the current authenticated session and revalidates it before save. The account-owned hive is loaded from the root-only system/registry directory, using the same validated snapshot format and staged journaled publication as the earlier PE fixture. Missing hives start empty. Invalid existing data fails closed. Successful save includes filesystem sync. There is no background save or general Windows app launcher in this separate desktop build.
+
+The framebuffer renderer uses existing desktop theme/font assets. The hosted controller suite exercises real hive editing, confirmed deletion, snapshot round trip and application launcher search. CI compiles the actual UEFI preview kernel. Interactive login, on-screen appearance, real disk save and reopen through the UI require an additional VM input test; compilation is not equivalent to interactive validation.
+
+Build: cargo build --release --locked --offline --features registry-editor-preview --target-dir target/registry-editor-preview. Use the repository's existing guarded disposable desktop-preview boot procedure with this EFI binary. Do not target a real disk. Main is unchanged.

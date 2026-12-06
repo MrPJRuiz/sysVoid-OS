@@ -153,3 +153,45 @@ impl Panel {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keyboard_workflow_and_confirmation() {
+        let mut panel=Panel::new(1000,1,Hive::new(1000).unwrap()).unwrap();
+        panel.input(Key::Enter);
+        panel.input(Key::Text(b'n'));
+        for &b in b"Display"{panel.input(Key::Text(b));}
+        panel.input(Key::Enter);
+        panel.input(Key::Enter);
+        panel.input(Key::Text(b'e'));
+        for &b in b"Width"{panel.input(Key::Text(b));}
+        panel.input(Key::Enter);
+        for &b in b"1920"{panel.input(Key::Text(b));}
+        panel.input(Key::Enter);
+        panel.input(Key::Tab(false));
+        assert_eq!(panel.editor.value(&panel.hive,0),Ok((&b"width"[..],REG_DWORD,&1920u32.to_le_bytes()[..])));
+        panel.input(Key::Text(b'd'));
+        panel.input(Key::Escape);
+        assert!(panel.editor.value(&panel.hive,0).is_ok());
+        let mut raw=[0;crate::win32_registry::MAX_SNAPSHOT];
+        assert!(panel.input(Key::Text(b's'))==Action::Save);
+        let n=panel.snapshot(&mut raw).unwrap();
+        panel.saved(true);
+        assert!(!panel.dirty);
+        let mut hive=Hive::decode_snapshot(1000,&raw[..n]).unwrap();
+        let p=Principal{uid:1000,task:2};
+        let path:Vec<u16>="Software\\Display".encode_utf16().collect();
+        let (key,_)=hive.open(p,crate::win32_registry::HKCU,&path,1,false).unwrap();
+        let mut data=[0;4];
+        let name:Vec<u16>="Width".encode_utf16().collect();
+        hive.query(p,key,&name,Some(&mut data)).unwrap();
+        assert_eq!(data,1920u32.to_le_bytes());
+        panel.input(Key::Text(b'd'));
+        for &b in b"DELETE"{panel.input(Key::Text(b));}
+        panel.input(Key::Enter);
+        assert!(panel.editor.value(&panel.hive,0).is_err());
+        panel.close().unwrap();
+    }
+}
