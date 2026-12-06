@@ -34,7 +34,7 @@ impl Library {
             },
             Self::Kernel32 => match symbol {
                 pe_imports::Symbol::Name { name, .. } =>
-                    [b"GetCurrentProcessId".as_slice(), b"GetCurrentProcess", b"ExitProcess", b"VirtualAlloc", b"VirtualFree", b"VirtualProtect", b"GetLastError", b"SetLastError", b"CreateFileW", b"ReadFile", b"CloseHandle", b"WriteFile", b"CreateDirectoryW", b"SetFilePointerEx", b"FlushFileBuffers", b"DeleteFileW", b"MoveFileW", b"GetCommandLineW", b"GetEnvironmentVariableW", b"SetEnvironmentVariableW", b"GetModuleFileNameW", b"GetCurrentDirectoryW", b"SetCurrentDirectoryW", b"GetFullPathNameW"].contains(&name),
+                    [b"GetCurrentProcessId".as_slice(), b"GetCurrentProcess", b"ExitProcess", b"VirtualAlloc", b"VirtualFree", b"VirtualProtect", b"GetLastError", b"SetLastError", b"CreateFileW", b"ReadFile", b"CloseHandle", b"WriteFile", b"CreateDirectoryW", b"SetFilePointerEx", b"FlushFileBuffers", b"DeleteFileW", b"MoveFileW", b"GetCommandLineW", b"GetEnvironmentVariableW", b"SetEnvironmentVariableW", b"GetModuleFileNameW", b"GetCurrentDirectoryW", b"SetCurrentDirectoryW", b"GetFullPathNameW", b"CreateProcessW", b"GetExitCodeProcess", b"WaitForSingleObject", b"GetExitCodeThread"].contains(&name),
                 _ => false,
             },
         }

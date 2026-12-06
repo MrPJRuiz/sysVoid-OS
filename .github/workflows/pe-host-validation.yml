@@ -86,3 +86,11 @@ jobs:
           target/registry-host/editor-tests
       - name: Build authenticated Registry Editor graphical preview
         run: cargo build --release --locked --offline --features registry-editor-preview --target-dir target/registry-editor-preview
+      - name: Test restricted process service state machine
+        run: |
+          rustc --edition=2024 --test --cfg 'feature="win32-spawn-self-test"' scripts/win32_spawn_host.rs --target x86_64-unknown-linux-gnu -o target/registry-host/spawn-tests
+          target/registry-host/spawn-tests
+      - name: Build and verify restricted Win32 child process launch
+        run: |
+          cargo build --release --locked --offline --features win32-spawn-self-test --target-dir target/win32-spawn-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-spawn-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-spawn

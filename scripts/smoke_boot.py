@@ -228,7 +228,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -265,6 +265,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                         if (b"sysVoid: Win32 read-only file bridge verified; private handles cursors and teardown; frames reclaimed" in output
                                             and b"task 0x0000000000004601 exited with status=0x0000000000004601" in output
                                             and b"task 0x0000000000004602 exited with status=0x0000000000004602" in output):
+                                            if mode == "win32-spawn" and (b"sysVoid: restricted CreateProcessW child execution handles and polling verified; frames reclaimed" in output
+                                                and b"task 0x0000000000004a01 exited with status=0x0000000000004a01" in output
+                                                and b"task 0x0000000000004a02 exited with status=0x0000000000004a02" in output):
+                                                return "restricted child process creation, handle ownership, polling and frame cleanup passed"
                                             if mode == "win32-files":
                                                 return "Win32 read-only file service, ownership and cleanup passed with previous PE and ELF gates"
                                             if mode == "win32-registry" and (b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed" in output
@@ -923,6 +927,7 @@ def main() -> None:
     expectation.add_argument("--expect-win32-registry", dest="mode", action="store_const", const="win32-registry")
     expectation.add_argument("--expect-win32-write", dest="mode", action="store_const", const="win32-write")
     expectation.add_argument("--expect-win32-disk", dest="mode", action="store_const", const="win32-disk")
+    expectation.add_argument("--expect-win32-spawn", dest="mode", action="store_const", const="win32-spawn")
     expectation.add_argument("--expect-win32-files", dest="mode", action="store_const", const="win32-files")
     expectation.add_argument("--expect-win32-multi", dest="mode", action="store_const", const="win32-multi")
     expectation.add_argument("--expect-win32-env", dest="mode", action="store_const", const="win32-env")

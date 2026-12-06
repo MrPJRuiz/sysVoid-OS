@@ -138,6 +138,8 @@ mod wall_clock;
 mod win32_env;
 #[cfg(all(feature = "win32-files-self-test", not(feature = "exception-self-test")))]
 mod win32_files;
+#[cfg(all(feature = "win32-spawn-self-test", not(feature = "exception-self-test")))]
+mod win32_spawn;
 #[cfg(all(any(feature = "win32-registry-self-test", feature = "registry-editor-preview"), not(feature = "exception-self-test")))]
 mod win32_registry;
 #[cfg(all(feature = "registry-editor-preview", not(feature = "exception-self-test")))]

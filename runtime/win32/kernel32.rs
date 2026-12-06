@@ -140,4 +140,26 @@ sysvoid_get_full_path_name_w:
     mov eax, 52
     int 0x80
     ret
+
+.globl sysvoid_create_process_w
+sysvoid_create_process_w:
+    lea r10,[rsp+40]
+    mov eax,53
+    int 0x80
+    ret
+.globl sysvoid_get_exit_code_process
+sysvoid_get_exit_code_process:
+    mov eax,54
+    int 0x80
+    ret
+.globl sysvoid_wait_for_single_object
+sysvoid_wait_for_single_object:
+    mov eax,55
+    int 0x80
+    ret
+.globl sysvoid_get_exit_code_thread
+sysvoid_get_exit_code_thread:
+    mov eax,56
+    int 0x80
+    ret
 "#);

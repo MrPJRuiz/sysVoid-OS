@@ -290,7 +290,13 @@ impl Task {
                 let result = match op {
                     28 => self.win32_handles.open(self.id, &mut self.pages, service, args),
                     29 => self.win32_handles.read(self.id, &mut self.pages, service, args),
-                    30 => self.win32_handles.close(self.id, &mut self.pages, service, args[0]),
+                    30 => {
+                        #[cfg(feature = "win32-spawn-self-test")]
+                        if let Some(result)=service.process_call(self.id,&mut self.pages,30,args){result}
+                        else {self.win32_handles.close(self.id,&mut self.pages,service,args[0])}
+                        #[cfg(not(feature = "win32-spawn-self-test"))]
+                        self.win32_handles.close(self.id,&mut self.pages,service,args[0])
+                    },
                     #[cfg(feature = "win32-write-self-test")]
                     31 => self.win32_handles.write(self.id, &mut self.pages, service, args),
                     #[cfg(feature = "win32-write-self-test")]
@@ -357,6 +363,17 @@ impl Task {
                 self.context.registers.rax=match result{
                     Ok((n,truncated))=>{if truncated{self.write_last_error(122)?;}n},
                     Err(code)=>{self.write_last_error(code)?;0},
+                };
+            }
+            #[cfg(feature = "win32-spawn-self-test")]
+            12 => {
+                let r=&self.context.registers;
+                let op=r.rax;
+                let args=[r.rcx,r.rdx,r.r8,r.r9,r.r10];
+                let result=service.process_call(self.id,&mut self.pages,op,args).unwrap_or(Err(50));
+                self.context.registers.rax=match result{
+                    Ok(value)=>value,
+                    Err(code)=>{self.write_last_error(code)?;if op==55{u64::from(u32::MAX)}else{0}}
                 };
             }
             4 => {
@@ -649,6 +666,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         46..=48 => 10,
         #[cfg(feature = "win32-env-self-test")]
         49..=52 => 11,
+        #[cfg(feature = "win32-spawn-self-test")]
+        53..=56 => 12,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -754,6 +773,8 @@ pub fn verify_pe_execution(
     verify_win32_multi(frames, timer_verified)?;
     #[cfg(feature = "win32-files-self-test")]
     verify_win32_files(frames, timer_verified)?;
+    #[cfg(feature = "win32-spawn-self-test")]
+    verify_win32_spawn(frames,timer_verified)?;
     #[cfg(feature = "win32-registry-self-test")]
     verify_win32_registry(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
@@ -1592,5 +1613,70 @@ pub fn run_registry_probe(frames: &mut FrameAllocator,timer_verified: bool,
     let reused = frames.allocate().map(|f| f.address());
     unsafe { frames.rewind(checkpoint) };
     if reused != Some(root) { return Err(b"registry frames not reclaimed"); }
+    Ok(())
+}
+
+#[cfg(feature = "win32-spawn-self-test")]
+fn verify_win32_spawn(frames:&mut FrameAllocator,timer_verified:bool)->Result<(),&'static [u8]>{
+    use crate::win32_spawn::{Fixture,PARENT,CHILD};
+    use crate::win32_env::{Blocks,TEB,PEB};
+    const P:&[u8]=include_bytes!("../target/pe-fixture/win32/spawn-parent.exe");
+    const C:&[u8]=include_bytes!("../target/pe-fixture/win32/spawn-child.exe");
+    const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    let mut pe=[0;12288];let mut ce=[0;12288];let mut pd=[0;12288];let mut cd=[0;12288];
+    let parent=crate::pe_pair_process::Plan::fixed_selected(crate::pe_binding::Library::Kernel32,P,K,&mut pe,&mut pd)
+        .map_err(|_| &b"spawn parent pair refused"[..])?;
+    let child=crate::pe_pair_process::Plan::fixed_selected(crate::pe_binding::Library::Kernel32,C,K,&mut ce,&mut cd)
+        .map_err(|_| &b"spawn child pair refused"[..])?;
+    let pl=parent.layout().map_err(|_| &b"spawn parent layout refused"[..])?;
+    let cl=child.layout().map_err(|_| &b"spawn child layout refused"[..])?;
+    let pb=Blocks::new(PARENT,0x7f8000010000).ok_or(&b"spawn parent env refused"[..])?;
+    let cb=Blocks::new(CHILD,0x7f8000010000).ok_or(&b"spawn child env refused"[..])?;
+    let pl=pb.layout(&pl).ok_or(&b"spawn parent combined layout refused"[..])?;
+    let cl=cb.layout(&cl).ok_or(&b"spawn child combined layout refused"[..])?;
+    let timer=SliceTimer::after_probe(timer_verified);
+    let gs=read_gs_base();
+    let checkpoint=frames.checkpoint();
+    let result=(||{
+        let mut parent=Task::new(frames,&pl,PARENT,PARENT-1,timer.is_some(),false)
+            .ok_or(&b"spawn parent task refused"[..])?;
+        // Reserve and map the one trusted child before accepting a request.
+        // It cannot run until the parent successfully calls CreateProcessW.
+        let mut child=Task::new(frames,&cl,CHILD,CHILD-1,timer.is_some(),false)
+            .ok_or(&b"spawn child task refused"[..])?;
+        let root=parent.pages.root_address();
+        if root==child.pages.root_address(){return Err(&b"spawn roots overlap"[..]);}
+        parent.context.gs_base=TEB as u64;child.context.gs_base=TEB as u64;
+        parent.win32_file_only=true;child.win32_file_only=true;
+        let mut service=Fixture::new();
+        for _ in 0..1024{
+            if !parent.finished{parent.dispatch(timer.as_ref(),&mut service)?;}
+            if service.requested() && !service.start(){return Err(&b"spawn state invalid"[..]);}
+            if service.running(){
+                child.dispatch(timer.as_ref(),&mut service)?;
+                if child.finished && !service.complete(if child.faulted{0xc0000005}else{child.context.registers.rax as u32}){
+                    return Err(&b"spawn completion refused"[..]);
+                }
+            }
+            if read_gs_base()!=gs || parent.faulted || child.faulted{return Err(&b"spawn task fault or GS mismatch"[..]);}
+            if parent.finished && child.finished{
+                if !service.verified(){return Err(&b"spawn handle cleanup failed"[..]);}
+                for task in [&parent,&child]{
+                    let mut data=[0;8];
+                    if !task.pages.copy_from_user(PEB as u64+0xff0,&mut data) || u64::from_le_bytes(data)!=task.id{
+                        return Err(&b"spawn private page mismatch"[..]);
+                    }
+                }
+                return Ok(root);
+            }
+        }
+        Err(&b"spawn dispatch budget exhausted"[..])
+    })();
+    unsafe{frames.rewind(checkpoint);}
+    let root=result?;
+    let checkpoint=frames.checkpoint();let reused=frames.allocate().map(|f|f.address());
+    unsafe{frames.rewind(checkpoint);}
+    if reused!=Some(root){return Err(b"spawn frames not reclaimed");}
+    serial::write(b"sysVoid: restricted CreateProcessW child execution handles and polling verified; frames reclaimed\r\n");
     Ok(())
 }

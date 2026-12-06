@@ -24,3 +24,7 @@ EXPORTS
     GetCurrentDirectoryW=sysvoid_get_current_directory_w
     SetCurrentDirectoryW=sysvoid_set_current_directory_w
     GetFullPathNameW=sysvoid_get_full_path_name_w
+    CreateProcessW=sysvoid_create_process_w
+    GetExitCodeProcess=sysvoid_get_exit_code_process
+    WaitForSingleObject=sysvoid_wait_for_single_object
+    GetExitCodeThread=sysvoid_get_exit_code_thread
