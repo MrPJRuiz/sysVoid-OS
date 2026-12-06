@@ -95,7 +95,7 @@ sysvoid_svpipeline_entry:
     call qword ptr [rip+__imp_SvCompletedFence]
     test rax,rax
     jnz fail
-    mov byte ptr [rsp+182],16
+    mov byte ptr [rsp+182],0
     mov ecx,1
     lea rdx,[rsp+48]
     mov r8d,4
