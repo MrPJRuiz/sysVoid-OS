@@ -122,7 +122,7 @@ mod tests {
         assert!(Plan::fixed(&exe, &nt, &kernel, &mut a, &mut b, &mut c).is_err());
         assert_eq!((a.clone(), b.clone(), c.clone()), prior);
         let mut bad = exe.clone();
-        let pos = bad.windows(19).position(|w| w == b"RtlGetLastWin32Error").unwrap();
+        let pos = bad.windows(b"RtlGetLastWin32Error".len()).position(|w| w == b"RtlGetLastWin32Error").unwrap();
         bad[pos] = b'X';
         assert!(matches!(Plan::fixed(&bad, &kernel, &nt, &mut a, &mut b, &mut c), Err(Error::Symbol)));
         assert_eq!((a.clone(), b.clone(), c.clone()), prior);
