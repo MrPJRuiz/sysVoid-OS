@@ -136,6 +136,8 @@ mod userspace;
 mod wall_clock;
 #[cfg(all(feature = "win32-env-self-test", not(feature = "exception-self-test")))]
 mod win32_env;
+#[cfg(all(feature = "win32-files-self-test", not(feature = "exception-self-test")))]
+mod win32_files;
 
 use core::arch::asm;
 use core::ffi::c_void;
