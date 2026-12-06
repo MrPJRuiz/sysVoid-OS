@@ -4,6 +4,9 @@ on:
     branches: [dev/pe-binding-staging]
   pull_request:
     branches: [main]
+concurrency:
+  group: pe-validation-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -44,3 +47,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-process-self-test --target-dir target/win32-process-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-process-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-process
+      - name: Build and verify original Win32 memory API subset
+        run: |
+          cargo build --release --locked --offline --features win32-memory-self-test --target-dir target/win32-memory-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-memory-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-memory
