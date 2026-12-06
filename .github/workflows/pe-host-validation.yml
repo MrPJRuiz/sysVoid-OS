@@ -80,3 +80,5 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-registry-disk-self-test --target-dir target/win32-registry-disk-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-registry-disk-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-registry-disk
+      - name: Build authenticated Registry Editor graphical preview
+        run: cargo build --release --locked --offline --features registry-editor-preview --target-dir target/registry-editor-preview

@@ -5,13 +5,15 @@ pub enum App {
     Files,
     Settings,
     Diagnostics,
+    #[cfg(feature = "registry-editor-preview")]
+    Registry,
 }
 struct Entry {
     app: App,
     name: &'static [u8],
     detail: &'static [u8],
 }
-const APPS: [Entry; 3] = [
+const APPS: &[Entry] = &[
     Entry {
         app: App::Files,
         name: b"File Explorer",
@@ -27,6 +29,8 @@ const APPS: [Entry; 3] = [
         name: b"Session Diagnostics",
         detail: b"Check your session and storage",
     },
+    #[cfg(feature = "registry-editor-preview")]
+    Entry {app:App::Registry,name:b"Registry Editor",detail:b"Browse and edit your private settings"},
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
@@ -56,8 +60,8 @@ impl Menu {
             focus: Focus::App(0),
         }
     }
-    fn matches(&self) -> ([usize; 3], usize) {
-        let mut rows = [0; 3];
+    fn matches(&self) -> ([usize; APPS.len()], usize) {
+        let mut rows = [0; APPS.len()];
         let mut count = 0;
         for (i, entry) in APPS.iter().enumerate() {
             if self.length == 0
@@ -79,8 +83,8 @@ impl Menu {
             Key::Applications | Key::Escape | Key::Focus(299) => return Action::Close,
             Key::Focus(203) => return Action::SignOut,
             Key::Focus(204) => return Action::Lock,
-            Key::Focus(i) if (200..203).contains(&i) => {
-                let row = i - 200;
+            Key::Focus(i) if (200..203).contains(&i) || (cfg!(feature = "registry-editor-preview") && i==205) => {
+                let row = if i==205 {3}else{i-200};
                 if row < count {
                     return Action::Launch(APPS[rows[row]].app);
                 }
@@ -156,19 +160,19 @@ impl Menu {
         if w < 1920 || h < 1080 {
             return None;
         }
-        let top = h - 650;
+        let top = h - if cfg!(feature = "registry-editor-preview") {735}else{650};
         let (_, count) = self.matches();
-        if (24..764).contains(&x) && (top..top + 560).contains(&y) {
+        if (24..764).contains(&x) && (top..top + if cfg!(feature = "registry-editor-preview") {645}else{560}).contains(&y) {
             if (54..734).contains(&x) {
                 for i in 0..count {
                     if (top + 150 + i * 85..top + 220 + i * 85).contains(&y) {
-                        return Some(Key::Focus(200 + i));
+                        return Some(Key::Focus(if i==3 {205}else{200+i}));
                     }
                 }
-                if (top + 395..top + 445).contains(&y) {
+                if (top + if cfg!(feature = "registry-editor-preview") {480}else{395}..top + if cfg!(feature = "registry-editor-preview") {530}else{445}).contains(&y) {
                     return Some(Key::Focus(204));
                 }
-                if (top + 470..top + 520).contains(&y) {
+                if (top + if cfg!(feature = "registry-editor-preview") {555}else{470}..top + if cfg!(feature = "registry-editor-preview") {605}else{520}).contains(&y) {
                     return Some(Key::Focus(203));
                 }
             }
@@ -179,9 +183,9 @@ impl Menu {
     pub fn render(&self, c: &mut impl Canvas) {
         use crate::ui;
         let (_, h) = c.size();
-        let top = h - 650;
-        ui::rounded(c, 24, top + 8, 740, 560, 18, [47, 64, 66]);
-        ui::rounded(c, 24, top, 740, 560, 18, ui::PAPER);
+        let top = h - if cfg!(feature = "registry-editor-preview") {735}else{650};
+        ui::rounded(c, 24, top + 8, 740, if cfg!(feature = "registry-editor-preview") {645}else{560}, 18, [47, 64, 66]);
+        ui::rounded(c, 24, top, 740, if cfg!(feature = "registry-editor-preview") {645}else{560}, 18, ui::PAPER);
         ui::label(c, 54, top + 23, b"Applications", 28, ui::INK, 650);
         ui::rounded(c, 54, top + 75, 680, 55, 10, ui::SIDE);
         ui::label(
@@ -233,11 +237,11 @@ impl Menu {
                 620,
             );
         }
-        ui::button(c, 54, top + 395, 680, b"Lock", self.focus == Focus::Lock);
+        ui::button(c, 54, top + if cfg!(feature = "registry-editor-preview") {480}else{395}, 680, b"Lock", self.focus == Focus::Lock);
         ui::button(
             c,
             54,
-            top + 470,
+            top + if cfg!(feature = "registry-editor-preview") {555}else{470},
             680,
             b"Sign out",
             self.focus == Focus::SignOut,

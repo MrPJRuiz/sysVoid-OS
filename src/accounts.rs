@@ -504,6 +504,18 @@ impl<'a, 's, 'd, D: Device> Service<'a, 's, 'd, D> {
         let u = self.db.users[self.identity(session)?];
         Credentials::new(u.uid, u.uid, &[], 0o077)
     }
+    #[cfg(feature = "registry-editor-preview")]
+    pub(crate) fn open_registry(&mut self,session:&Session)->Result<(u32,crate::win32_registry::Hive)> {
+        let uid=self.profile(session)?.uid;
+        let hive=crate::win32_registry_storage::open_account(self.mount,uid)?;
+        Ok((uid,hive))
+    }
+    #[cfg(feature = "registry-editor-preview")]
+    pub(crate) fn save_registry(&mut self,session:&Session,bytes:&[u8],now:u32)->Result<()> {
+        let uid=self.profile(session)?.uid;
+        crate::win32_registry_storage::publish_account(self.mount,uid,bytes,now)?;
+        self.mount.sync_registry()
+    }
     /// Trusted graphical services borrow only the live user's permission gate.
     pub fn with_access<T>(
         &mut self,

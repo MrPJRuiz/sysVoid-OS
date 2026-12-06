@@ -17,8 +17,21 @@ fn checked(m:&Metadata,dir:bool)->Result<()> {
     }
     Ok(())
 }
-fn path(index:usize)->Result<&'static [u8]> {
-    PATHS.get(index).copied().ok_or(&b"unknown registry fixture identity"[..])
+fn uid_path(uid:u32,out:&mut [u8;40])->Result<&[u8]> {
+    if uid<1000 || uid==u32::MAX {return Err(b"invalid registry account UID");}
+    const PREFIX:&[u8]=b"system/registry/user";
+    out[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut digits=[0;10];
+    let mut at=digits.len();
+    let mut n=uid;
+    while n!=0 {at-=1;digits[at]=b'0'+(n%10) as u8;n/=10;}
+    let end=PREFIX.len()+digits.len()-at;
+    out[PREFIX.len()..end].copy_from_slice(&digits[at..]);
+    out[end..end+4].copy_from_slice(b".svr");
+    Ok(&out[..end+4])
+}
+fn fixture_uid(index:usize)->Result<u32> {
+    if index<2 {Ok(1000+index as u32)}else{Err(b"unknown registry fixture identity")}
 }
 pub fn prepare<D:Device>(mount:&mut Mount<'_,'_,D>,now:u32)->Result<()> {
     crate::storage_setup::verify(mount)?;
@@ -29,14 +42,15 @@ pub fn prepare<D:Device>(mount:&mut Mount<'_,'_,D>,now:u32)->Result<()> {
         None=>root.create(DIR,true,0o700,now)
     }
 }
-fn decode<D:Device>(root:&mut Access<'_,'_,'_,D>,index:usize)->Result<Hive> {
-    let path=path(index)?;
+fn decode<D:Device>(root:&mut Access<'_,'_,'_,D>,uid:u32)->Result<Hive> {
+    let mut buffer=[0;40];
+    let path=uid_path(uid,&mut buffer)?;
     let m=root.metadata(path)?;
     checked(&m,false)?;
     let mut bytes=[0;MAX_SNAPSHOT];
     let n=m.size as usize;
     if root.read(path,0,&mut bytes[..n])?!=n {return Err(b"short registry snapshot read");}
-    Hive::decode_snapshot(1000+index as u32,&bytes[..n])
+    Hive::decode_snapshot(uid,&bytes[..n])
         .map_err(|_| &b"registry snapshot decode refused"[..])
 }
 pub fn load<D:Device>(mount:&mut Mount<'_,'_,D>,index:usize)->Result<Hive> {
@@ -44,20 +58,37 @@ pub fn load<D:Device>(mount:&mut Mount<'_,'_,D>,index:usize)->Result<Hive> {
     let admin=Credentials::new(0,0,&[],0)?;
     let mut root=mount.access(&admin);
     checked(&root.metadata(DIR)?,true)?;
-    decode(&mut root,index)
+    decode(&mut root,fixture_uid(index)?)
+}
+#[cfg(feature = "registry-editor-preview")]
+pub fn open_account<D:Device>(mount:&mut Mount<'_,'_,D>,uid:u32)->Result<Hive> {
+    crate::storage_setup::verify(mount)?;
+    let admin=Credentials::new(0,0,&[],0)?;
+    let mut root=mount.access(&admin);
+    let mut buffer=[0;40];
+    let path=uid_path(uid,&mut buffer)?;
+    if let Some(dir)=optional(&mut root,DIR)? {
+        checked(&dir,true)?;
+        if optional(&mut root,path)?.is_some(){return decode(&mut root,uid);}
+    }
+    Hive::new(uid).map_err(|_| &b"registry account hive refused"[..])
 }
 /// Stage a complete validated snapshot, then publish by journaled rename.
 /// A malformed existing final file is refused, not silently replaced.
 /// Safe orphaned staging files can be discarded; unknown metadata fails closed.
 pub fn publish<D:Device>(mount:&mut Mount<'_,'_,D>,index:usize,bytes:&[u8],now:u32)->Result<()> {
-    let final_path=path(index)?;
+    publish_account(mount,fixture_uid(index)?,bytes,now)
+}
+pub fn publish_account<D:Device>(mount:&mut Mount<'_,'_,D>,uid:u32,bytes:&[u8],now:u32)->Result<()> {
+    let mut buffer=[0;40];
+    let final_path=uid_path(uid,&mut buffer)?;
     // Verify the new snapshot before any mutation.
-    Hive::decode_snapshot(1000+index as u32,bytes)
+    Hive::decode_snapshot(uid,bytes)
         .map_err(|_| &b"registry publication input invalid"[..])?;
     prepare(mount,now)?;
     let admin=Credentials::new(0,0,&[],0)?;
     let mut root=mount.access(&admin);
-    if optional(&mut root,final_path)?.is_some() {decode(&mut root,index)?;}
+    if optional(&mut root,final_path)?.is_some() {decode(&mut root,uid)?;}
     if let Some(m)=optional(&mut root,STAGE)? {
         checked(&m,false)?;
         root.remove(STAGE,now)?;

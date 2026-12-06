@@ -51,6 +51,8 @@ pub fn run<D: Device>(
         let mut next_task = 1_u64;
         #[cfg(feature = "desktop-session-self-test")]
         let mut settings: Option<crate::account_settings::Settings> = None;
+        #[cfg(feature = "registry-editor-preview")]
+        let mut registry: Option<crate::registry_panel::Panel> = None;
         #[cfg(feature = "desktop-session-self-test")]
         let mut admin_panel: Option<crate::account_admin::Panel> = None;
         #[cfg(feature = "desktop-session-self-test")]
@@ -176,6 +178,11 @@ pub fn run<D: Device>(
                 core::hint::spin_loop();
                 continue;
             };
+            #[cfg(feature = "registry-editor-preview")]
+            if registry.is_some() && (matches!(key, crate::account_form::Key::Lock | crate::account_form::Key::Applications | crate::account_form::Key::Focus(4001 | 4002 | 4004))) {
+                if let Some(panel)=registry.take(){panel.close()?;}
+                desktop.render(display,form.view().name);
+            }
             #[cfg(feature = "desktop-session-self-test")]
             if locked.is_none()
                 && session.is_some()
@@ -280,6 +287,30 @@ pub fn run<D: Device>(
                     settings = None;
                     admin_panel = None;
                     desktop.dismiss_menu();
+                }
+                #[cfg(feature = "registry-editor-preview")]
+                if let Some(panel)=registry.as_mut() {
+                    let token=session.as_ref().ok_or(&b"registry session missing"[..])?;
+                    if authority.profile(token)?.uid!=panel.owner(){return Err(b"registry session owner changed");}
+                    use crate::registry_panel::Action as RegistryAction;
+                    match panel.input(key) {
+                        RegistryAction::Close => {
+                            registry.take().unwrap().close()?;
+                            desktop.render(display,form.view().name);
+                        }
+                        RegistryAction::Save => {
+                            let mut bytes=[0;crate::win32_registry::MAX_SNAPSHOT];
+                            let n=panel.snapshot(&mut bytes)?;
+                            let saved=authority.save_registry(token,&bytes[..n],now).is_ok();
+                            bytes.fill(0);
+                            panel.saved(saved);
+                            panel.render(display);
+                        }
+                        RegistryAction::Redraw=>panel.render(display),
+                    }
+                    #[cfg(feature = "usb-input-self-test")]
+                    pointer.show(display);
+                    continue;
                 }
                 if let Some(panel) = admin_panel.as_mut() {
                     use crate::account_admin::Action as AdminAction;
@@ -550,6 +581,19 @@ pub fn run<D: Device>(
                         #[cfg(feature = "usb-input-self-test")]
                         pointer.show(display);
                         serial::write(b"sysVoid: desktop locked; capability revoked\r\n");
+                        continue;
+                    }
+                    #[cfg(feature = "registry-editor-preview")]
+                    crate::desktop::Action::Registry => {
+                        let token=session.as_ref().ok_or(&b"registry session missing"[..])?;
+                        let (uid,hive)=authority.open_registry(token)?;
+                        let task=next_task;
+                        next_task=next_task.checked_add(1).ok_or(&b"registry task IDs exhausted"[..])?;
+                        let panel=crate::registry_panel::Panel::new(uid,task,hive)?;
+                        crate::ui::wallpaper(display);
+                        panel.render(display);
+                        registry=Some(panel);
+                        serial::write(b"sysVoid: Registry Editor opened for authenticated local user\r\n");
                         continue;
                     }
                     crate::desktop::Action::Settings => {

@@ -16,6 +16,8 @@ pub enum Action {
     Files,
     Bin,
     Settings,
+    #[cfg(feature = "registry-editor-preview")]
+    Registry,
     Repaint,
 }
 pub struct Desktop {
@@ -69,6 +71,8 @@ impl Desktop {
                         App::Diagnostics => 0,
                         App::Files => 1,
                         App::Settings => 2,
+                        #[cfg(feature = "registry-editor-preview")]
+                        App::Registry => 2,
                     };
                     match app {
                         App::Diagnostics => {
@@ -77,6 +81,8 @@ impl Desktop {
                         }
                         App::Files => Action::Files,
                         App::Settings => Action::Settings,
+                        #[cfg(feature = "registry-editor-preview")]
+                        App::Registry => Action::Registry,
                     }
                 }
             };
