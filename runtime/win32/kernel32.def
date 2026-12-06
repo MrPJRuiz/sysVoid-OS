@@ -1,0 +1,5 @@
+LIBRARY Kernel32.dll
+EXPORTS
+    GetCurrentProcessId=sysvoid_get_current_process_id
+    GetCurrentProcess=sysvoid_get_current_process
+    ExitProcess=sysvoid_exit_process
