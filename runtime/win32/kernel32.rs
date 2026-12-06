@@ -39,4 +39,15 @@ sysvoid_virtual_protect:
     mov eax, 7
     int 0x80
     ret
+
+.globl sysvoid_get_last_error
+sysvoid_get_last_error:
+    mov eax, 8
+    int 0x80
+    ret
+.globl sysvoid_set_last_error
+sysvoid_set_last_error:
+    mov eax, 9
+    int 0x80
+    ret
 "#);
