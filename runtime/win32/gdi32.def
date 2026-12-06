@@ -1,0 +1,10 @@
+LIBRARY Gdi32.dll
+EXPORTS
+    CreateCompatibleDC=sysvoid_CreateCompatibleDC
+    CreateCompatibleBitmap=sysvoid_CreateCompatibleBitmap
+    SelectObject=sysvoid_SelectObject
+    SetPixel=sysvoid_SetPixel
+    GetPixel=sysvoid_GetPixel
+    BitBlt=sysvoid_BitBlt
+    DeleteObject=sysvoid_DeleteObject
+    DeleteDC=sysvoid_DeleteDC

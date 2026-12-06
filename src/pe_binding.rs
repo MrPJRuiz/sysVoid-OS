@@ -10,6 +10,7 @@ pub enum Library {
     Ntdll,
     Advapi32,
     User32,
+    Gdi32,
 }
 impl Library {
     pub(crate) fn name(self) -> &'static [u8] {
@@ -19,11 +20,16 @@ impl Library {
             Self::Ntdll => b"ntdll.dll",
             Self::Advapi32 => b"Advapi32.dll",
             Self::User32 => b"User32.dll",
+            Self::Gdi32 => b"Gdi32.dll",
         }
     }
     pub(crate) fn permits(self, symbol: pe_imports::Symbol<'_>) -> bool {
         match self {
             Self::Fixture => true,
+            Self::Gdi32 => match symbol {
+                pe_imports::Symbol::Name {name,..} => [b"CreateCompatibleDC".as_slice(), b"CreateCompatibleBitmap", b"SelectObject", b"SetPixel", b"GetPixel", b"BitBlt", b"DeleteObject", b"DeleteDC"].contains(&name),
+                _=>false,
+            },
             Self::User32 => match symbol {
                 pe_imports::Symbol::Name {name,..} => [b"CreateWindowExW".as_slice(), b"DestroyWindow", b"IsWindow", b"SetWindowTextW", b"GetWindowTextW", b"GetClientRect", b"ShowWindow", b"IsWindowVisible"].contains(&name),
                 _=>false,

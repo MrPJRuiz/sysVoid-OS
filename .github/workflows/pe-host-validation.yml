@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -110,3 +110,11 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-user32-self-test --target-dir target/win32-user32-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-user32-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-user32
+      - name: Test Gdi32 memory surface controller
+        run: |
+          rustc --edition=2024 --test scripts/gdi32_host.rs --target x86_64-unknown-linux-gnu -o target/registry-host/gdi32-tests
+          target/registry-host/gdi32-tests
+      - name: Build and verify native Gdi32 memory surfaces
+        run: |
+          cargo build --release --locked --offline --features win32-gdi32-self-test --target-dir target/win32-gdi32-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-gdi32-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-gdi32

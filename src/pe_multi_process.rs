@@ -18,7 +18,7 @@ impl<'a> Plan<'a> {
 
     pub fn fixed_selected(second: Library, exe: &'a [u8], kernel: &'a [u8], nt: &'a [u8],
         out: &'a mut [u8], k_out: &'a mut [u8], n_out: &'a mut [u8]) -> Result<Self, Error> {
-        if !matches!(second, Library::Ntdll | Library::Advapi32 | Library::User32) { return Err(Error::Unsupported); }
+        if !matches!(second, Library::Ntdll | Library::Advapi32 | Library::User32 | Library::Gdi32) { return Err(Error::Unsupported); }
         let images = [pe::Image::parse(exe).map_err(Error::Image)?,
             pe::Image::inspect_dll(kernel).map_err(Error::Image)?,
             pe::Image::inspect_dll(nt).map_err(Error::Image)?];

@@ -146,6 +146,8 @@ mod win32_install;
 mod win32_dynamic;
 #[cfg(all(feature = "win32-user32-self-test", not(feature = "exception-self-test")))]
 mod win32_user32;
+#[cfg(all(feature = "win32-gdi32-self-test", not(feature = "exception-self-test")))]
+mod win32_gdi32;
 #[cfg(all(any(feature = "win32-registry-self-test", feature = "registry-editor-preview"), not(feature = "exception-self-test")))]
 mod win32_registry;
 #[cfg(all(feature = "registry-editor-preview", not(feature = "exception-self-test")))]
