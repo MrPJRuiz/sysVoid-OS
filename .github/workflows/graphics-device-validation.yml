@@ -1,0 +1,40 @@
+name: Graphics device qualification
+on:
+  push:
+    branches: [dev/virtio-gpu-staging]
+permissions:
+  contents: read
+concurrency:
+  group: graphics-device-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  graphics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Rebuild original PE fixtures and check reproducibility
+        run: python3 scripts/check_pe.py
+      - name: Fetch locked kernel dependencies
+        run: cargo fetch --locked --target x86_64-unknown-uefi
+      - name: Check graphics ownership, command ABI, and PCI capability parser
+        run: |
+          mkdir -p target/graphics-host
+          rustc --edition=2024 --test scripts/software_gpu_host.rs --target x86_64-unknown-linux-gnu -o target/graphics-host/software
+          target/graphics-host/software
+          rustc --edition=2024 --test src/graphics_inventory.rs --target x86_64-unknown-linux-gnu -o target/graphics-host/inventory
+          target/graphics-host/inventory
+          rustc --edition=2024 --test src/virtio_gpu_pci.rs --target x86_64-unknown-linux-gnu -o target/graphics-host/pci
+          target/graphics-host/pci
+      - name: Build guarded graphics device kernel and boot image
+        run: |
+          cargo build --release --locked --offline --features virtio-gpu-self-test --target-dir target/virtio-gpu-native
+          cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
+      - name: Install QEMU and OVMF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf e2fsprogs
+      - name: Native virtual GPU transport, PE rendering and storage qualification
+        run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-gpu-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-gpu
