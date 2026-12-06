@@ -108,6 +108,53 @@ unsupported_work:
     mov eax,128
     int 0x80
     ret
+create_buffer:
+    // this, heap properties, heap flags, desc; stack state, clear, IID, out.
+    mov r10,[rsp+64]
+    or r8d,[rsp+40]
+    cmp qword ptr [rsp+48],0
+    je 1f
+    or r8d,1
+1:
+    test r8d,r8d
+    jnz 2f
+    mov r8,r9
+    mov r9,[rsp+56]
+    jmp 3f
+2:
+    xor r8d,r8d
+    mov r9,[rsp+56]
+3:
+    mov eax,129
+    int 0x80
+    ret
+create_descriptor_heap:
+    mov eax,130
+    int 0x80
+    ret
+descriptor_increment:
+    mov eax,131
+    int 0x80
+    ret
+heap_properties:
+    mov eax,132
+    int 0x80
+    ret
+.globl sysvoid_SvWriteExperimentalBuffer
+sysvoid_SvWriteExperimentalBuffer:
+    mov eax,133
+    int 0x80
+    ret
+.globl sysvoid_SvReadExperimentalBuffer
+sysvoid_SvReadExperimentalBuffer:
+    mov eax,134
+    int 0x80
+    ret
+.globl sysvoid_SvExperimentalDescriptorCount
+sysvoid_SvExperimentalDescriptorCount:
+    mov eax,135
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -123,6 +170,10 @@ allocator:
     .quad allocator_table
 list:
     .quad list_table
+buffer:
+    .quad buffer_table
+heap:
+    .quad heap_table
 device_table:
     .quad query
     .quad addref
@@ -138,6 +189,8 @@ device_table:
     .quad unsupported
     .quad create_list
     .quad unsupported
+    .quad create_descriptor_heap
+    .quad descriptor_increment
     .quad unsupported
     .quad unsupported
     .quad unsupported
@@ -149,9 +202,7 @@ device_table:
     .quad unsupported
     .quad unsupported
     .quad unsupported
-    .quad unsupported
-    .quad unsupported
-    .quad unsupported
+    .quad create_buffer
     .quad unsupported
     .quad unsupported
     .quad unsupported
@@ -271,4 +322,32 @@ list_table:
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
+buffer_table:
+    .quad query
+    .quad addref
+    .quad release
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad get_device
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad heap_properties
+heap_table:
+    .quad query
+    .quad addref
+    .quad release
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad get_device
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
 "#);

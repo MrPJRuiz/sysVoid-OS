@@ -16,17 +16,19 @@ const QUEUE:[u8;16]=[0xa6,0x70,0xc8,0x0e,0x7e,0x5d,0x22,0x4c,0x8c,0xfc,0x5b,0xaa
 const ALLOC:[u8;16]=[0xe4,0xde,0x02,0x61,0x59,0xaf,0x09,0x4b,0xb9,0x99,0xb4,0x4d,0x73,0xf0,0x9b,0x24];
 const LIST:[u8;16]=[0x0f,0x0d,0x16,0x5b,0x1b,0xac,0x85,0x41,0x8b,0xa8,0xb3,0xae,0x42,0xa5,0xa4,0x55];
 const BASE_LIST:[u8;16]=[0x1c,0xd9,0x16,0x71,0xe4,0xe7,0xce,0x47,0xb8,0xc6,0xec,0x81,0x68,0xf4,0x37,0xe5];
+const RESOURCE:[u8;16]=[0xbe,0x42,0x64,0x69,0x2e,0xa7,0x59,0x40,0xbc,0x79,0x5b,0x5c,0x98,0x04,0x0f,0xad];
+const HEAP:[u8;16]=[0x1d,0x47,0xfb,0x8e,0x6c,0x61,0x49,0x4f,0x90,0xf7,0x12,0x7b,0xb7,0x63,0xfa,0x51];
 const REMOVED:u64=0x887a0005;
-pub struct Objects{device:u64,fence:u64,refs:[u32;5],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64}
+pub struct Objects{device:u64,fence:u64,refs:[u32;7],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffer:[u8;4096],size:usize,descriptors:u32}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;5],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;7],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffer:[0;4096],size:0,descriptors:0}}
     pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
-    pub fn empty(&self)->bool{self.refs==[0;5]}
+    pub fn empty(&self)->bool{self.refs==[0;7]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
     fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
-    fn live(&self,a:u64)->Option<usize>{(0..5).find(|&i|self.refs[i]>0&&self.address(i)==a)}
-    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,_=>false}}
+    fn live(&self,a:u64)->Option<usize>{(0..7).find(|&i|self.refs[i]>0&&self.address(i)==a)}
+    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
     fn add(&mut self,mem:&mut impl UserMemory,i:usize,out:u64)->u64{
         let addr=self.address(i);
         if !mem.validate(addr,8,false)||mem.validate(addr,8,true){return INVALID;}
@@ -70,6 +72,8 @@ impl Objects{
                 if i!=0&&self.refs[i]==0{
                     self.refs[0]-=1;
                     if i==1{self.value=0;}
+                    if i==5{self.buffer.fill(0);self.size=0;}
+                    if i==6{self.descriptors=0;}
                     if i==4{
                         self.open=false;self.poisoned=false;self.list_epoch=0;
                         self.refs[3]-=1;if self.refs[3]==0{self.refs[0]-=1;}
@@ -161,6 +165,54 @@ impl Objects{
             }
             128 if i==4=>{self.poisoned=true;NOT_IMPL}
             128 if i==2=>{self.removed=true;REMOVED},
+            129 if i==0=>{
+                // Packed by the trusted thunk: heap properties, descriptor,
+                // IID, output. Flags, initial state and clear value must be zero.
+                let mut h=[0;20];let mut desc=[0;56];
+                if !Self::output(mem,e,0){return POINTER;}
+                if self.removed{return REMOVED;}
+                if !mem.copy_in(b,&mut h)||!mem.copy_in(c,&mut desc){return POINTER;}
+                let word=|p:usize|u32::from_le_bytes(desc[p..p+4].try_into().unwrap());
+                let wide=|p:usize|u64::from_le_bytes(desc[p..p+8].try_into().unwrap());
+                let n=wide(16);
+                if h!=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0]
+                    ||word(0)!=1||!matches!(wide(8),0|65536)||!(1..=4096).contains(&n)
+                    ||word(24)!=1||word(28)!=0x10001||word(32)!=0||word(36)!=1||word(40)!=0||word(44)!=1||word(48)!=0{return INVALID;}
+                let status=self.create_child(mem,5,d,e);
+                if status==OK{self.size=n as usize;self.buffer.fill(0);}status
+            }
+            130 if i==0=>{
+                let mut desc=[0;16];
+                if !Self::output(mem,d,0){return POINTER;}
+                if self.removed{return REMOVED;}
+                if !mem.copy_in(b,&mut desc){return POINTER;}
+                let count=u32::from_le_bytes(desc[4..8].try_into().unwrap());
+                if desc[..4]!=[0;4]||desc[8..]!=[0;8]||!(1..=8).contains(&count){return INVALID;}
+                let status=self.create_child(mem,6,c,d);
+                if status==OK{self.descriptors=count;}status
+            }
+            131 if i==0=>if b==0{32}else{0},
+            132 if i==5=>{
+                let heap=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0];
+                if (b!=0&&!mem.validate(b,20,true))||(c!=0&&!mem.validate(c,4,true)){return POINTER;}
+                if b!=0&&!mem.copy_out(b,&heap){return POINTER;}
+                if c!=0&&!mem.copy_out(c,&[0;4]){return POINTER;}OK
+            }
+            // Private diagnostic access, never a standard Map implementation.
+            133|134 if i==5=>{
+                let Ok(offset)=usize::try_from(b)else{return INVALID;};
+                let Ok(n)=usize::try_from(d)else{return INVALID;};
+                let Some(end)=offset.checked_add(n)else{return INVALID;};
+                if n==0||end>self.size{return INVALID;}
+                if op==133{
+                    let mut tmp=[0;4096];
+                    if !mem.copy_in(c,&mut tmp[..n]){return POINTER;}
+                    self.buffer[offset..end].copy_from_slice(&tmp[..n]);
+                }else if !mem.copy_out(c,&self.buffer[offset..end]){return POINTER;}
+                OK
+            }
+            // Diagnostic descriptor count; no CPU/GPU handles or views yet.
+            135 if i==6=>u64::from(self.descriptors),
             _=>NOT_IMPL,
         }
     }
@@ -173,6 +225,29 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    #[test]fn buffer_and_descriptor_bounds(){
+        let mut m=M([0;512]);m.0[16..32].copy_from_slice(&DEVICE);m.0[32..48].copy_from_slice(&RESOURCE);m.0[96..112].copy_from_slice(&HEAP);
+        let mut d=Objects::new(48,56);
+        assert_eq!(d.call(&mut m,107,[16,128,48,56,0]),OK);
+        m.0[200]=1;m.0[212]=1;m.0[216]=1;
+        m.0[240]=1;m.0[256..264].copy_from_slice(&64u64.to_le_bytes());
+        m.0[264]=1;m.0[268]=1;m.0[270]=1;m.0[276]=1;m.0[284]=1;
+        assert_eq!(d.call(&mut m,129,[48,200,240,32,136]),OK);
+        assert_eq!(d.call(&mut m,134,[88,0,320,64,0]),OK);
+        assert_eq!(&m.0[320..384],&[0;64]);
+        m.0[400..404].copy_from_slice(b"test");
+        assert_eq!(d.call(&mut m,133,[88,60,400,4,0]),OK);
+        assert_eq!(d.call(&mut m,133,[88,61,400,4,0]),INVALID);
+        assert_eq!(d.call(&mut m,134,[88,60,410,4,0]),OK);
+        assert_eq!(&m.0[410..414],b"test");
+        m.0[164]=9;assert_eq!(d.call(&mut m,130,[48,160,96,144,0]),INVALID);
+        m.0[164]=4;assert_eq!(d.call(&mut m,130,[48,160,96,144,0]),OK);
+        assert_eq!(d.call(&mut m,135,[96,0,0,0,0]),4);
+        assert_eq!(d.call(&mut m,110,[88,0,0,0,0]),0);
+        assert_eq!(d.call(&mut m,129,[48,200,240,32,136]),OK);
+        assert_eq!(d.call(&mut m,134,[88,60,410,4,0]),OK);assert_eq!(&m.0[410..414],&[0;4]);
+        for a in [88,96,48]{d.call(&mut m,110,[a,0,0,0,0]);}assert!(d.empty());
     }
     #[test]fn queue_allocator_list_epoch_and_removal(){
         let mut m=M([0;512]);for (offset,id) in [(16,DEVICE),(32,FENCE),(80,QUEUE),(96,ALLOC),(112,LIST)]{m.0[offset..offset+16].copy_from_slice(&id);}
