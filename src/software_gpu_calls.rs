@@ -21,11 +21,12 @@ fn command(bytes:&[u8])->Option<Command>{
             let words=core::array::from_fn(|i|u32::from_le_bytes(bytes[28+4*i..32+4*i].try_into().unwrap()));
             Some(Command::DepthTriangle{target,vertices,program:Program::new(words)?})
         }
-        6=>{
+        6|7=>{
             use crate::software_gpu::texture::Vertex;
             let vertices=core::array::from_fn(|i|{let at=24+8*i;let s=|n|i16::from_le_bytes([bytes[at+n],bytes[at+n+1]]);
                 Vertex{x:s(0),y:s(2),z:s(4),u:bytes[at+6],v:bytes[at+7]}});
-            Some(Command::TexturedTriangle{target,texture:Handle::from_raw(q(2)),vertices})
+            let texture=Handle::from_raw(q(2));
+            Some(if q(0)==6{Command::TexturedTriangle{target,texture,vertices}}else{Command::PerspectiveTriangle{target,texture,vertices}})
         }
         _=>None
     }

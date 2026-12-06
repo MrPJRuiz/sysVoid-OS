@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -186,3 +186,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features virtio-texture-self-test --target-dir target/virtio-texture-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-texture-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-texture
+      - name: Verify perspective application rendering and device scanout
+        run: |
+          cargo build --release --locked --offline --features virtio-perspective-self-test --target-dir target/virtio-perspective-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-perspective-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-perspective

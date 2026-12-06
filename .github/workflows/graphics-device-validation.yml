@@ -1,7 +1,7 @@
 name: Graphics device qualification
 on:
   push:
-    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging]
+    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging]
 permissions:
   contents: read
 concurrency:
@@ -51,3 +51,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features virtio-texture-self-test --target-dir target/virtio-texture-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-texture-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-texture
+      - name: Qualify perspective projection, corrected UVs and application scanout
+        run: |
+          cargo build --release --locked --offline --features virtio-perspective-self-test --target-dir target/virtio-perspective-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-perspective-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-perspective
