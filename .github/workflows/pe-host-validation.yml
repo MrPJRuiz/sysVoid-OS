@@ -33,7 +33,7 @@ jobs:
       - name: Install runner QEMU and OVMF (supplemental compatibility check)
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 ovmf
+          sudo apt-get install -y qemu-system-x86 ovmf e2fsprogs
           qemu-system-x86_64 --version
           ls -l /usr/share/OVMF
       - name: Boot and verify original paired DLL execution
@@ -63,3 +63,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-files-self-test --target-dir target/win32-files-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-files-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-files
+      - name: Build and verify persistent Win32 C drive on disposable NVMe
+        run: |
+          cargo build --release --locked --offline --features win32-disk-self-test --target-dir target/win32-disk-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-disk-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-disk
