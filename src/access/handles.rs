@@ -106,6 +106,29 @@ impl<D: Device> Access<'_, '_, '_, D> {
         });
         Ok(u64::from(slot.generation) << 32 | (index as u64 + 3))
     }
+    /// Exclusive create/open under one mount borrow. Reserve descriptor capacity
+    /// first; never truncate or replace an existing entry.
+    #[cfg(feature = "win32-write-self-test")]
+    pub fn create_new_file(&mut self, path: &[u8], now: u32) -> Result<u64> {
+        self.task()?;
+        self.writable()?;
+        if !self.handles.slots.iter().any(|s| s.file.is_none() && s.generation != u32::MAX) {
+            return Err(b"mount file handle limit reached");
+        }
+        match self.metadata(path) {
+            Ok(_) => return Err(b"create-new target exists"),
+            Err(e) if e == MISSING => {},
+            Err(e) => return Err(e),
+        }
+        self.create(path, false, 0o600, now)?;
+        match self.open(path, OpenMode::ReadWrite) {
+            Ok(handle) => Ok(handle),
+            Err(error) => {
+                self.remove(path, now)?;
+                Err(error)
+            }
+        }
+    }
     /// Access rights are captured at open, while inode data/size remain live.
     pub fn read_file(&mut self, descriptor: u64, out: &mut [u8]) -> Result<usize> {
         let index = self.descriptor(descriptor)?;
