@@ -44,6 +44,13 @@ def main():
     fault_source.write_text(source.replace('    lea eax, [rcx + 1]', '    ud2'))
     subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(fault_source),'-o',str(fault/'exports.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000020000',f'/def:{ROOT/"apps/pe-fixture/imports.def"}',f'/implib:{fault/"SysVoidFixture.lib"}',f'/out:{fault/"SysVoidFixture.dll"}',str(fault/'exports.obj')],check=True,cwd=ROOT)
+    # Independently authored Windows-compatible process API subset.
+    win32 = output / 'win32'
+    win32.mkdir(exist_ok=True)
+    for source, obj in [(ROOT/'runtime/win32/kernel32.rs', win32/'kernel32.obj'), (ROOT/'apps/pe-fixture/win32_process.rs', win32/'process.obj')]:
+        subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(source),'-o',str(obj)],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000020000',f'/def:{ROOT/"runtime/win32/kernel32.def"}',f'/implib:{win32/"Kernel32.lib"}',f'/out:{win32/"Kernel32.dll"}',str(win32/'kernel32.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_win32_process_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"process.exe"}',str(win32/'process.obj'),str(win32/'Kernel32.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',
