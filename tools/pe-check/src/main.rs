@@ -160,3 +160,7 @@ fn run() -> Result<(), String> {
     println!("Image staged as data; Windows execution is unavailable.");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../../src/win32_env.rs"]
+mod win32_env;
