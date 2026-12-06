@@ -28,6 +28,8 @@ struct PciIo {
 
 #[derive(Default)]
 pub struct Inventory {
+    #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
+    pub virtio_gpu:Option<crate::virtio_gpu_pci::Transport>,
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     pub graphics:crate::graphics_inventory::Catalog,
     #[cfg(feature = "nvme-self-test")]
@@ -80,6 +82,18 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
                 _inventory.graphics.record(adapter);
             }else{_inventory.graphics.mark_incomplete();}
         }else{_inventory.graphics.mark_incomplete();}
+    }
+    #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
+    if config[0]==0x10501af4&&class>>8==3&&_inventory.virtio_gpu.is_none(){
+        let mut bytes=[0u8;256];
+        if unsafe{((*pci).read_config)(pci,0,0,bytes.len(),bytes.as_mut_ptr().cast())}==0{
+            if let Some(t)=crate::virtio_gpu_pci::parse(&bytes){
+                let command=(config[1]as u16)|6;
+                if unsafe{((*pci).write_config)(pci,1,4,1,(&command as *const u16).cast())}==0{
+                    _inventory.virtio_gpu=Some(t);
+                }
+            }
+        }
     }
     #[cfg(feature = "nvme-self-test")]
     if class == 0x0108 && config[0] == 0x0010_1b36 && _inventory.qemu_nvme_bar.is_none() {

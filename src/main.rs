@@ -158,6 +158,10 @@ mod software_gpu;
 mod software_gpu_calls;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
 mod graphics_inventory;
+#[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
+mod virtio_gpu_pci;
+#[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
+mod virtio_gpu;
 #[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
 mod pe_gui_process;
 #[cfg(all(feature = "win32-desktop-self-test", not(feature = "exception-self-test")))]
@@ -202,6 +206,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
                 framebuffer,
                 #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
                 graphics: _inventory.graphics,
+                #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
+                virtio_gpu: _inventory.virtio_gpu,
                 #[cfg(feature = "nvme-self-test")]
                 nvme_bar: _inventory.qemu_nvme_bar,
                 #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
@@ -223,6 +229,8 @@ struct KernelContext {
     framebuffer: Option<framebuffer::Framebuffer>,
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     graphics: graphics_inventory::Catalog,
+    #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
+    virtio_gpu:Option<virtio_gpu_pci::Transport>,
     #[cfg(feature = "nvme-self-test")]
     nvme_bar: Option<usize>,
     #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
@@ -238,6 +246,8 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
         context.framebuffer,
         #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
         context.graphics,
+        #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
+        context.virtio_gpu,
         #[cfg(feature = "nvme-self-test")]
         context.nvme_bar,
         #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
@@ -252,6 +262,8 @@ fn kernel_main(
     #[allow(unused_mut)] mut framebuffer: Option<framebuffer::Framebuffer>,
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     graphics: graphics_inventory::Catalog,
+    #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
+    virtio_gpu:Option<virtio_gpu_pci::Transport>,
     #[cfg(feature = "nvme-self-test")] nvme_bar: Option<usize>,
     #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
     xhci_bar: Option<(usize, u32)>,
@@ -324,6 +336,12 @@ fn kernel_main(
         });
         if result.is_none(){serial::write(b"sysVoid: software graphics reference qualification failed\r\n");halt();}
         serial::write(b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP\r\n");
+        #[cfg(feature = "virtio-gpu-self-test")]
+        {
+            let result=virtio_gpu.ok_or(&b"virtio GPU transport unavailable"[..]).and_then(|t|virtio_gpu::qualify(&mut frames,t));
+            if let Err(e)=result{serial::write(e);serial::write(b"\r\n");halt();}
+            serial::write(b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified\r\n");
+        }
     }
     #[cfg(all(feature = "win32-present-self-test", not(feature = "win32-desktop-self-test"), not(feature = "exception-self-test")))]
     {
