@@ -3,3 +3,6 @@ EXPORTS
     GetCurrentProcessId=sysvoid_get_current_process_id
     GetCurrentProcess=sysvoid_get_current_process
     ExitProcess=sysvoid_exit_process
+    VirtualAlloc=sysvoid_virtual_alloc
+    VirtualFree=sysvoid_virtual_free
+    VirtualProtect=sysvoid_virtual_protect
