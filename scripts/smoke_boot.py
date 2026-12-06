@@ -47,7 +47,7 @@ JOURNAL_PUBLISH_FAILURES = {
 }
 FILE_RECOVERY_MODES = ("file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption", "file-syscalls-invalid-recovery-preemption", "file-syscalls-divide-recovery-preemption")
 FILE_CALL_MODES = (*FILE_RECOVERY_MODES,"file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
-MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-desktop", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping", *FILE_CALL_MODES)
+MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-desktop", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-d3draw", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
@@ -302,7 +302,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-d3draw", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -360,7 +360,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                     and b"task 0x0000000000004702 exited with status=0x0000000000004702" in output):
                                                     if mode == "win32-write":
                                                         return "Win32 private file creation and writing persisted on NVMe; isolation, remount and teardown passed"
-                                                    if (mode in ("win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping")
+                                                    if (mode in ("win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-d3draw", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping")
                                                         and b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed" in output
                                                         and b"sysVoid: registry session checkpoint replaced existing hives; invalid update preserved old snapshot" in output
                                                         and b"sysVoid: registry snapshots persisted on NVMe; fresh cache remount and PE restoration verified" in output
@@ -392,27 +392,30 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                         and b"task 0x0000000000004d02 exited with status=0x0000000000004d02" in output):
                                                                         if mode == "win32-gdi32":
                                                                             return "Gdi32 memory surfaces passed with User32 and prior native gates"
-                                                                        if mode in ("win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root","win32-render","virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping") and (b"sysVoid: DXGI software adapter COM enumeration and honest D3D12 unsupported device capability verified; frames reclaimed" in output
+                                                                        if mode in ("win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-d3draw","win32-render","virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping") and (b"sysVoid: DXGI software adapter COM enumeration and honest D3D12 unsupported device capability verified; frames reclaimed" in output
                                                                             and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5001,0x5002,0x5101,0x5102))):
                                                                             if mode=="win32-dxgi":
                                                                                 return "DXGI COM software enumeration and D3D12 capability rejection passed with previous disk gates"
-                                                                            if mode in ("win32-d3objects","win32-d3queue","win32-d3resource","win32-d3copy","win32-d3view","win32-d3root") and b"sysVoid: two isolated PE experimental D3D12 COM device and CPU fence clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5701,0x5702)):
+                                                                            if mode in ("win32-d3objects","win32-d3queue","win32-d3resource","win32-d3copy","win32-d3view","win32-d3root","win32-d3draw") and b"sysVoid: two isolated PE experimental D3D12 COM device and CPU fence clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5701,0x5702)):
                                                                                 if mode=="win32-d3objects":
                                                                                     return "experimental D3D12 COM object and CPU fence lifetime verified"
                                                                                 if b"sysVoid: two isolated PE experimental D3D12 queue allocator list epoch and fence clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5801,0x5802)):
                                                                                     if mode=="win32-d3queue":
                                                                                         return "experimental D3D12 queue allocator list reset epoch and fence verified"
-                                                                                    if mode in ("win32-d3resource","win32-d3copy","win32-d3view","win32-d3root") and b"sysVoid: two isolated PE D3D12 committed buffer and descriptor heap clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5901,0x5902)):
+                                                                                    if mode in ("win32-d3resource","win32-d3copy","win32-d3view","win32-d3root","win32-d3draw") and b"sysVoid: two isolated PE D3D12 committed buffer and descriptor heap clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5901,0x5902)):
                                                                                         if mode=="win32-d3resource":
                                                                                             return "experimental D3D12 committed buffer and descriptor heap verified"
                                                                                         if b"sysVoid: two isolated PE D3D12 barrier and transactional buffer copy clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5a01,0x5a02)):
                                                                                             if mode=="win32-d3copy":
                                                                                                 return "experimental D3D12 resource barriers and transactional buffer copies verified"
-                                                                                            if mode in ("win32-d3view","win32-d3root") and b"sysVoid: two isolated PE D3D12 constant buffer view and descriptor copy clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5b01,0x5b02)):
+                                                                                            if mode in ("win32-d3view","win32-d3root","win32-d3draw") and b"sysVoid: two isolated PE D3D12 constant buffer view and descriptor copy clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5b01,0x5b02)):
                                                                                                 if mode=="win32-d3view":
                                                                                                     return "experimental D3D12 constant buffer views and descriptor copies verified"
                                                                                                 if b"sysVoid: two isolated PE experimental D3D12 root binding snapshot and stale resource clients verified" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5c01,0x5c02)):
-                                                                                                    return "experimental D3D12 root binding snapshot and resource lifetime verified"
+                                                                                                    if mode=="win32-d3root":
+                                                                                                        return "experimental D3D12 root binding snapshot and resource lifetime verified"
+                                                                                                    if b"sysVoid: two isolated PE experimental D3D12 draw clients verified rasterized pixels and pipeline lifetime" in output and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5d01,0x5d02)):
+                                                                                                        return "experimental D3D12 DrawInstanced rasterization and pipeline lifetime verified"
                                                                             if ((b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP" if mode=="win32-render" else b"sysVoid: protected software graphics reference pixels verified before virtual GPU transfer") in output
                                                                                 and b"sysVoid: read-only PCI graphics catalog survived firmware handoff; physical acceleration remains unbound" in output
                                                                                 and b"sysVoid: two isolated PE tasks used private software render ABI with checked command submission pixel readback and cleanup verified" in output
@@ -1128,7 +1131,7 @@ def smoke(
                                 metadata=subprocess.check_output([ext4_tool("debugfs"),"-R",'stat "/win32/program files/sysvoid-gui/demo.exe"',str(partition)])
                                 if b"Mode:  0555" not in metadata or not re.search(rb"User:\s+0\b",metadata):
                                     raise SystemExit("GUI executable protection mismatch")
-                            if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping"):
+                            if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-d3draw", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping"):
                                 partition = work / "ext4-after.img"
                                 extracted = work / "win32-readme.txt"
                                 subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/readme.txt {extracted}", str(partition)], check=True)
@@ -1138,7 +1141,7 @@ def smoke(
                                     metadata = subprocess.check_output([ext4_tool("debugfs"), "-R", f'stat "/win32/{name}"', str(partition)])
                                     if b"Type: directory" not in metadata or b"Mode:  0755" not in metadata:
                                         raise SystemExit(f"C drive directory missing or wrong mode: {name}")
-                            if mode in ("win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping"):
+                            if mode in ("win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-d3draw", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping"):
                                 for user, pid in ((1, 0x4701), (2, 0x4702)):
                                     extracted = work / f"win32-user{user}.bin"
                                     subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/users/user{user}/app/data.bin {extracted}", str(partition)], check=True)
@@ -1160,7 +1163,7 @@ def smoke(
                                     expected += struct.pack("<HHIH", 2, 3, 4, 4) + b"pid" + struct.pack("<I",0x4801+i)
                                     if raw[24:] != expected:
                                         raise SystemExit("registry snapshot persisted wrong content")
-                            if mode in ("win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping"):
+                            if mode in ("win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-d3objects", "win32-d3queue", "win32-d3resource", "win32-d3copy", "win32-d3view", "win32-d3root", "win32-d3draw", "win32-render", "virtio-gpu", "virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping"):
                                 for name in ("parent", "child"):
                                     extracted = work / f"installed-{name}.exe"
                                     path = f"/win32/program files/sysvoid/{name}.exe"
@@ -1234,6 +1237,7 @@ def main() -> None:
     expectation.add_argument("--expect-virtio-scanout", dest="mode", action="store_const", const="virtio-scanout")
     expectation.add_argument("--expect-virtio-gpu", dest="mode", action="store_const", const="virtio-gpu")
     expectation.add_argument("--expect-win32-render", dest="mode", action="store_const", const="win32-render")
+    expectation.add_argument("--expect-win32-d3draw", dest="mode", action="store_const", const="win32-d3draw")
     expectation.add_argument("--expect-win32-d3root", dest="mode", action="store_const", const="win32-d3root")
     expectation.add_argument("--expect-win32-d3view", dest="mode", action="store_const", const="win32-d3view")
     expectation.add_argument("--expect-win32-d3copy", dest="mode", action="store_const", const="win32-d3copy")

@@ -19,6 +19,7 @@ const BASE_LIST:[u8;16]=[0x1c,0xd9,0x16,0x71,0xe4,0xe7,0xce,0x47,0xb8,0xc6,0xec,
 const RESOURCE:[u8;16]=[0xbe,0x42,0x64,0x69,0x2e,0xa7,0x59,0x40,0xbc,0x79,0x5b,0x5c,0x98,0x04,0x0f,0xad];
 const HEAP:[u8;16]=[0x1d,0x47,0xfb,0x8e,0x6c,0x61,0x49,0x4f,0x90,0xf7,0x12,0x7b,0xb7,0x63,0xfa,0x51];
 const ROOT:[u8;16]=[0x66,0x6b,0x4a,0xc5,0xdf,0x72,0xe8,0x4e,0x8b,0xe5,0xa9,0x46,0xa1,0x42,0x92,0x14];
+const PSO:[u8;16]=[0xf3,0x30,0x5a,0x76,0x24,0xf6,0x6f,0x4c,0xa8,0x28,0xac,0xe9,0x48,0x62,0x24,0x45];
 const REMOVED:u64=0x887a0005;
 const COMMON:u32=0;
 const COPY_DEST:u32=0x400;
@@ -33,7 +34,7 @@ impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy)]
-enum Work{None,CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,Draw{binding:RootState,pipeline:u64,target:Resource},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -52,16 +53,16 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;9],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;10],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;9],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;10],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_bound:0,topology:0,target:None,work:[Work::None;COMMANDS],count:0}}
     pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
-    pub fn empty(&self)->bool{self.refs==[0;9]}
+    pub fn empty(&self)->bool{self.refs==[0;10]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
     fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
-    fn live(&self,a:u64)->Option<usize>{(0..9).find(|&i|self.refs[i]>0&&self.address(i)==a)}
-    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,_=>false}}
+    fn live(&self,a:u64)->Option<usize>{(0..10).find(|&i|self.refs[i]>0&&self.address(i)==a)}
+    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,9=>id==PSO||id==CHILD||id==PAGEABLE,_=>false}}
     fn add(&mut self,mem:&mut impl UserMemory,i:usize,out:u64)->u64{
         let addr=self.address(i);
         if !mem.validate(addr,8,false)||mem.validate(addr,8,true){return INVALID;}
@@ -108,7 +109,7 @@ impl Objects{
         if offset%32!=0||offset/32>=u64::from(self.descriptors){return None;}
         Some((offset/32) as usize)
     }
-    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;}
+    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;}
     fn record(&mut self,w:Work)->u64{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
@@ -120,6 +121,14 @@ impl Objects{
             (1,Binding::Cbv(v))=>self.current(v.resource),(2,Binding::Constant(_))=>true,_=>false
         })
     }
+    fn draw_valid(&self,binding:RootState,pipeline:u64,target:Resource)->bool{
+        if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.pipeline_root!=binding.generation
+            ||!self.binding_valid(binding)||!self.current(target)||self.buffers[target.slot].size!=4096{return false;}
+        match (binding.bindings[0],binding.bindings[1]){
+            (Binding::Cbv(v),Binding::Constant(rgb))=>v.resource.slot!=target.slot&&rgb<=0xffffff,
+            _=>false
+        }
+    }
     fn recordable(&self)->bool{!self.removed&&self.open&&!self.poisoned}
     fn bind_error(&mut self)->u64{self.poisoned=true;INVALID}
     fn execute_work(&mut self)->bool{
@@ -128,6 +137,12 @@ impl Objects{
         let mut states=[COMMON;2];
         for &w in &self.work[..self.count]{match w{
             Work::None=>return false,
+            Work::Draw{binding,pipeline,target}=>{
+                if !self.draw_valid(binding,pipeline,target)||states[target.slot]!=COMMON{return false;}
+                let Binding::Cbv(v)=binding.bindings[0]else{return false;};
+                if states[v.resource.slot]==COPY_DEST{return false;}
+                states[target.slot]=COPY_DEST;
+            }
             Work::CheckBindings(state)=>{
                 if !self.binding_valid(state){return false;}
                 for b in state.bindings{if let Binding::Cbv(v)=b{if states[v.resource.slot]==COPY_DEST{return false;}}}
@@ -144,14 +159,28 @@ impl Objects{
                 states[dst.slot]=COPY_DEST;states[src.slot]=COPY_SOURCE;
             }
         }}
+        // Stage all writes so malformed vertex data discovered after a copy
+        // cannot partially commit the submission.
+        let mut staged=self.buffers;
         for &w in &self.work[..self.count]{
+            if let Work::Draw{binding,target,..}=w{
+                let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
+                let input=&staged[v.resource.slot].bytes[v.offset..v.offset+12];
+                use crate::software_gpu::depth::{Vertex,Program,valid,raster};
+                let vertices=core::array::from_fn(|i|Vertex{x:input[4*i],y:input[4*i+1],z:u16::from_le_bytes([input[4*i+2],input[4*i+3]])});
+                if !valid(vertices)||rgb>0xffffff{return false;}
+                let program=Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
+                let mut pixels=[0u32;1024];let mut depth=[u16::MAX;1024];
+                raster(&mut pixels,&mut depth,vertices,program);
+                for (out,pixel) in staged[target.slot].bytes.chunks_exact_mut(4).zip(pixels){out.copy_from_slice(&pixel.to_le_bytes());}
+            }
             if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
-                let (a,b)=self.buffers.split_at_mut(1);
+                let (a,b)=staged.split_at_mut(1);
                 let (target,source)=if dst.slot==0{(&mut a[0],&b[0])}else{(&mut b[0],&a[0])};
                 target.bytes[dst_offset..dst_offset+len].copy_from_slice(&source.bytes[src_offset..src_offset+len]);
             }
         }
-        true
+        self.buffers=staged;true
     }
     pub fn call(&mut self,mem:&mut impl UserMemory,op:u64,args:[u64;5])->u64{
         let [a,b,c,d,e]=args;
@@ -432,6 +461,36 @@ impl Objects{
                 if !self.recordable()||!self.binding_valid(self.binding){return self.bind_error();}
                 self.record(Work::CheckBindings(self.binding))
             }
+            // Private fixed program: vertex positions come from root CBV
+            // bytes 0..12, color from one root constant. No DXIL parser.
+            148 if i==0=>{
+                if !Self::output(mem,e,0){return POINTER;}
+                if self.removed{return REMOVED;}
+                if self.live(b)!=Some(8)||c!=1||self.root.is_none_or(|r|r.count!=2||r.kinds!=[1,2,0,0]){return INVALID;}
+                let Some(g)=self.pipeline_generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return FAIL;};
+                let status=self.create_child(mem,9,d,e);
+                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;}status
+            }
+            149 if i==4=>{
+                if !self.recordable()||self.live(b)!=Some(9){return self.bind_error();}
+                self.pipeline_bound=self.pipeline_generation;OK
+            }
+            150 if i==4=>{
+                if !self.recordable()||b!=4{return self.bind_error();}
+                self.topology=4;OK
+            }
+            151 if i==4=>{
+                if !self.recordable(){return self.bind_error();}
+                let Some(target)=self.resource(b)else{return self.bind_error();};
+                if self.buffers[target.slot].size!=4096{return self.bind_error();}
+                self.target=Some(target);OK
+            }
+            152 if i==4=>{
+                let Some(target)=self.target else{return self.bind_error();};
+                if !self.recordable()||self.topology!=4||[b,c,d,e]!=[3,1,0,0]
+                    ||!self.draw_valid(self.binding,self.pipeline_bound,target){return self.bind_error();}
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target})
+            }
             _=>NOT_IMPL,
         }
     }
@@ -445,9 +504,27 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
+    #[test]fn draw_transaction_rasterizes_and_rolls_back(){
+        let mut d=Objects::new(48,56);
+        d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
+        d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
+        let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
+        let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target}),OK);
+        assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
+        let saved=d.buffers[1].bytes;
+        d.buffers[0].bytes[0]=99;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+        d.buffers[0].bytes[0]=4;
+        assert_eq!(d.record(Work::Barrier{resource:target,before:COMMON,after:COPY_SOURCE}),OK);
+        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+    }
     #[test]fn root_binding_snapshot_and_lifetime(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
-        d.refs=[3,0,0,0,1,1,0,0,1];d.open=true;d.root_generation=1;
+        d.refs=[3,0,0,0,1,1,0,0,1,0];d.open=true;d.root_generation=1;
         let raw=*b"SVROOT01\x02\x01\x02\0\0\0\0\0";
         d.root=RootLayout::parse(raw);assert!(d.root.is_some());
         let mut bad=raw;bad[10]=3;assert!(RootLayout::parse(bad).is_none());
@@ -465,7 +542,7 @@ mod tests{
     #[test]fn descriptor_generation_bounds_and_live_views(){
         let mut d=Objects::new(48,56);
         let mut m=M([0;512]);
-        d.refs=[3,0,0,0,0,1,1,0,0];
+        d.refs=[3,0,0,0,0,1,1,0,0,0];
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.descriptors=4;d.heap_generation=1;
         let va=d.call(&mut m,138,[88,0,0,0,0]);
@@ -487,7 +564,7 @@ mod tests{
     }
     #[test]fn command_transactions_and_stale_generations(){
         let mut d=Objects::new(48,56);
-        d.refs=[1,0,1,1,1,1,0,1,0];d.open=true;d.list_epoch=1;
+        d.refs=[1,0,1,1,1,1,0,1,0,0];d.open=true;d.list_epoch=1;
         d.buffers[0]=Buffer{size:64,generation:1,..Buffer::EMPTY};d.buffers[1]=Buffer{size:64,generation:1,..Buffer::EMPTY};
         d.buffers[0].bytes[..4].copy_from_slice(b"test");
         let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();

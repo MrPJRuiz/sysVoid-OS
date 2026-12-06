@@ -9,3 +9,5 @@ EXPORTS
     SvReadExperimentalView=sysvoid_SvReadExperimentalView
     SvCreateExperimentalRootSignature=sysvoid_SvCreateExperimentalRootSignature
     SvRecordExperimentalBindings=sysvoid_SvRecordExperimentalBindings
+    SvCreateExperimentalPipeline=sysvoid_SvCreateExperimentalPipeline
+    SvSetExperimentalDrawTarget=sysvoid_SvSetExperimentalDrawTarget

@@ -210,6 +210,30 @@ sysvoid_SvRecordExperimentalBindings:
     mov eax,147
     int 0x80
     ret
+.globl sysvoid_SvCreateExperimentalPipeline
+sysvoid_SvCreateExperimentalPipeline:
+    mov r10,[rsp+40]
+    mov eax,148
+    int 0x80
+    ret
+set_pipeline:
+    mov eax,149
+    int 0x80
+    ret
+set_topology:
+    mov eax,150
+    int 0x80
+    ret
+.globl sysvoid_SvSetExperimentalDrawTarget
+sysvoid_SvSetExperimentalDrawTarget:
+    mov eax,151
+    int 0x80
+    ret
+draw_instanced:
+    mov r10d,[rsp+40]
+    mov eax,152
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -233,6 +257,8 @@ buffer2:
     .quad buffer_table
 root:
     .quad root_table
+pipeline:
+    .quad pipeline_table
 device_table:
     .quad query
     .quad addref
@@ -333,7 +359,7 @@ list_table:
     .quad close_list
     .quad reset_list
     .quad unsupported_work
-    .quad unsupported_work
+    .quad draw_instanced
     .quad unsupported_work
     .quad unsupported_work
     .quad copy_buffer_region
@@ -341,12 +367,12 @@ list_table:
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
+    .quad set_topology
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
-    .quad unsupported_work
-    .quad unsupported_work
+    .quad set_pipeline
     .quad resource_barrier
     .quad unsupported_work
     .quad unsupported_work
@@ -418,4 +444,14 @@ root_table:
     .quad unsupported
     .quad unsupported
     .quad get_device
+pipeline_table:
+    .quad query
+    .quad addref
+    .quad release
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad get_device
+    .quad unsupported
 "#);
