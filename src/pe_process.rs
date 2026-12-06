@@ -13,6 +13,18 @@ pub enum Error {
     Layout,
     Relocation(crate::pe_reloc::Error),
 }
+/// Win64 entry bridge for original sysVoid console fixtures only.
+pub(crate) fn exit_trampoline(entry: usize) -> [u8; 48] {
+    // Entry RSP is 16-byte aligned before CALL; reserve the four Win64 home slots.
+    // On return, bridge EAX into sysVoid's own exit call. This is not ExitProcess.
+    let mut trampoline = [0x90; 48];
+    let prefix = b"\x48\x83\xec\x20\x48\xb8";
+    trampoline[..prefix.len()].copy_from_slice(prefix);
+    trampoline[6..14].copy_from_slice(&(entry as u64).to_le_bytes());
+    let suffix=b"\x31\xc9\x31\xd2\x45\x31\xc0\x45\x31\xc9\xff\xd0\x48\x83\xc4\x20\x89\xc7\xb8\x01\0\0\0\xcd\x80\x0f\x0b";
+    trampoline[14..14 + suffix.len()].copy_from_slice(suffix);
+    trampoline
+}
 pub struct Plan<'a> {
     image: pe::Image<'a>,
     trampoline: [u8; 48],
@@ -64,14 +76,7 @@ impl<'a> Plan<'a> {
         let entry = base
             .checked_add(image.entry_rva() as usize)
             .ok_or(Error::Address)?;
-        // Entry RSP is 16-byte aligned before CALL; reserve the four Win64 home slots.
-        // On return, bridge EAX into sysVoid's own exit call. This is not ExitProcess.
-        let mut trampoline = [0x90; 48];
-        let prefix = b"\x48\x83\xec\x20\x48\xb8";
-        trampoline[..prefix.len()].copy_from_slice(prefix);
-        trampoline[6..14].copy_from_slice(&(entry as u64).to_le_bytes());
-        let suffix=b"\x31\xc9\x31\xd2\x45\x31\xc0\x45\x31\xc9\xff\xd0\x48\x83\xc4\x20\x89\xc7\xb8\x01\0\0\0\xcd\x80\x0f\x0b";
-        trampoline[14..14 + suffix.len()].copy_from_slice(suffix);
+        let trampoline = exit_trampoline(entry);
         let plan = Self {
             image,
             trampoline,
