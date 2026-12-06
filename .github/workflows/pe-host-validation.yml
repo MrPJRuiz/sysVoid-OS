@@ -122,3 +122,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-present-self-test --target-dir target/win32-present-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-present-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-present
+      - name: Verify i8042 keyboard event drives original GUI PE framebuffer update
+        run: |
+          cargo build --release --locked --offline --features win32-input-self-test --target-dir target/win32-input-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-input-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-input

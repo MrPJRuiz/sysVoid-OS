@@ -17,7 +17,7 @@ mod account_boot;
 #[cfg(feature = "ext4-mutation")]
 #[allow(dead_code)]
 mod account_entropy;
-#[cfg(feature = "account-ui-self-test")]
+#[cfg(any(feature = "account-ui-self-test", feature = "win32-input-self-test"))]
 #[cfg_attr(feature = "exception-self-test", allow(dead_code))]
 mod account_form;
 #[cfg(all(
@@ -74,7 +74,7 @@ mod hardware;
 #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
 mod jbd2;
 mod kernel_stack;
-#[cfg(all(feature = "account-ui-self-test", not(feature = "usb-input-self-test")))]
+#[cfg(any(all(feature = "account-ui-self-test", not(feature = "usb-input-self-test")), feature = "win32-input-self-test"))]
 #[cfg_attr(feature = "exception-self-test", allow(dead_code, unused_imports))]
 mod keyboard;
 #[cfg(all(
@@ -125,7 +125,7 @@ mod timer;
 mod uefi;
 #[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
 mod ui;
-#[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
+#[cfg(all(any(feature = "account-ui-self-test", feature = "win32-input-self-test"), not(feature = "exception-self-test")))]
 mod ui_clock;
 #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
 mod usb;

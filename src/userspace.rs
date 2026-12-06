@@ -1911,7 +1911,10 @@ fn verify_win32_gdi32(frames:&mut FrameAllocator,timer_verified:bool)->Result<()
 #[cfg(feature = "win32-present-self-test")]
 pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,display:&mut crate::framebuffer::Framebuffer)->Result<(),&'static [u8]>{
     use crate::win32_env::{Blocks,TEB};
+    #[cfg(not(feature = "win32-input-self-test"))]
     const E:&[u8]=include_bytes!("../target/pe-fixture/win32/present.exe");
+    #[cfg(feature = "win32-input-self-test")]
+    const E:&[u8]=include_bytes!("../target/pe-fixture/win32/interactive.exe");
     const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
     const U:&[u8]=include_bytes!("../target/pe-fixture/win32/User32.dll");
     const G:&[u8]=include_bytes!("../target/pe-fixture/win32/Gdi32.dll");
@@ -1932,6 +1935,10 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
         let mut service=crate::file_calls::Unavailable;
         let mut injected=false;
         let mut presented=false;
+        #[cfg(feature = "win32-input-self-test")]
+        let mut keyboard=crate::keyboard::Keyboard::new()?;
+        #[cfg(feature = "win32-input-self-test")]
+        let mut updated=false;
         for _ in 0..4096{
             task.dispatch(timer.as_ref(),&mut service)?;
             if task.faulted||read_gs_base()!=gs{return Err(&b"GUI task fault or GS mismatch"[..]);}
@@ -1953,9 +1960,44 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
                     }}
                     if !display.present_probe(x,y,w,h,pixels){return Err(&b"GUI framebuffer presentation failed"[..]);}
                     presented=true;
+                    #[cfg(feature = "win32-input-self-test")]
+                    {
+                        // Wait on the trusted scheduler stack, not guest code.
+                        // The host must deliver a real i8042 event after this marker.
+                        let clock=crate::ui_clock::Clock::new()?;
+                        serial::write(b"sysVoid: GUI keyboard input ready after first presentation\r\n");
+                        let key=loop{
+                            if clock.milliseconds()?>15000{return Err(&b"GUI keyboard input timed out"[..]);}
+                            if let Some(crate::account_form::Key::Text(ch))=keyboard.poll(){
+                                if ch.is_ascii_alphanumeric(){break u32::from(ch.to_ascii_uppercase());}
+                            }
+                            core::hint::spin_loop();
+                        };
+                        task.windows.as_mut().unwrap().key_down(hwnd,key)
+                            .map_err(|_| &b"GUI hardware key routing refused"[..])?;
+                        serial::write(b"sysVoid: GUI received decoded i8042 key event\r\n");
+                    }
+                }
+            }
+            #[cfg(feature = "win32-input-self-test")]
+            if !task.finished&&presented&&!updated{
+                if let Some((hwnd,w,h,pixels))=task.graphics.as_ref().unwrap().present(){
+                    if pixels[0]==0x00ff00{
+                        let (x,y,width,height,visible)=task.windows.as_ref().unwrap().view(hwnd)
+                            .map_err(|_| &b"GUI updated window lookup failed"[..])?;
+                        if (x,y,width,height,w,h,visible)!=(96,96,64,64,64,64,true){return Err(&b"GUI updated geometry mismatch"[..]);}
+                        for yy in 0..64{for xx in 0..64{
+                            let expected=if xx==0&&yy==0{0x00ff00}else if xx==yy{0xffff00}else if xx+yy==63{0x0080ff}else{0};
+                            if pixels[yy*64+xx]!=expected{return Err(&b"GUI updated surface mismatch"[..]);}
+                        }}
+                        if !display.present_probe(x,y,w,h,pixels){return Err(&b"GUI updated framebuffer failed"[..]);}
+                        updated=true;
+                    }
                 }
             }
             if task.finished{
+                #[cfg(feature = "win32-input-self-test")]
+                if !updated{return Err(&b"GUI did not render a response to device input"[..]);}
                 if !injected||!presented||!task.windows.as_ref().unwrap().empty()||!task.graphics.as_ref().unwrap().empty(){
                     return Err(&b"GUI presentation or cleanup missing"[..]);
                 }
@@ -1969,6 +2011,8 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
     unsafe{frames.rewind(checkpoint);}
     if reused!=Some(root){return Err(b"GUI frames not reclaimed");}
     serial::write(b"sysVoid: User32 user-mode callbacks and trusted synthetic key pointer delivery verified\r\n");
+    #[cfg(feature = "win32-input-self-test")]
+    serial::write(b"sysVoid: native i8042 keyboard event dispatched to GUI PE and responsive framebuffer update verified\r\n");
     serial::write(b"sysVoid: original GUI-subsystem PE rendered client pixels to physical GOP; DC lease and cleanup verified\r\n");
     Ok(())
 }
