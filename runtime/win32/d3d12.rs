@@ -234,6 +234,20 @@ draw_instanced:
     mov eax,152
     int 0x80
     ret
+set_index_buffer:
+    mov eax,153
+    int 0x80
+    ret
+draw_indexed:
+    // Pack StartIndexLocation and BaseVertexLocation into r9.
+    mov r9d,r9d
+    mov eax,[rsp+40]
+    shl rax,32
+    or r9,rax
+    mov r10d,[rsp+48]
+    mov eax,154
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -360,7 +374,7 @@ list_table:
     .quad reset_list
     .quad unsupported_work
     .quad draw_instanced
-    .quad unsupported_work
+    .quad draw_indexed
     .quad unsupported_work
     .quad copy_buffer_region
     .quad unsupported_work
@@ -390,7 +404,7 @@ list_table:
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
-    .quad unsupported_work
+    .quad set_index_buffer
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work

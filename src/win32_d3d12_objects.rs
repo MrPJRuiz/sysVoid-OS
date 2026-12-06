@@ -34,7 +34,7 @@ impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy)]
-enum Work{None,Draw{binding:RootState,pipeline:u64,target:Resource},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -53,9 +53,9 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;10],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;10],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;10],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_bound:0,topology:0,target:None,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;10],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_bound:0,topology:0,target:None,index_view:None,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -104,6 +104,10 @@ impl Objects{
     }
     fn resolve_va(&self,address:u64,len:usize)->Option<View>{
         if address%256!=0||len==0||len%256!=0{return None;}
+        self.resolve_range(address,len)
+    }
+    fn resolve_range(&self,address:u64,len:usize)->Option<View>{
+        if len==0{return None;}
         for slot in 0..2{
             let r=Resource{slot,generation:self.buffers[slot].generation};
             if !self.current(r){continue;}
@@ -122,7 +126,7 @@ impl Objects{
         if offset%32!=0||offset/32>=u64::from(self.descriptors){return None;}
         Some((offset/32) as usize)
     }
-    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;}
+    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;}
     fn record(&mut self,w:Work)->u64{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
@@ -150,10 +154,14 @@ impl Objects{
         let mut states=[COMMON;2];
         for &w in &self.work[..self.count]{match w{
             Work::None=>return false,
-            Work::Draw{binding,pipeline,target}=>{
+            Work::Draw{binding,pipeline,target,indices}=>{
                 if !self.draw_valid(binding,pipeline,target)||states[target.slot]!=COMMON{return false;}
                 let Binding::Cbv(v)=binding.bindings[0]else{return false;};
                 if states[v.resource.slot]==COPY_DEST{return false;}
+                if let Some(index)=indices{
+                    if !self.current(index.resource)||index.resource.slot==target.slot||states[index.resource.slot]==COPY_DEST
+                        ||!matches!(index.len,6|12){return false;}
+                }
                 states[target.slot]=COPY_DEST;
             }
             Work::CheckBindings(state)=>{
@@ -176,15 +184,25 @@ impl Objects{
         // cannot partially commit the submission.
         let mut staged=self.buffers;
         for &w in &self.work[..self.count]{
-            if let Work::Draw{binding,target,..}=w{
+            if let Work::Draw{binding,target,indices,..}=w{
                 let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
-                let input=&staged[v.resource.slot].bytes[v.offset..v.offset+12];
+                let input=&staged[v.resource.slot].bytes[v.offset..v.offset+v.len];
                 use crate::software_gpu::depth::{Vertex,Program,valid,raster};
-                let vertices=core::array::from_fn(|i|Vertex{x:input[4*i],y:input[4*i+1],z:u16::from_le_bytes([input[4*i+2],input[4*i+3]])});
-                if !valid(vertices)||rgb>0xffffff{return false;}
+                if rgb>0xffffff{return false;}
                 let program=Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
                 let mut pixels=[0u32;1024];let mut depth=[u16::MAX;1024];
-                raster(&mut pixels,&mut depth,vertices,program);
+                let mut ids=[0usize,1,2,0,0,0];let mut count=3;
+                if let Some(index)=indices{
+                    let raw=&staged[index.resource.slot].bytes[index.offset..index.offset+index.len];
+                    count=raw.len()/2;
+                    for (i,pair) in raw.chunks_exact(2).enumerate(){ids[i]=u16::from_le_bytes(pair.try_into().unwrap())as usize;}
+                }
+                if ids[..count].iter().any(|&i|i>=input.len()/4){return false;}
+                for triangle in ids[..count].chunks_exact(3){
+                    let vertices=core::array::from_fn(|i|{let at=4*triangle[i];Vertex{x:input[at],y:input[at+1],z:u16::from_le_bytes([input[at+2],input[at+3]])}});
+                    if !valid(vertices){return false;}
+                    raster(&mut pixels,&mut depth,vertices,program);
+                }
                 for (out,pixel) in staged[target.slot].bytes.chunks_exact_mut(4).zip(pixels){out.copy_from_slice(&pixel.to_le_bytes());}
             }
             if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
@@ -502,7 +520,33 @@ impl Objects{
                 let Some(target)=self.target else{return self.bind_error();};
                 if !self.recordable()||self.topology!=4||[b,c,d,e]!=[3,1,0,0]
                     ||!self.draw_valid(self.binding,self.pipeline_bound,target){return self.bind_error();}
-                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target})
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:None})
+            }
+            // IASetIndexBuffer: published 16-byte view, R16_UINT only.
+            153 if i==4=>{
+                if !self.recordable(){return self.bind_error();}
+                if b==0{self.index_view=None;return OK;}
+                let mut raw=[0;16];if !mem.copy_in(b,&mut raw){return self.bind_error();}
+                let va=u64::from_le_bytes(raw[..8].try_into().unwrap());
+                let len=u32::from_le_bytes(raw[8..12].try_into().unwrap())as usize;
+                let format=u32::from_le_bytes(raw[12..].try_into().unwrap());
+                if va%2!=0||len%2!=0||format!=57{return self.bind_error();}
+                let Some(view)=self.resolve_range(va,len)else{return self.bind_error();};
+                self.index_view=Some(view);OK
+            }
+            // DrawIndexedInstanced: one instance, zero base vertex and
+            // start instance; 3 or 6 indices. Snapshot the checked subrange.
+            154 if i==4=>{
+                let (Some(target),Some(view))=(self.target,self.index_view)else{return self.bind_error();};
+                if !self.recordable()||self.topology!=4||!matches!(b,3|6)||c!=1||e!=0
+                    ||!self.draw_valid(self.binding,self.pipeline_bound,target)||!self.current(view.resource)
+                    ||view.resource.slot==target.slot{return self.bind_error();}
+                if d>>32!=0{return self.bind_error();}
+                let Some(start)=(d as u32 as usize).checked_mul(2)else{return self.bind_error();};
+                let len=b as usize*2;
+                if start.checked_add(len).is_none_or(|end|end>view.len){return self.bind_error();}
+                let indices=View{resource:view.resource,offset:view.offset+start,len};
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:Some(indices)})
             }
             _=>NOT_IMPL,
         }
@@ -517,6 +561,23 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
+    #[test]fn indexed_draw_uses_indices_and_rejects_invalid_index(){
+        let mut d=Objects::new(48,56);
+        d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
+        d.buffers[0].bytes[..16].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0,24,24,0,0]);
+        d.buffers[0].bytes[256..268].copy_from_slice(&[0,0,1,0,2,0,2,0,1,0,3,0]);
+        let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
+        let indices=d.resolve_range(d.va(0)+256,12).unwrap();
+        let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:Some(indices)}),OK);
+        assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (4..24).contains(&x)&&(4..24).contains(&y){0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
+        let saved=d.buffers[1].bytes;d.buffers[0].bytes[266]=64;
+        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+    }
     #[test]fn draw_transaction_rasterizes_and_rolls_back(){
         let mut d=Objects::new(48,56);
         d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
@@ -526,7 +587,7 @@ mod tests{
         d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None}),OK);
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;
