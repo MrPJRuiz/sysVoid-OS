@@ -35,15 +35,19 @@ fn image_end(image: &pe::Image<'_>, base: usize) -> Result<usize, Error> {
         .ok_or(Error::Address)
 }
 
+/// Both destination slices must match their parsed image sizes. All fallible
+/// validation precedes staging; neither destination is modified on rejection.
+/// The pair uses hypothetical bases, not validated relocation or execution addresses.
 /// Only the original fixture module is supported. The caller selects its bytes;
 /// the embedded DLL name is not a trust credential. No mapping, relocation,
 /// DLL initialization, filesystem search, or execution is performed.
-pub fn stage_single(
+pub fn stage_pair(
     exe_bytes: &[u8],
     dll_bytes: &[u8],
     exe_base: usize,
     dll_base: usize,
     output: &mut [u8],
+    dll_output: &mut [u8],
 ) -> Result<usize, Error> {
     let exe = pe::Image::parse(exe_bytes).map_err(Error::Image)?;
     let dll = pe::Image::inspect_dll(dll_bytes).map_err(Error::Image)?;
@@ -61,7 +65,7 @@ pub fn stage_single(
     if exe_base < dll_end && dll_base < exe_end {
         return Err(Error::Address);
     }
-    if output.len() != exe.image_size() {
+    if output.len() != exe.image_size() || dll_output.len() != dll.image_size() {
         return Err(Error::Address);
     }
 
@@ -108,6 +112,7 @@ pub fn stage_single(
     // Stage only after all checks succeed. stage_into checks destination size
     // and W^X before touching output. No mapping is produced by this module.
     exe.stage_into(output).map_err(Error::Image)?;
+    dll.stage_into(dll_output).map_err(Error::Image)?;
     for patch in &patches[..count] {
         output[patch.offset..patch.offset + 8].copy_from_slice(&patch.value.to_le_bytes());
     }
@@ -122,29 +127,92 @@ mod tests {
     const EXE_BASE: usize = load_layout::BASE + 0x10000;
     const DLL_BASE: usize = load_layout::BASE + 0x20000;
 
+    fn offset(image: &pe::Image<'_>, rva: u32) -> usize {
+        let s = image.sections()
+            .find(|s| rva >= s.rva && rva < s.rva + s.raw_size)
+            .unwrap();
+        (s.raw_offset + rva - s.rva) as usize
+    }
+
+    fn read32(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+    }
+
+    fn buffers() -> (Vec<u8>, Vec<u8>) {
+        (vec![0xa5; pe::Image::parse(EXE).unwrap().image_size()],
+         vec![0x5a; pe::Image::inspect_dll(DLL).unwrap().image_size()])
+    }
+
+    fn rejected(exe: &[u8], dll: &[u8], exe_base: usize, dll_base: usize, expected: Error) {
+        let (mut out, mut library) = buffers();
+        let before = (out.clone(), library.clone());
+        assert_eq!(stage_pair(exe, dll, exe_base, dll_base, &mut out, &mut library), Err(expected));
+        assert_eq!((out, library), before);
+    }
+
     #[test]
-    fn stages_original_named_and_ordinal_imports() {
+    fn stages_both_images_and_changes_only_iat_slots() {
         let image = pe::Image::parse(EXE).unwrap();
         let imports = pe_imports::Plan::parse(&image).unwrap();
-        let mut output = vec![0xa5; image.image_size()];
-        assert_eq!(stage_single(EXE, DLL, EXE_BASE, DLL_BASE, &mut output), Ok(2));
+        let (mut output, mut library) = buffers();
+        let (mut expected_exe, mut expected_dll) = buffers();
+        image.stage_into(&mut expected_exe).unwrap();
+        pe::Image::inspect_dll(DLL).unwrap().stage_into(&mut expected_dll).unwrap();
         for import in imports.imports() {
             let offset = import.iat_rva as usize;
-            assert_eq!(&output[offset..offset + 8], &((DLL_BASE + 0x1000) as u64).to_le_bytes());
+            expected_exe[offset..offset + 8].copy_from_slice(&((DLL_BASE + 0x1000) as u64).to_le_bytes());
         }
+        assert_eq!(stage_pair(EXE, DLL, EXE_BASE, DLL_BASE, &mut output, &mut library), Ok(2));
+        assert_eq!(output, expected_exe);
+        assert_eq!(library, expected_dll);
         assert!(crate::pe_process::Plan::parse(EXE).is_err());
     }
 
     #[test]
-    fn rejects_overlap_and_invalid_module_without_touching_output() {
+    fn rejects_invalid_ranges_and_buffer_sizes_without_writes() {
+        rejected(EXE, DLL, EXE_BASE, EXE_BASE, Error::Address);
+        rejected(EXE, DLL, EXE_BASE, DLL_BASE + 1, Error::Address);
+        rejected(EXE, DLL, EXE_BASE, usize::MAX & !0xffff, Error::Address);
+        rejected(EXE, DLL, EXE_BASE, load_layout::BASE + 0x200000, Error::Address);
+        for short_library in [false, true] {
+            let (mut out, mut library) = buffers();
+            if short_library { library.pop(); } else { out.pop(); }
+            let before = (out.clone(), library.clone());
+            assert_eq!(stage_pair(EXE, DLL, EXE_BASE, DLL_BASE, &mut out, &mut library), Err(Error::Address));
+            assert_eq!((out, library), before);
+        }
+        let (mut out, mut library) = buffers();
+        let before = (out.clone(), library.clone());
+        assert!(stage_pair(EXE, EXE, EXE_BASE, DLL_BASE, &mut out, &mut library).is_err());
+        assert_eq!((out, library), before);
+    }
+
+    #[test]
+    fn rejects_wrong_identity_missing_code_data_and_forwarder() {
         let image = pe::Image::parse(EXE).unwrap();
-        let mut output = vec![0xa5; image.image_size()];
-        let before = output.clone();
-        assert_eq!(stage_single(EXE, DLL, EXE_BASE, EXE_BASE, &mut output), Err(Error::Address));
-        assert_eq!(output, before);
-        assert!(stage_single(EXE, EXE, EXE_BASE, DLL_BASE, &mut output).is_err());
-        assert_eq!(output, before);
-        assert!(stage_single(EXE, DLL, EXE_BASE, DLL_BASE + 1, &mut output).is_err());
-        assert_eq!(output, before);
+        let descriptor = offset(&image, image.directory(1).unwrap().address);
+        let name = offset(&image, read32(EXE, descriptor + 12));
+        let mut wrong = EXE.to_vec();
+        wrong[name] = b'X';
+        rejected(&wrong, DLL, EXE_BASE, DLL_BASE, Error::Identity);
+        let dll = pe::Image::inspect_dll(DLL).unwrap();
+        let exports = pe_exports::Plan::parse(&dll).unwrap();
+        let forwarder = exports.by_name(b"Forwarded").unwrap().ordinal;
+        let data = exports.by_name(b"FixtureValue").unwrap().ordinal;
+        let lookup = offset(&image, read32(EXE, descriptor));
+        let iat = offset(&image, read32(EXE, descriptor + 16));
+        for (ordinal, error) in [(65535, Error::Symbol), (forwarder, Error::Target), (data, Error::Target)] {
+            let mut bad = EXE.to_vec();
+            let value = (0x8000000000000000u64 | u64::from(ordinal)).to_le_bytes();
+            // Alter the second request, after the first successful resolution.
+            bad[lookup + 8..lookup + 16].copy_from_slice(&value);
+            bad[iat + 8..iat + 16].copy_from_slice(&value);
+            rejected(&bad, DLL, EXE_BASE, DLL_BASE, error);
+        }
+        let mut wrong_dll = DLL.to_vec();
+        let header = offset(&dll, dll.directory(0).unwrap().address);
+        let dll_name = offset(&dll, read32(DLL, header + 12));
+        wrong_dll[dll_name] = b'X';
+        rejected(EXE, &wrong_dll, EXE_BASE, DLL_BASE, Error::Identity);
     }
 }
