@@ -392,13 +392,17 @@ mod storage {
         }
         #[cfg(feature = "win32-write-self-test")]
         fn create_new(&mut self, task: u64, path: &[u8]) -> Reply {
-            let result = (|| {
+            let result: Result<core::result::Result<u64, &'static [u8]>> = (|| {
                 let credentials = &self.identities.iter().find(|(id, _)| *id == task)
                     .ok_or(Status::Operation)?.1;
                 let mut session = self.mount.task_access(task, credentials).map_err(|_| Status::Operation)?;
-                session.create_new_file(path, self.now).map_err(|_| Status::Operation)
+                Ok(session.create_new_file(path, self.now))
             })();
-            Reply::result(result)
+            match result {
+                Ok(Ok(handle)) => Reply::result(Ok(handle)),
+                Ok(Err(e)) if e == b"create-new target exists" => Reply { value: 80, status: Status::Operation },
+                _ => Reply::result(Err(Status::Operation)),
+            }
         }
         fn idle(&mut self) -> core::result::Result<(), &'static [u8]> {
             if self.identities.is_empty() {

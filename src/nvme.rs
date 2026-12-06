@@ -1576,7 +1576,8 @@ fn verify_win32_disk(
                 crate::userspace::run_win32_write(frames,timer,&mut service)?;
                 if service.handles_remaining() != 0 || service.closed_tasks != 2
                     || service.successes[2] != 2 || service.successes[11] != 2
-                    || service.successes[1] != 4 || service.successes[4] != 2 {
+                    || service.successes[1] != 4 || service.successes[4] != 2
+                    || service.successes[3] != 6 || service.successes[9] != 2 {
                     return Err(b"Win32 write service counts or cleanup mismatch");
                 }
             }

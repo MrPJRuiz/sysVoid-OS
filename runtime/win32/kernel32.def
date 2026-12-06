@@ -13,3 +13,5 @@ EXPORTS
     CloseHandle=sysvoid_close_handle
     WriteFile=sysvoid_write_file
     CreateDirectoryW=sysvoid_create_directory_w
+    SetFilePointerEx=sysvoid_set_file_pointer_ex
+    FlushFileBuffers=sysvoid_flush_file_buffers

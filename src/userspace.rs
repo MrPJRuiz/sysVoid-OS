@@ -287,6 +287,10 @@ impl Task {
                     31 => self.win32_handles.write(self.id, &mut self.pages, service, args),
                     #[cfg(feature = "win32-write-self-test")]
                     32 => self.win32_handles.mkdir(self.id, &mut self.pages, service, args[0], args[1]),
+                    #[cfg(feature = "win32-write-self-test")]
+                    33 => self.win32_handles.seek(self.id, &mut self.pages, service, args[0], args[1], args[2], args[3]),
+                    #[cfg(feature = "win32-write-self-test")]
+                    34 => self.win32_handles.flush(self.id, &mut self.pages, service, args[0]),
                     _ => Err(87),
                 };
                 self.context.registers.rax = match result {
@@ -580,7 +584,7 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         #[cfg(feature = "win32-files-self-test")]
         28..=30 => 8,
         #[cfg(feature = "win32-write-self-test")]
-        31..=32 => 8,
+        31..=34 => 8,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;

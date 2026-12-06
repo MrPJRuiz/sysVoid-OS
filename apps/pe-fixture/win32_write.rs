@@ -75,6 +75,11 @@ sysvoid_win32_write_entry:
     jz 9f
     cmp dword ptr [rsp+64],4
     jne 9f
+    // Flush only a write-capable handle.
+    mov rcx,rbx
+    call qword ptr [rip+__imp_FlushFileBuffers]
+    test eax,eax
+    jz 9f
     mov rcx,rbx
     call qword ptr [rip+__imp_CloseHandle]
     test eax,eax
@@ -89,6 +94,9 @@ sysvoid_win32_write_entry:
     mov qword ptr [rsp+48],0
     call qword ptr [rip+__imp_CreateFileW]
     cmp rax,-1
+    jne 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,80
     jne 9f
     mov rcx,r13
     mov edx,0x80000000
@@ -108,6 +116,54 @@ sysvoid_win32_write_entry:
     call qword ptr [rip+__imp_WriteFile]
     test eax,eax
     jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,5
+    jne 9f
+    mov rcx,rbx
+    call qword ptr [rip+__imp_FlushFileBuffers]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,5
+    jne 9f
+    // Seek to EOF then attempt invalid output pointer with FILE_BEGIN.
+    mov rcx,rbx
+    xor edx,edx
+    lea r8,[rsp+72]
+    mov r9d,2
+    call qword ptr [rip+__imp_SetFilePointerEx]
+    test eax,eax
+    jz 9f
+    cmp qword ptr [rsp+72],4
+    jne 9f
+    mov rcx,rbx
+    xor edx,edx
+    mov r8,1
+    xor r9d,r9d
+    call qword ptr [rip+__imp_SetFilePointerEx]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,998
+    jne 9f
+    // Query current offset and confirm failed seek did not move it.
+    mov rcx,rbx
+    xor edx,edx
+    lea r8,[rsp+72]
+    mov r9d,1
+    call qword ptr [rip+__imp_SetFilePointerEx]
+    test eax,eax
+    jz 9f
+    cmp qword ptr [rsp+72],4
+    jne 9f
+    // Seek backwards relative to EOF; output pointer is optional.
+    mov rcx,rbx
+    mov rdx,-4
+    xor r8d,r8d
+    mov r9d,2
+    call qword ptr [rip+__imp_SetFilePointerEx]
+    test eax,eax
+    jz 9f
     mov rcx,rbx
     lea rdx,[rsp+68]
     mov r8d,4

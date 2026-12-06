@@ -71,9 +71,9 @@ fn backend(reply: Reply) -> Result<u64> {
     }
 }
 
-pub struct Handles([Option<u64>; 4], bool);
+pub struct Handles([Option<u64>; 4], bool, [bool; 4]);
 impl Handles {
-    pub const fn new() -> Self { Self([None; 4], false) }
+    pub const fn new() -> Self { Self([None; 4], false, [false; 4]) }
     #[cfg(feature = "win32-write-self-test")]
     pub fn allow_write(&mut self) { self.1 = true; }
     #[cfg(feature = "win32-write-self-test")]
@@ -106,7 +106,9 @@ impl Handles {
             #[cfg(feature = "win32-write-self-test")]
             {
                 if !self.writable_path(task, &normalized[..n]) { return Err(5); }
-                backend(service.create_new(task, &normalized[..n]))?
+                let reply = service.create_new(task, &normalized[..n]);
+                if reply.status == Status::Operation && reply.value == 80 { return Err(80); }
+                backend(reply)?
             }
             #[cfg(not(feature = "win32-write-self-test"))]
             return Err(INVALID);
@@ -116,6 +118,7 @@ impl Handles {
         };
         if h == 0 || h == u64::MAX { return Err(GENERAL); }
         self.0[slot] = Some(h);
+        self.2[slot] = create;
         Ok(h)
     }
     pub fn read(&self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service,
@@ -143,7 +146,8 @@ impl Handles {
         let n = size as u32 as usize;
         if !self.1 { return Err(5); }
         if overlapped != 0 || n > 4096 { return Err(INVALID); }
-        if !self.0.contains(&Some(handle)) { return Err(BAD_HANDLE); }
+        let slot = self.0.iter().position(|&h| h == Some(handle)).ok_or(BAD_HANDLE)?;
+        if !self.2[slot] { return Err(5); }
         let end = buffer.checked_add(n as u64).ok_or(NOACCESS)?;
         let count_end = count.checked_add(4).ok_or(NOACCESS)?;
         if count == 0 || !memory.validate(count,4,true) || !memory.validate(buffer,n,false)
@@ -172,10 +176,37 @@ impl Handles {
         Ok(1)
     }
 
+    #[cfg(feature = "win32-write-self-test")]
+    pub fn seek(&self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service,
+        handle: u64, distance: u64, output: u64, origin: u64) -> Result<u64> {
+        if !self.0.contains(&Some(handle)) { return Err(BAD_HANDLE); }
+        let origin = origin as u32;
+        if origin > 2 { return Err(INVALID); }
+        // For FILE_BEGIN the native subset accepts only positions within its
+        // bounded file size. Validate the complete output before cursor mutation.
+        if origin == 0 && distance > u64::from(u32::MAX) * 4096 { return Err(INVALID); }
+        if output != 0 && !memory.validate(output,8,true) { return Err(NOACCESS); }
+        let position = backend(service.call(task,memory,Request {
+            operation: 13, args: [handle,distance,u64::from(origin),0]
+        }))?;
+        if output != 0 && !memory.copy_out(output,&position.to_le_bytes()) { return Err(NOACCESS); }
+        Ok(1)
+    }
+
+    #[cfg(feature = "win32-write-self-test")]
+    pub fn flush(&self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service,
+        handle: u64) -> Result<u64> {
+        let slot = self.0.iter().position(|&h| h == Some(handle)).ok_or(BAD_HANDLE)?;
+        if !self.2[slot] { return Err(5); }
+        backend(service.call(task,memory,Request { operation: 19,args:[handle,0,0,0] }))?;
+        Ok(1)
+    }
+
     pub fn close(&mut self, task: u64, memory: &mut impl UserMemory, service: &mut impl Service, handle: u64) -> Result<u64> {
         let slot = self.0.iter().position(|h| *h == Some(handle)).ok_or(BAD_HANDLE)?;
         // Native close invalidates the descriptor even on a deferred I/O error.
         self.0[slot] = None;
+        self.2[slot] = false;
         backend(service.call(task, memory, Request { operation: 14, args: [handle,0,0,0] }))?;
         Ok(1)
     }

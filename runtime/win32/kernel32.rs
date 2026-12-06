@@ -81,4 +81,15 @@ sysvoid_create_directory_w:
     mov eax, 32
     int 0x80
     ret
+
+.globl sysvoid_set_file_pointer_ex
+sysvoid_set_file_pointer_ex:
+    mov eax, 33
+    int 0x80
+    ret
+.globl sysvoid_flush_file_buffers
+sysvoid_flush_file_buffers:
+    mov eax, 34
+    int 0x80
+    ret
 "#);
