@@ -743,7 +743,7 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         #[cfg(feature = "win32-dynamic-self-test")]
         57..=60 => 13,
         #[cfg(feature = "win32-user32-self-test")]
-        61..=68 | 77..=81 => 14,
+        61..=68 | 77..=84 => 14,
         #[cfg(feature = "win32-gdi32-self-test")]
         69..=76 => 15,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
@@ -1927,11 +1927,22 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
         task.context.gs_base=TEB as u64;
         task.windows=Some(crate::win32_user32::Windows::new(task.id as u32));
         task.graphics=Some(crate::win32_gdi32::Graphics::new(task.id as u32));
+        let (start,end)=plan.code_range().ok_or(&b"GUI executable code range refused"[..])?;
+        task.windows.as_mut().unwrap().enable_callbacks(start,end).map_err(|_| &b"GUI callback range refused"[..])?;
         let mut service=crate::file_calls::Unavailable;
+        let mut injected=false;
         let mut presented=false;
         for _ in 0..4096{
             task.dispatch(timer.as_ref(),&mut service)?;
             if task.faulted||read_gs_base()!=gs{return Err(&b"GUI task fault or GS mismatch"[..]);}
+            if !task.finished&&!injected{
+                let windows=task.windows.as_mut().unwrap();
+                if let Some(hwnd)=windows.focused_callback_window(){
+                    windows.key_down(hwnd,65).map_err(|_| &b"GUI key event rejected"[..])?;
+                    windows.left_down(hwnd,99,100).map_err(|_| &b"GUI pointer event rejected"[..])?;
+                    injected=true;
+                }
+            }
             if !task.finished&&!presented{
                 if let Some((hwnd,w,h,pixels))=task.graphics.as_ref().unwrap().present(){
                     let (x,y,width,height,visible)=task.windows.as_ref().unwrap().view(hwnd).map_err(|_| &b"GUI window lookup failed"[..])?;
@@ -1945,7 +1956,7 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
                 }
             }
             if task.finished{
-                if !presented||!task.windows.as_ref().unwrap().empty()||!task.graphics.as_ref().unwrap().empty(){
+                if !injected||!presented||!task.windows.as_ref().unwrap().empty()||!task.graphics.as_ref().unwrap().empty(){
                     return Err(&b"GUI presentation or cleanup missing"[..]);
                 }
                 return Ok(root);
@@ -1957,6 +1968,7 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
     let root=result?;let checkpoint=frames.checkpoint();let reused=frames.allocate().map(|f|f.address());
     unsafe{frames.rewind(checkpoint);}
     if reused!=Some(root){return Err(b"GUI frames not reclaimed");}
+    serial::write(b"sysVoid: User32 user-mode callbacks and trusted synthetic key pointer delivery verified\r\n");
     serial::write(b"sysVoid: original GUI-subsystem PE rendered client pixels to physical GOP; DC lease and cleanup verified\r\n");
     Ok(())
 }

@@ -94,6 +94,14 @@ impl<'a> Plan<'a> {
         Ok(Self { images, bases, staged: [out, k_out, u_out, g_out], trampoline })
     }
 
+    pub fn code_range(&self)->Option<(u64,u64)>{
+        let mut sections=self.images[0].sections().filter(|s|s.executable()&&!s.writable());
+        let section=sections.next()?;
+        if sections.next().is_some(){return None;}
+        let start=(self.bases[0]as u64).checked_add(u64::from(section.rva))?;
+        let end=start.checked_add(u64::from(section.raw_size.min(section.virtual_size)))?;
+        (end>start).then_some((start,end))
+    }
     pub fn layout(&self) -> Result<Layout<'_>, Error> {
         Layout::checked(TRAMPOLINE,
             mappings(&self.images[0], self.bases[0], Some(self.staged[0]))

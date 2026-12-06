@@ -7,7 +7,29 @@ sysvoid_present_entry:
     push rbx
     push rsi
     push r12
-    sub rsp,96
+    sub rsp,256
+    // Build WNDCLASSW on the private stack. No callback runs in the kernel.
+    lea rdi,[rsp+96]
+    xor eax,eax
+    mov ecx,9
+    rep stosq
+    lea rax,[rip+title]
+    mov [rsp+104],rax
+    lea rax,[rip+class]
+    mov [rsp+160],rax
+    lea rcx,[rsp+96]
+    call qword ptr [rip+__imp_RegisterClassW]
+    test eax,eax
+    jnz 9f
+    call qword ptr [rip+__imp_GetLastError]
+    cmp eax,998
+    jne 9f
+    lea rax,[rip+window_proc]
+    mov [rsp+104],rax
+    lea rcx,[rsp+96]
+    call qword ptr [rip+__imp_RegisterClassW]
+    cmp eax,0xc000
+    jne 9f
     mov qword ptr [rsp+32],96
     mov qword ptr [rsp+40],96
     mov qword ptr [rsp+48],64
@@ -24,6 +46,60 @@ sysvoid_present_entry:
     test rax,rax
     jz 9f
     mov rbx,rax
+    // Trusted harness injected one key and one client-coordinate click.
+    lea rcx,[rsp+176]
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],1
+    call qword ptr [rip+__imp_PeekMessageW]
+    cmp eax,1
+    jne 9f
+    cmp dword ptr [rsp+184],0x100
+    jne 9f
+    lea rcx,[rsp+176]
+    call qword ptr [rip+__imp_DispatchMessageW]
+    cmp eax,0x1234
+    jne 9f
+    lea rcx,[rsp+176]
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    call qword ptr [rip+__imp_PeekMessageW]
+    cmp eax,1
+    jne 9f
+    cmp dword ptr [rsp+184],0x201
+    jne 9f
+    lea rcx,[rsp+176]
+    call qword ptr [rip+__imp_DispatchMessageW]
+    cmp eax,0x5678
+    jne 9f
+    mov rcx,rbx
+    mov edx,0x8001
+    mov r8d,42
+    mov r9d,43
+    call qword ptr [rip+__imp_PostMessageW]
+    cmp eax,1
+    jne 9f
+    lea rcx,[rsp+176]
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    call qword ptr [rip+__imp_PeekMessageW]
+    cmp eax,1
+    jne 9f
+    lea rcx,[rsp+176]
+    call qword ptr [rip+__imp_DispatchMessageW]
+    cmp eax,85
+    jne 9f
+    // Default processing is a deliberately restricted no-op.
+    mov rcx,rbx
+    mov edx,0x8001
+    xor r8d,r8d
+    xor r9d,r9d
+    call qword ptr [rip+__imp_DefWindowProcW]
+    test rax,rax
+    jnz 9f
     mov rcx,rbx
     call qword ptr [rip+__imp_GetDC]
     test rax,rax
@@ -85,10 +161,42 @@ sysvoid_present_entry:
     mov ecx,0xdead
     call qword ptr [rip+__imp_ExitProcess]
     ud2
+window_proc:
+    mov ax,cs
+    and eax,3
+    cmp eax,3
+    jne 8f
+    cmp rcx,rbx
+    jne 8f
+    cmp edx,0x100
+    jne 2f
+    cmp r8,65
+    jne 8f
+    cmp r9,1
+    jne 8f
+    mov eax,0x1234
+    ret
+2:
+    cmp edx,0x201
+    jne 3f
+    cmp r8,1
+    jne 8f
+    cmp r9,0x40003
+    jne 8f
+    mov eax,0x5678
+    ret
+3:
+    cmp edx,0x8001
+    jne 8f
+    lea rax,[r8+r9]
+    ret
+8:
+    xor eax,eax
+    ret
 .section .rdata,"dr"
 .p2align 1
 class:
-    .short 83,84,65,84,73,67,0
+    .short 83,86,71,85,73,0
 title:
     .short 115,121,115,86,111,105,100,0
 "#);

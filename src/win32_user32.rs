@@ -5,7 +5,7 @@ const MAX:usize=4;
 const TITLE:usize=96;
 const TAG:u64=0x5357_0000_0000_0000;
 #[derive(Clone,Copy)]
-struct Window {title:[u16;TITLE],len:usize,x:u32,y:u32,width:u32,height:u32,visible:bool}
+struct Window {title:[u16;TITLE],len:usize,x:u32,y:u32,width:u32,height:u32,visible:bool,proc:u64}
 #[derive(Clone,Copy)]
 struct Slot {generation:u16,window:Option<Window>}
 const QUEUE:usize=16;
@@ -24,7 +24,9 @@ impl Message{
         raw
     }
 }
-pub struct Windows {owner:u32,slots:[Slot;MAX],queue:[Message;QUEUE],count:usize,quit:Option<u32>}
+#[derive(Clone,Copy)]
+struct Class {name:[u16;32],len:usize,proc:u64}
+pub struct Windows {owner:u32,slots:[Slot;MAX],queue:[Message;QUEUE],count:usize,quit:Option<u32>,class:Option<Class>,code:Option<(u64,u64)>}
 fn wide(mem:&impl UserMemory,ptr:u64,out:&mut [u16])->Result<usize>{
     if ptr==0{return Err(998);}
     for (i,u) in out.iter_mut().enumerate(){
@@ -39,7 +41,7 @@ fn wide(mem:&impl UserMemory,ptr:u64,out:&mut [u16])->Result<usize>{
     Err(87)
 }
 impl Windows {
-    pub fn new(owner:u32)->Self{Self{owner,slots:[Slot{generation:0,window:None};MAX],queue:[Message::EMPTY;QUEUE],count:0,quit:None}}
+    pub fn new(owner:u32)->Self{Self{owner,slots:[Slot{generation:0,window:None};MAX],queue:[Message::EMPTY;QUEUE],count:0,quit:None,class:None,code:None}}
     fn token(&self,index:usize)->u64{TAG|(u64::from(self.owner)<<16)|(u64::from(self.slots[index].generation)<<3)|(index as u64+1)}
     fn index(&self,handle:u64)->Result<usize>{
         let i=((handle&7)as usize).checked_sub(1).ok_or(1400u32)?;
@@ -52,7 +54,7 @@ impl Windows {
         let i=self.slots.iter().position(|s|s.window.is_none() && s.generation<8191).ok_or(8u32)?;
         let mut text=[0;TITLE];text[..title.len()].copy_from_slice(title);
         self.slots[i].generation+=1;
-        self.slots[i].window=Some(Window{title:text,len:title.len(),x:0,y:0,width,height,visible});
+        self.slots[i].window=Some(Window{title:text,len:title.len(),x:0,y:0,width,height,visible,proc:0});
         Ok(self.token(i))
     }
     fn window(&self,handle:u64)->Result<&Window>{Ok(self.slots[self.index(handle)?].window.as_ref().unwrap())}
@@ -73,14 +75,76 @@ impl Windows {
         }
         Ok(1)
     }
-    fn post(&mut self,hwnd:u64,id:u32,wparam:u64,lparam:u64)->Result<u64>{
+    fn push(&mut self,hwnd:u64,id:u32,wparam:u64,lparam:u64)->Result<u64>{
         self.index(hwnd)?;
-        // No system, input, pointer-bearing or foreign-process messages.
-        if !(0x8000..=0xbfff).contains(&id){return Err(50);}
         if self.count==QUEUE{return Err(1816);}
         self.queue[self.count]=Message{hwnd,id,wparam,lparam};
         self.count+=1;
         Ok(1)
+    }
+    // Only trusted loader code configures the immutable executable extent.
+    pub fn enable_callbacks(&mut self,start:u64,end:u64)->Result<()>{
+        if start==0||end<=start||self.code.is_some(){return Err(87);}
+        self.code=Some((start,end));Ok(())
+    }
+    fn executable(&self,p:u64)->bool{self.code.is_some_and(|(a,b)|a<=p&&p<b)}
+    fn register(&mut self,mem:&impl UserMemory,ptr:u64)->Result<u64>{
+        let mut raw=[0;72];
+        if ptr==0||!mem.copy_in(ptr,&mut raw){return Err(998);}
+        let q=|i:usize|u64::from_le_bytes(raw[i..i+8].try_into().unwrap());
+        // WNDCLASSW: only class name and application procedure are supported.
+        if q(0)as u32!=0||q(16)!=0||(24..64).step_by(8).any(|i|q(i)!=0){return Err(87);}
+        let proc=q(8);
+        if !self.executable(proc){return Err(998);}
+        let mut name=[0;32];let len=wide(mem,q(64),&mut name)?;
+        if len==0||name[..len].iter().any(|&u|u>127||!((u as u8).is_ascii_alphanumeric()||u==95)){return Err(87);}
+        if self.class.is_some()||Self::same_class(&name[..len],&[83,84,65,84,73,67]){return Err(1410);}
+        self.class=Some(Class{name,len,proc});Ok(0xc000)
+    }
+    fn same_class(a:&[u16],b:&[u16])->bool{
+        a.len()==b.len()&&a.iter().zip(b).all(|(&x,&y)|x<=127&&y<=127&&(x as u8).eq_ignore_ascii_case(&(y as u8)))
+    }
+    fn allowed_message(id:u32)->bool{(0x8000..=0xbfff).contains(&id)||matches!(id,0x100|0x201)}
+    fn dispatch(&self,mem:&mut impl UserMemory,ptr:u64,out:u64)->Result<u64>{
+        let mut msg=[0;48];if ptr==0||!mem.copy_in(ptr,&mut msg){return Err(998);}
+        let hwnd=u64::from_le_bytes(msg[..8].try_into().unwrap());
+        let id=u32::from_le_bytes(msg[8..12].try_into().unwrap());
+        if hwnd==0&&id==WM_QUIT{return Ok(0);}
+        let window=self.window(hwnd)?;
+        if !Self::allowed_message(id){return Err(50);}
+        if window.proc==0{return Ok(0);}
+        if !self.executable(window.proc){return Err(998);}
+        let mut args=[0;32];args[..8].copy_from_slice(&msg[..8]);
+        args[8..12].copy_from_slice(&msg[8..12]);args[16..].copy_from_slice(&msg[16..32]);
+        let end=out.checked_add(32).ok_or(998u32)?;
+        if out==0 || (out<ptr.checked_add(48).ok_or(998u32)?&&ptr<end)||!mem.copy_out(out,&args){return Err(998);}
+        // The caller's USER-mode thunk invokes this pointer; never the kernel.
+        Ok(window.proc)
+    }
+    pub fn focused_callback_window(&self)->Option<u64>{
+        let mut visible=self.slots.iter().enumerate().filter(|(_,s)|s.window.is_some_and(|w|w.visible&&w.proc!=0));
+        let (i,_)=visible.next()?;
+        if visible.next().is_some(){return None;}
+        Some(self.token(i))
+    }
+    // These entry points are kernel-only, not guest system calls. Hardware
+    // integration will later feed them decoded input from trusted drivers.
+    pub fn key_down(&mut self,hwnd:u64,key:u32)->Result<u64>{
+        let w=self.window(hwnd)?;
+        if !w.visible||w.proc==0||!(0x30..=0x5a).contains(&key){return Err(87);}
+        self.push(hwnd,0x100,u64::from(key),1)
+    }
+    pub fn left_down(&mut self,hwnd:u64,x:u32,y:u32)->Result<u64>{
+        let w=self.window(hwnd)?;
+        if !w.visible||w.proc==0||x<w.x||y<w.y||x-w.x>=w.width||y-w.y>=w.height{return Err(87);}
+        let packed=u64::from(x-w.x)| (u64::from(y-w.y)<<16);
+        self.push(hwnd,0x201,1,packed)
+    }
+    fn post(&mut self,hwnd:u64,id:u32,wparam:u64,lparam:u64)->Result<u64>{
+        self.index(hwnd)?;
+        // No system, input, pointer-bearing or foreign-process messages.
+        if !(0x8000..=0xbfff).contains(&id){return Err(50);}
+        self.push(hwnd,id,wparam,lparam)
     }
     fn peek(&mut self,mem:&mut impl UserMemory,args:[u64;5])->Result<u64>{
         let [out,hwnd,first,last,tail]=args;
@@ -107,9 +171,9 @@ impl Windows {
     }
     pub fn clear(&mut self){
         for slot in &mut self.slots{slot.window=None;}
-        self.queue.fill(Message::EMPTY);self.count=0;self.quit=None;
+        self.queue.fill(Message::EMPTY);self.count=0;self.quit=None;self.class=None;self.code=None;
     }
-    pub fn empty(&self)->bool{self.slots.iter().all(|s|s.window.is_none())&&self.count==0&&self.quit.is_none()}
+    pub fn empty(&self)->bool{self.slots.iter().all(|s|s.window.is_none())&&self.count==0&&self.quit.is_none()&&self.class.is_none()}
     #[cfg(feature = "win32-present-self-test")]
     pub fn view(&self,handle:u64)->Result<(usize,usize,usize,usize,bool)>{
         let w=self.window(handle)?;
@@ -122,14 +186,15 @@ impl Windows {
                 // CreateWindowExW: predefined STATIC class, no parent/menu,
                 // instance/creation parameter, custom class or guest callback.
                 if a as u32!=0 || !matches!(d as u32,0x80000000|0x90000000){return Err(87);}
-                let mut class=[0;16];let n=wide(mem,b,&mut class)?;
-                if n!=6 || !class[..n].iter().zip(b"STATIC").all(|(&u,&v)|u<=127&&(u as u8).eq_ignore_ascii_case(&v)){return Err(1407);}
+                let mut class=[0;32];let n=wide(mem,b,&mut class)?;
+                let proc=if Self::same_class(&class[..n],&[83,84,65,84,73,67]){0}
+                    else{self.class.filter(|c|Self::same_class(&class[..n],&c.name[..c.len])).ok_or(1407u32)?.proc};
                 let mut raw=[0;64];if !mem.copy_in(tail,&mut raw){return Err(998);}
                 let q=|i:usize|u64::from_le_bytes(raw[i*8..i*8+8].try_into().unwrap());
                 if q(4)!=0||q(5)!=0||q(6)!=0||q(7)!=0 || q(0)as u32>1919 || q(1)as u32>1079{return Err(87);}
                 let mut title=[0;TITLE];let n=if c==0{0}else{wide(mem,c,&mut title)?};
                 let handle=self.create(&title[..n],q(2)as u32,q(3)as u32,d as u32==0x90000000)?;
-                let w=self.window_mut(handle)?;w.x=q(0)as u32;w.y=q(1)as u32;Ok(handle)
+                let w=self.window_mut(handle)?;w.x=q(0)as u32;w.y=q(1)as u32;w.proc=proc;Ok(handle)
             }
             62=>self.destroy(a),
             63=>Ok(u64::from(self.index(a).is_ok())),
@@ -164,6 +229,9 @@ impl Windows {
             77=>self.post(a,b as u32,c,d),
             78=>self.peek(mem,args),
             79=>{self.quit=Some(a as u32);Ok(0)},
+            82=>self.register(mem,a),
+            83=>self.dispatch(mem,a,b),
+            84=>{self.window(a)?;if !Self::allowed_message(b as u32){return Err(50);}Ok(0)},
             _=>Err(87),
         }
     }
@@ -176,6 +244,36 @@ mod tests{
         fn validate(&self,a:u64,n:usize,_:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=256)}
         fn copy_in(&self,a:u64,out:&mut [u8])->bool{if !self.validate(a,out.len(),false){return false;}out.copy_from_slice(&self.0[a as usize..a as usize+out.len()]);true}
         fn copy_out(&mut self,a:u64,bytes:&[u8])->bool{if !self.validate(a,bytes.len(),true){return false;}self.0[a as usize..a as usize+bytes.len()].copy_from_slice(bytes);true}
+    }
+    #[test]
+    fn callbacks_and_trusted_input_are_bounded_to_live_window(){
+        let mut a=Windows::new(1);let mut m=Memory([0;256]);
+        a.enable_callbacks(0x1000,0x2000).unwrap();
+        m.copy_out(80,&[65,0,0,0]);m.copy_out(16+64,&[65,0,0,0]);
+        // Keep the WNDCLASS and its name in disjoint ranges.
+        m.copy_out(112,&[65,0,0,0]);
+        m.copy_out(80,&112u64.to_le_bytes());
+        m.copy_out(24,&0x2000u64.to_le_bytes());
+        assert_eq!(a.register(&m,16),Err(998));
+        m.copy_out(24,&0x1100u64.to_le_bytes());
+        assert_eq!(a.register(&m,16),Ok(0xc000));
+        assert_eq!(a.register(&m,16),Err(1410));
+        let hwnd=a.create(&[],64,64,true).unwrap();
+        a.window_mut(hwnd).unwrap().proc=0x1100;
+        assert_eq!(a.focused_callback_window(),Some(hwnd));
+        assert_eq!(a.left_down(hwnd,64,0),Err(87));
+        assert_eq!(a.key_down(hwnd,65),Ok(1));
+        assert_eq!(a.left_down(hwnd,3,4),Ok(1));
+        assert_eq!(a.post(hwnd,0x100,65,1),Err(50));
+        let msg=a.queue[1].encode();m.copy_out(112,&msg);
+        assert_eq!(a.dispatch(&mut m,112,120),Err(998));
+        assert_eq!(a.dispatch(&mut m,112,176),Ok(0x1100));
+        assert_eq!(&m.0[176..184],&hwnd.to_le_bytes());
+        assert_eq!(&m.0[184..188],&0x201u32.to_le_bytes());
+        assert_eq!(&m.0[200..208],&0x40003u64.to_le_bytes());
+        a.destroy(hwnd).unwrap();
+        assert_eq!(a.dispatch(&mut m,112,176),Err(1400));
+        a.clear();assert!(a.empty());
     }
     #[test]
     fn queue_filtering_capacity_and_failed_copy_are_transactional(){

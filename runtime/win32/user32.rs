@@ -69,4 +69,32 @@ sysvoid_ReleaseDC:
     mov eax,81
     int 0x80
     ret
+.globl sysvoid_RegisterClassW
+sysvoid_RegisterClassW:
+    mov eax,82
+    int 0x80
+    ret
+.globl sysvoid_DispatchMessageW
+sysvoid_DispatchMessageW:
+    // The kernel validates the message and returns a user executable address.
+    // All callbacks execute in ring 3 on this ordinary Win64 stack.
+    sub rsp,72
+    lea rdx,[rsp+32]
+    mov eax,83
+    int 0x80
+    test rax,rax
+    jz 1f
+    mov rcx,[rsp+32]
+    mov edx,[rsp+40]
+    mov r8,[rsp+48]
+    mov r9,[rsp+56]
+    call rax
+1:
+    add rsp,72
+    ret
+.globl sysvoid_DefWindowProcW
+sysvoid_DefWindowProcW:
+    mov eax,84
+    int 0x80
+    ret
 "#);

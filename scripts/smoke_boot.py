@@ -331,6 +331,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                         if mode == "win32-gdi32":
                                                                             return "Gdi32 memory surfaces passed with User32 and prior native gates"
                                                                         if (b"sysVoid: original GUI-subsystem PE rendered client pixels to physical GOP; DC lease and cleanup verified" in output
+                                                                            and b"sysVoid: User32 user-mode callbacks and trusted synthetic key pointer delivery verified" in output
                                                                             and b"task 0x0000000000004e01 exited with status=0x0000000000004e01" in output):
                                                                             return "native GUI PE drew client content to physical GOP and prior disk gates passed"
             elif mode == "pe-relocation":

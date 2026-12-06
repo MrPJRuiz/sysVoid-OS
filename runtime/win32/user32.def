@@ -13,3 +13,6 @@ EXPORTS
     PostQuitMessage=sysvoid_PostQuitMessage
     GetDC=sysvoid_GetDC
     ReleaseDC=sysvoid_ReleaseDC
+    RegisterClassW=sysvoid_RegisterClassW
+    DispatchMessageW=sysvoid_DispatchMessageW
+    DefWindowProcW=sysvoid_DefWindowProcW
