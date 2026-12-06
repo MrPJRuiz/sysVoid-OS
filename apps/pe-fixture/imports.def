@@ -2,3 +2,5 @@ LIBRARY SysVoidFixture.dll
 EXPORTS
     AddOne=sysvoid_fixture_add_one @1
     OrdinalOnly=sysvoid_fixture_add_one @7 NONAME
+    FixtureValue=sysvoid_fixture_value @3 DATA
+    Forwarded=OtherFixture.AddOne @9

@@ -10,6 +10,7 @@ pub enum Error {
     Signature,
     Architecture,
     NotApplication,
+    NotLibrary,
     Subsystem,
     Header,
     Alignment,
@@ -69,6 +70,7 @@ pub struct Image<'a> {
     directories: [Directory; 16],
     directory_count: usize,
     relocations_stripped: bool,
+    library: bool,
 }
 fn bytes(data: &[u8], at: usize, len: usize) -> Result<&[u8]> {
     data.get(at..at.checked_add(len).ok_or(Error::Truncated)?)
@@ -97,6 +99,16 @@ fn overlap(a: u32, alen: u32, b: u32, blen: u32) -> Result<bool> {
 }
 impl<'a> Image<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self> {
+        Self::parse_kind(data, false)
+    }
+    /// Explicit data inspection only; application entry paths continue to reject DLLs.
+    pub fn inspect_dll(data: &'a [u8]) -> Result<Self> {
+        Self::parse_kind(data, true)
+    }
+    pub fn is_library(&self) -> bool {
+        self.library
+    }
+    fn parse_kind(data: &'a [u8], library: bool) -> Result<Self> {
         if bytes(data, 0, 2)? != b"MZ" {
             return Err(Error::Signature);
         }
@@ -117,8 +129,12 @@ impl<'a> Image<'a> {
             return Err(Error::Header);
         }
         let flags = word(coff, 18)?;
-        if flags & 2 == 0 || flags & (0x2000 | 0x100) != 0 {
-            return Err(Error::NotApplication);
+        if flags & 2 == 0 || flags & 0x100 != 0 || (flags & 0x2000 != 0) != library {
+            return Err(if library {
+                Error::NotLibrary
+            } else {
+                Error::NotApplication
+            });
         }
         let opt_len = usize::from(word(coff, 16)?);
         let opt = bytes(data, pe + 24, opt_len)?;
@@ -184,6 +200,7 @@ impl<'a> Image<'a> {
             directories: [Directory::default(); 16],
             directory_count,
             relocations_stripped: flags & 1 != 0,
+            library,
         };
         let first_rva = rounded(headers_size, section_alignment)?;
         for (i, h) in table.chunks_exact(40).enumerate() {
@@ -233,20 +250,22 @@ impl<'a> Image<'a> {
             }
             image.sections[i] = section;
         }
-        if !image.sections().any(|s| {
-            s.executable()
-                && image.entry >= s.rva
-                && image.entry
-                    < s.rva.saturating_add(if s.virtual_size == 0 {
-                        s.raw_size
-                    } else {
-                        s.raw_size.min(s.virtual_size)
-                    })
-        }) {
-            return Err(Error::Entry);
+        if !library || image.entry != 0 {
+            if !image.sections().any(|s| {
+                s.executable()
+                    && image.entry >= s.rva
+                    && image.entry
+                        < s.rva.saturating_add(if s.virtual_size == 0 {
+                            s.raw_size
+                        } else {
+                            s.raw_size.min(s.virtual_size)
+                        })
+            }) {
+                return Err(Error::Entry);
+            }
+            // Entry bytes must be file-backed, never a zero-filled virtual tail.
+            image.rva_bytes(image.entry, 1)?;
         }
-        // Entry bytes must be file-backed, never a zero-filled virtual tail.
-        image.rva_bytes(image.entry, 1)?;
         for i in 0..directory_count {
             let dir = Directory {
                 address: dword(opt, 112 + i * 8)?,

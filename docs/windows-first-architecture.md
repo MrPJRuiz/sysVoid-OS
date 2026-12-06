@@ -112,5 +112,5 @@ for the post-quantum plan.
 The first [implemented PE32+ inspection/staging foundation](pe-foundation.md) is now qualified on host and in an opt-in kernel build. A separate [restricted execution proof](pe-execution.md) now runs original import-free console probes at user privilege. Qualified application-fault containment and a [bounded DIR64 relocation proof](pe-relocation.md) now extend that execution work. Windows runtime services remain subsequent gates.
 
 A [read-only import inspection gate](pe-imports.md) now checks actual linker-produced
-named and ordinal requests. DLL loading, export resolution and binding remain
-subsequent work; importing images are still refused by execution plans.
+named and ordinal requests. The [DLL export reader](pe-exports.md) now supports read-only named/ordinal lookup.
+DLL loading and binding remain subsequent work; importing images are still refused by execution plans.

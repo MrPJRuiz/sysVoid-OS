@@ -98,3 +98,6 @@ now extend that proof. Windows runtime services remain subsequent work.
 
 The shared [import inspection gate](pe-imports.md) now validates named and ordinal
 requests as data. It does not enable DLL loading or execution of importing apps.
+
+The separate [DLL export inspection gate](pe-exports.md) now supports read-only
+lookup and import matching. Application parsing still refuses DLLs.

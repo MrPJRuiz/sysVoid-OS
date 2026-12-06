@@ -14,7 +14,7 @@ def run(*args, ok=0):
 
 def main():
     run(sys.executable, 'scripts/build_pe_fixture.py')
-    fixtures = sorted((ROOT / 'assets/pe').glob('*.exe'))
+    fixtures = sorted(f for f in (ROOT / 'assets/pe').iterdir() if f.suffix in ('.exe','.dll'))
     snapshots = {f: f.read_bytes() for f in fixtures}
     fixture = ROOT / 'assets/pe/return42.exe'
     original = fixture.read_bytes()
@@ -41,6 +41,14 @@ def main():
     assert 'SysVoidFixture.dll' in result and 'name="AddOne"' in result and 'Ordinal(7)' in result and 'DLL binding is unavailable' in result
     run(str(binary), '--plan', str(imports), ok=1)
     run(str(binary), '--relocate', '0x7f8000010000', str(imports), ok=1)
+    dll = ROOT / 'assets/pe/exports.dll'
+    result = run(str(binary), '--dll', str(dll))
+    assert 'name="AddOne" ordinal=1' in result and 'target=Data(12288)' in result and 'Forwarder' in result
+    assert 'no binding or initialization' in result
+    run(str(binary), str(dll), ok=1)
+    run(str(binary), '--plan', str(dll), ok=1)
+    run(str(binary), '--relocate', '0x7f8000010000', str(dll), ok=1)
+    run(str(binary), '--dll', str(fixture), ok=1)
     pe = int.from_bytes(original[0x3c:0x40], 'little')
     opt = pe + 24
     with tempfile.TemporaryDirectory(prefix='sysvoid-pe-') as directory:

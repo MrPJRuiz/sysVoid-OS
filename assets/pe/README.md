@@ -25,9 +25,10 @@ for page protections. The additional `relocated.exe` is built from original `app
 with an ordinary preferred base and two DIR64 fixups. See [relocation proof](../../docs/pe-relocation.md).
 The additional `imports.exe` is linked against an original scratch test DLL/import
 library to request AddOne by name and ordinal 7. Its sources and definition file
-are in `apps/pe-fixture/`; only the EXE inspection fixture is checked in. See
+are in `apps/pe-fixture/`. The original `exports.dll` is also checked in for
+[export inspection](../../docs/pe-exports.md); it is not installed as an OS component. See
 [import inspection](../../docs/pe-imports.md).
-All nine images are rebuilt by the same script without a
+All ten fixtures are rebuilt by the same script without a
 Windows SDK, imported DLLs or proprietary payload. See [execution scope](../../docs/pe-execution.md).
 These tests do not demonstrate Windows API, installer, DirectX or anti-cheat compatibility.
 
@@ -43,3 +44,5 @@ These tests do not demonstrate Windows API, installer, DirectX or anti-cheat com
 - `relocated.exe`: `1a5a54b8d52037d3c8a8269b5cd6d8de1efbc5866700c8c486d753c0ec30be21`
 
 - `imports.exe`: `bc87276ff5d39d7144fd7d0a3b9d5166534236327350d532bc4600041d5aee6c`
+
+- `exports.dll`: `b321ee5d254cd71cc90a3385e72784ff248b8d231e5ed776d726f26254381277`

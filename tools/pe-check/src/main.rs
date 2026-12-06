@@ -2,6 +2,8 @@
 mod load_layout;
 #[path = "../../../src/pe.rs"]
 mod pe;
+#[path = "../../../src/pe_exports.rs"]
+mod pe_exports;
 #[path = "../../../src/pe_imports.rs"]
 mod pe_imports;
 #[path = "../../../src/pe_process.rs"]
@@ -17,16 +19,17 @@ fn main() {
 fn run() -> Result<(), String> {
     use std::io::Read;
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (planning, relocation, path) =
+    let (planning, relocation, library, path) =
         match args.as_slice() {
-            [path] => (false, None, path),
-            [mode, path] if mode == "--plan" => (true, None, path),
+            [path] => (false, None, false, path),
+            [mode, path] if mode == "--dll" => (false, None, true, path),
+            [mode, path] if mode == "--plan" => (true, None, false, path),
             [mode, base, path] if mode == "--relocate" => {
                 let base = usize::from_str_radix(base.strip_prefix("0x").ok_or("hexadecimal base required")?,16).map_err(|e| e.to_string())?;
-                (true, Some(base), path)
+                (true, Some(base), false, path)
             },
             _ => return Err(
-                "usage: sysvoid-pe-check [--plan | --relocate 0xBASE] FILE (inspection only; never executes a program)"
+                "usage: sysvoid-pe-check [--dll | --plan | --relocate 0xBASE] FILE (inspection only; never executes a program)"
                     .into(),
             ),
         };
@@ -42,7 +45,12 @@ fn run() -> Result<(), String> {
     if data.len() as u64 > LIMIT {
         return Err("inspector file limit exceeded".into());
     }
-    let image = pe::Image::parse(&data).map_err(|e| format!("{e:?}"))?;
+    let image = if library {
+        pe::Image::inspect_dll(&data)
+    } else {
+        pe::Image::parse(&data)
+    }
+    .map_err(|e| format!("{e:?}"))?;
     let mut staged = vec![0xa5; image.image_size()];
     image
         .stage_into(&mut staged)
@@ -90,6 +98,34 @@ fn run() -> Result<(), String> {
         }
     }
     println!("Import inspection only; DLL binding is unavailable.");
+    if library {
+        let exports = pe_exports::Plan::parse(&image).map_err(|e| format!("exports: {e:?}"))?;
+        println!(
+            "DLL export name={:?}",
+            core::str::from_utf8(exports.dll_name()).unwrap()
+        );
+        for name in exports.names() {
+            println!(
+                "export name={:?} ordinal={}",
+                core::str::from_utf8(name.name).unwrap(),
+                exports
+                    .by_name(name.name)
+                    .ok_or("validated export name missing")?
+                    .ordinal
+            );
+        }
+        for export in exports.exports() {
+            match export.target {
+                pe_exports::Target::Forwarder(text) => println!(
+                    "export ordinal={} target=Forwarder({:?})",
+                    export.ordinal,
+                    core::str::from_utf8(text).unwrap()
+                ),
+                target => println!("export ordinal={} target={:?}", export.ordinal, target),
+            }
+        }
+        println!("DLL inspection only; no binding or initialization.");
+    }
     if planning {
         let plan = match relocation {
             Some(base) => pe_process::Plan::relocated(&data, base, &mut staged),

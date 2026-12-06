@@ -37,7 +37,8 @@ Names and ordinals are requests, not proof that a function exists or is compatib
   claim that all Windows executables follow this layout.
 
 The immutable plan deliberately contains no callable addresses or write methods.
-A future binder needs separately validated exports, trusted module identity,
+The [bounded export reader](pe-exports.md) now validates direct/forwarded targets
+and supports read-only named/ordinal lookup. A future binder still needs trusted module identity,
 correct process mappings and a defined API contract before resolving these slots.
 
 ## Independent fixture
@@ -45,9 +46,8 @@ correct process mappings and a defined API contract before resolving these slots
 `apps/pe-fixture/exports.rs` and `imports.def` define an original test DLL with a
 named AddOne export and an ordinal-only export at 7. The build script uses Rust
 COFF output and bundled LLVM linking to generate a scratch DLL/import library,
-then links `apps/pe-fixture/imports.rs` against that library. Only the original
-`assets/pe/imports.exe` is checked in as inspection data; the test DLL is not
-installed or bundled into the OS. No Windows SDK or proprietary DLL is used.
+then links `apps/pe-fixture/imports.rs` against that library. The original `assets/pe/imports.exe` and `assets/pe/exports.dll` are checked in
+as inspection data. The DLL is not installed as an OS component. No Windows SDK or proprietary DLL is used.
 The two imports therefore come from a real linker rather than hand-written PE
 header bytes. Fixture rebuilds must remain byte-identical.
 

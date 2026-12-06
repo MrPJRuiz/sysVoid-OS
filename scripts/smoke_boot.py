@@ -241,6 +241,10 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             elif mode == "pe-execution":
                 if PE_EXECUTED in output and PE_RECLAIMED in output:
                     return "two import-free PE32+ probes executed at CPL3, returned 42, isolated data and reclaimed frames"
+            elif mode == "pe-exports":
+                if (PE_STAGED in output and b"sysVoid: PE32+ named and ordinal imports inspected; binding disabled" in output
+                    and b"sysVoid: DLL code data and forwarded exports inspected; two import requests matched; binding disabled" in output):
+                    return "DLL export kinds and named/ordinal import matches inspected; no initialization or binding; ELF unchanged"
             elif mode == "pe-imports":
                 if PE_STAGED in output and b"sysVoid: PE32+ named and ordinal imports inspected; binding disabled" in output:
                     return "named and ordinal PE imports inspected after firmware exit; no binding; ELF tasks unchanged"
@@ -824,6 +828,7 @@ def main() -> None:
     expectation.add_argument("--expect-pe-recovery", dest="mode", action="store_const", const="pe-recovery")
     expectation.add_argument("--expect-pe-execution", dest="mode", action="store_const",
                              const="pe-execution", help="Verify original import-free PE probes in user mode")
+    expectation.add_argument("--expect-pe-exports", dest="mode", action="store_const", const="pe-exports")
     expectation.add_argument("--expect-pe-imports", dest="mode", action="store_const", const="pe-imports")
     expectation.add_argument("--expect-pe-staging", dest="mode", action="store_const",
                              const="pe-staging", help="Verify data-only PE32+ staging; no Windows execution")

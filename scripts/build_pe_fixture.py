@@ -25,6 +25,7 @@ def main():
     for name in ('imports','exports'):
         subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/f'apps/pe-fixture/{name}.rs'),'-o',str(output/f'{name}.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/timestamp:0',f'/def:{ROOT/"apps/pe-fixture/imports.def"}',f'/implib:{output/"SysVoidFixture.lib"}',f'/out:{output/"SysVoidFixture.dll"}',str(output/'exports.obj')],check=True,cwd=ROOT)
+    (ROOT/'assets/pe/exports.dll').write_bytes((output/'SysVoidFixture.dll').read_bytes())
     import_exe=ROOT/'assets/pe/imports.exe'
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_import_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0',f'/out:{import_exe}',str(output/'imports.obj'),str(output/'SysVoidFixture.lib')],check=True,cwd=ROOT)
     print(import_exe,import_exe.stat().st_size)
