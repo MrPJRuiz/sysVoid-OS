@@ -556,6 +556,8 @@ pub fn verify_pe_execution(
         return Err(b"PE process frames were not reclaimed");
     }
     serial::write(b"sysVoid: PE32+ process frames reclaimed; experimental execution complete\r\n");
+    #[cfg(feature = "pe-pair-execution-self-test")]
+    verify_pe_pair(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
     verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
@@ -821,5 +823,85 @@ fn verify_pe_relocation(
         return Err(b"relocated task frames not reclaimed");
     }
     serial::write(b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified\r\n");
+    Ok(())
+}
+
+/// Runs only the two original build-generated fixtures. No filesystem loading.
+#[cfg(feature = "pe-pair-execution-self-test")]
+fn verify_pe_pair(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    const EXE: &[u8] = include_bytes!("../target/pe-fixture/paired/imports.exe");
+    const DLL: &[u8] = include_bytes!("../target/pe-fixture/paired/SysVoidFixture.dll");
+    const IAT: u64 = 0x7f8000012040;
+    const CODE: u64 = 0x7f8000021000;
+    const DATA: u64 = 0x7f8000023000;
+    let mut exe = [0u8; 12288];
+    let mut dll = [0u8; 16384];
+    let plan = crate::pe_pair_process::Plan::fixed(EXE, DLL, &mut exe, &mut dll)
+        .map_err(|_| &b"paired PE plan refused"[..])?;
+    let layout = plan.layout().map_err(|_| &b"paired PE layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let checkpoint = frames.checkpoint();
+    let result = (|| {
+        // The original fixture invokes AddOne twice, so the expected exit is 43.
+        let mut first = Task::new(frames, &layout, 0x4001, 42, timer.is_some(), false)
+            .ok_or(&b"paired PE first task allocation failed"[..])?;
+        let mut second = Task::new(frames, &layout, 0x4002, 42, timer.is_some(), false)
+            .ok_or(&b"paired PE second task allocation failed"[..])?;
+        let root = first.pages.root_address();
+        if root == second.pages.root_address() {
+            return Err(&b"paired PE roots overlap"[..]);
+        }
+        for task in [&mut first, &mut second] {
+            let mut slots = [0u8; 16];
+            let mut value = [0u8; 4];
+            if !task.pages.copy_from_user(IAT, &mut slots)
+                || slots[..8] != CODE.to_le_bytes()
+                || slots[8..] != CODE.to_le_bytes()
+                || task.pages.copy_to_user(IAT, b"X")
+                || task.pages.copy_to_user(CODE, b"X")
+                || !task.pages.copy_from_user(DATA, &mut value)
+                || value != 41u32.to_le_bytes()
+            {
+                return Err(&b"paired PE IAT or DLL page protection failed"[..]);
+            }
+        }
+        let mut value = [0u8; 4];
+        if !first.pages.copy_to_user(DATA, &99u32.to_le_bytes())
+            || !second.pages.copy_from_user(DATA, &mut value)
+            || value != 41u32.to_le_bytes()
+        {
+            return Err(&b"paired PE DLL data isolation failed"[..]);
+        }
+        let mut service = crate::file_calls::Unavailable;
+        for task in [&mut first, &mut second] {
+            while !task.finished {
+                task.dispatch(timer.as_ref(), &mut service)?;
+            }
+            if task.faulted {
+                return Err(&b"paired PE task faulted"[..]);
+            }
+        }
+        if !first.pages.copy_from_user(DATA, &mut value)
+            || value != 99u32.to_le_bytes()
+            || !second.pages.copy_from_user(DATA, &mut value)
+            || value != 41u32.to_le_bytes()
+        {
+            return Err(&b"paired PE DLL data changed across roots"[..]);
+        }
+        Ok(root)
+    })();
+    // All task owners are dropped and dispatch has restored the boot root.
+    unsafe { frames.rewind(checkpoint) };
+    let root = result?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) {
+        return Err(b"paired PE frames not reclaimed");
+    }
+    serial::write(b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified\r\n");
     Ok(())
 }
