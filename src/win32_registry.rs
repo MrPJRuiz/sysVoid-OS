@@ -210,6 +210,8 @@ impl Hive {
         Ok(())
     }
 
+    pub fn handles_empty(&self) -> bool { self.handles.iter().all(|s| s.open.is_none()) }
+
     pub fn close_task(&mut self, p: Principal) -> Result<()> {
         self.authenticate(p)?;
         for slot in &mut self.handles {

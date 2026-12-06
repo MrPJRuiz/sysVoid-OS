@@ -63,6 +63,10 @@ def main():
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_win32_files_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"files.exe"}',str(win32/'files.obj'),str(win32/'Kernel32.lib')],check=True,cwd=ROOT)
     subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_write.rs'),'-o',str(win32/'write.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_win32_write_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"write.exe"}',str(win32/'write.obj'),str(win32/'Kernel32.lib')],check=True,cwd=ROOT)
+    for source, obj in [(ROOT/'runtime/win32/advapi32.rs',win32/'advapi32.obj'),(ROOT/'apps/pe-fixture/win32_registry.rs',win32/'registry.obj')]:
+        subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(source),'-o',str(obj)],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000040000',f'/def:{ROOT/"runtime/win32/advapi32.def"}',f'/implib:{win32/"Advapi32.lib"}',f'/out:{win32/"Advapi32.dll"}',str(win32/'advapi32.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_win32_registry_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"registry.exe"}',str(win32/'registry.obj'),str(win32/'Kernel32.lib'),str(win32/'Advapi32.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',

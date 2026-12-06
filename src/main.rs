@@ -138,6 +138,10 @@ mod wall_clock;
 mod win32_env;
 #[cfg(all(feature = "win32-files-self-test", not(feature = "exception-self-test")))]
 mod win32_files;
+#[cfg(all(feature = "win32-registry-self-test", not(feature = "exception-self-test")))]
+mod win32_registry;
+#[cfg(all(feature = "win32-registry-self-test", not(feature = "exception-self-test")))]
+mod win32_registry_calls;
 
 use core::arch::asm;
 use core::ffi::c_void;

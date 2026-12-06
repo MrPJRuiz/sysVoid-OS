@@ -1,0 +1,34 @@
+#![no_std]
+use core::arch::global_asm;
+global_asm!(r#"
+.text
+.globl sysvoid_RegCreateKeyExW
+sysvoid_RegCreateKeyExW:
+    lea r10, [rsp + 40]
+    mov eax, 37
+    int 0x80
+    ret
+.globl sysvoid_RegOpenKeyExW
+sysvoid_RegOpenKeyExW:
+    lea r10, [rsp + 40]
+    mov eax, 38
+    int 0x80
+    ret
+.globl sysvoid_RegSetValueExW
+sysvoid_RegSetValueExW:
+    lea r10, [rsp + 40]
+    mov eax, 39
+    int 0x80
+    ret
+.globl sysvoid_RegQueryValueExW
+sysvoid_RegQueryValueExW:
+    lea r10, [rsp + 40]
+    mov eax, 40
+    int 0x80
+    ret
+.globl sysvoid_RegCloseKey
+sysvoid_RegCloseKey:
+    mov eax, 41
+    int 0x80
+    ret
+"#);
