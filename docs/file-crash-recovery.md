@@ -2,8 +2,8 @@
 
 The shared opt-in `user-page-fault-recovery` exception gate is now qualified with
 real task-owned file handles on the disposable native NVMe/ext4 fixture, in
-addition to the import-free PE memory probes. Default desktop builds still use
-terminal exception diagnostics. This work does not add Windows file APIs.
+addition to the import-free PE memory probes. Desktop session builds now enable this gate and provide a
+[recovery notice](desktop-crash-recovery.md). This work does not add Windows file APIs.
 
 ## Test sequence
 
@@ -48,8 +48,8 @@ closing task 1 invalidates its token while task 2's token remains usable.
 ## Remaining scope
 
 Only page faults from an active ring-3 context are recoverable by this gate.
-Other exceptions and kernel faults remain fatal. No crash notification UI,
-automatic restart, persistent crash record, general Windows runtime, SMP fault
+Other exceptions and kernel faults remain fatal. The desktop has a basic recovery
+notice; automatic restart, persistent crash records, a general Windows runtime, SMP fault
 recovery or independent frame reclamation with long-lived peers is qualified.
 Filesystem or cleanup failures still propagate as errors; they are not reported
 as successful recovery. This gate does not roll back completed user file writes

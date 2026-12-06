@@ -33,7 +33,12 @@ def main():
     p.add_argument('--lock-session',action='store_true')
     p.add_argument('--desktop',action='store_true')
     p.add_argument('--desktop-abort',action='store_true')
+    p.add_argument('--desktop-recovery',action='store_true')
     args=p.parse_args()
+    if args.desktop_recovery:
+        if any((args.desktop_abort,args.lock_session,args.launcher,args.account_picker,args.account_admin,args.account_settings,args.explorer,args.explorer_operations,args.recycle,args.stream_copy,args.copy_cancel,args.cross_folder,args.folder_transfers,args.large_folder,args.usb_disconnect)):
+            p.error('--desktop-recovery uses its own authenticated workflow')
+        args.usb=True
     if args.large_folder:args.folder_transfers=True
     if args.folder_transfers:args.cross_folder=True
     if args.cross_folder:args.copy_cancel=True
@@ -58,8 +63,8 @@ def main():
         work=Path(directory);boot=work/'esp/EFI/BOOT';boot.mkdir(parents=True)
         shutil.copyfile(ROOT/f'target/{feature}/x86_64-unknown-uefi/release/sysvoid.efi',boot/'BOOTX64.EFI')
         program=boot.parent/'SYSVOID';program.mkdir();shutil.copyfile(ROOT/f'target/x86_64-unknown-none/release/{application}',program/'BOOTCHK.ELF')
-        if args.desktop_abort:
-            executable=program/'BOOTCHK.ELF';payload=executable.read_bytes();marker=b'SYSVOID DESKTOP ABORT V1'+bytes(1);assert payload.count(marker)==1;executable.write_bytes(payload.replace(marker,marker[:-1]+bytes([1])))
+        if args.desktop_abort or args.desktop_recovery:
+            executable=program/'BOOTCHK.ELF';payload=executable.read_bytes();marker=b'SYSVOID DESKTOP ABORT V1'+bytes(1);assert payload.count(marker)==1;executable.write_bytes(payload.replace(marker,marker[:-1]+bytes([2 if args.desktop_recovery else 1])))
         disk=work/'nvme.img';make_nvme_fixture(disk,'file-syscalls','superblock');outside=outside_root_digest(disk)
         shutil.copyfile(args.code,work/'code.fd')
         password='correct horse sysvoid battery'
@@ -166,7 +171,19 @@ def main():
                     elif args.desktop:
                         if args.usb:desktop_app('diagnostics')
                         else:key('ret')
-                        if args.desktop_abort:
+                        if args.desktop_recovery:
+                            marker=b'desktop application fault contained; session retained and task resources released'
+                            wait(marker,1);capture('desktop-recovered')
+                            assert b'desktop application completed' not in log.read_bytes()
+                            click(1770,953);wait(b'desktop selection updated');capture('desktop-recovery-dismissed')
+                            click(300,1040);wait(b'explorer directory loaded');capture('desktop-recovery-files');key('esc');wait(b'explorer closed')
+                            desktop_app('diagnostics');wait(marker,2);capture('desktop-recovered-again')
+                            assert b'task 0x0000000000000001 terminated after user fault vector=0x000000000000000e 0x0000000000000007' in log.read_bytes()
+                            assert b'task 0x0000000000000003 terminated after user fault vector=0x000000000000000e 0x0000000000000007' in log.read_bytes()
+                            assert b'task 0x0000000000000004 exited with status=0x0000000000000007' in log.read_bytes()
+                            assert b'account UI unavailable' not in log.read_bytes()
+                            click(1770,953);wait(b'desktop selection updated',2)
+                        elif args.desktop_abort:
                             wait(b'account UI unavailable');wait(b'file-call NVMe controller quiesced')
                             assert b'desktop application completed'not in log.read_bytes()
                         else:
@@ -431,7 +448,7 @@ def main():
                 listing=run('debugfs','-R',f'ls -p /home/{1001 if reboot else 1000}',str(root)).stdout
                 assert 'session-'not in listing
             print(f'PASS: native account/desktop workflow and e2fsck; reboot={reboot}, aborted={args.desktop_abort}',flush=True)
-        print('PASS: USB disconnect clears session and quiesces controllers'if args.usb_disconnect else 'PASS: aborted desktop task cleanup and fail-closed UI'if args.desktop_abort else 'PASS: native offline graphical account workflow and reboot')
+        print('PASS: native desktop recovery notice, repeated launches, Files and reboot' if args.desktop_recovery else 'PASS: USB disconnect clears session and quiesces controllers'if args.usb_disconnect else 'PASS: aborted desktop task cleanup and fail-closed UI'if args.desktop_abort else 'PASS: native offline graphical account workflow and reboot')
 
 
 if __name__=='__main__':main()

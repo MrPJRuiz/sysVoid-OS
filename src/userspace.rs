@@ -281,6 +281,16 @@ pub fn run_session(
     first_id: u64,
     service: &mut impl Service,
 ) -> Result<(), &'static [u8]> {
+    run_session_report(frames, image, timer_verified, first_id, service).map(|_| ())
+}
+/// Number of terminated user contexts; storage/cleanup failures remain errors.
+pub fn run_session_report(
+    frames: &mut FrameAllocator,
+    image: &[u8],
+    timer_verified: bool,
+    first_id: u64,
+    service: &mut impl Service,
+) -> Result<usize, &'static [u8]> {
     let second_id = first_id
         .checked_add(1)
         .filter(|_| first_id != 0)
@@ -300,7 +310,7 @@ pub fn run_session(
     }
 
     let checkpoint = frames.checkpoint();
-    let first_root = {
+    let (first_root, faulted) = {
         let (Some(first), Some(second)) = (
             Task::new(
                 frames,
@@ -363,7 +373,7 @@ pub fn run_session(
             }
             serial::write(b"sysVoid: file crash contained; healthy peer completed\r\n");
         }
-        first_root
+        (first_root, tasks.iter().filter(|task| task.faulted).count())
     };
 
     service.idle()?;
@@ -380,7 +390,7 @@ pub fn run_session(
         return Err(b"could not reuse reclaimed task frames");
     }
     serial::write(b"sysVoid: completed two cooperative ring-3 tasks with reclaimed frames\r\n");
-    Ok(())
+    Ok(faulted)
 }
 
 fn install_segments() {

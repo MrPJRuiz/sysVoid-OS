@@ -603,7 +603,7 @@ pub fn run<D: Device>(
                     }
                     crate::desktop::Action::Launch => {
                         desktop.render(display, form.view().name);
-                        crate::desktop::launch(
+                        let interrupted = crate::desktop::launch(
                             &mut authority,
                             session.as_ref().ok_or(&b"desktop session missing"[..])?,
                             frames,
@@ -612,11 +612,19 @@ pub fn run<D: Device>(
                             now,
                             &mut next_task,
                         )?;
-                        desktop.state = crate::desktop::State::Complete;
+                        desktop.state = if interrupted {
+                            crate::desktop::State::Interrupted
+                        } else {
+                            crate::desktop::State::Complete
+                        };
                         desktop.render(display, form.view().name);
                         #[cfg(feature = "usb-input-self-test")]
                         pointer.show(display);
-                        serial::write(b"sysVoid: desktop application completed and task resources released\r\n");
+                        serial::write(if interrupted {
+                            b"sysVoid: desktop application fault contained; session retained and task resources released\r\n"
+                        } else {
+                            b"sysVoid: desktop application completed and task resources released\r\n"
+                        });
                         continue;
                     }
                     crate::desktop::Action::None => {

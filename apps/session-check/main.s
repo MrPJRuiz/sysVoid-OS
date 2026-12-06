@@ -130,8 +130,16 @@ _start:
     int 0x80
     test rdx,rdx
     jnz failed
-    cmp byte ptr [rip+abort_flag],0
-    jne failed
+    cmp byte ptr [rip+abort_flag],1
+    je failed
+    cmp byte ptr [rip+abort_flag],2
+    jne 4f
+    cmp r15d,41
+    jne 4f
+    // Original crash fixture: write to the RX entry page with an unlinked file open.
+    mov byte ptr [rip+_start],0x90
+    ud2
+4:
     mov eax,14
     mov rdi,r13
     int 0x80

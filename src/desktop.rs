@@ -5,6 +5,7 @@ pub enum State {
     Ready,
     Running,
     Complete,
+    Interrupted,
 }
 #[derive(PartialEq, Eq, Debug)]
 pub enum Action {
@@ -33,6 +34,13 @@ impl Desktop {
     pub fn input(&mut self, key: Key) -> Action {
         if self.state == State::Running {
             return Action::None;
+        }
+        if self.state == State::Interrupted
+            && self.menu.is_none()
+            && matches!(key, Key::Focus(5) | Key::Escape)
+        {
+            self.state = State::Ready;
+            return Action::Repaint;
         }
         if matches!(key, Key::Lock | Key::Focus(3)) {
             self.menu = None;
@@ -131,6 +139,14 @@ impl Desktop {
         if let Some(menu) = self.menu.as_ref() {
             return menu.hit(x, y, w, h);
         }
+        if self.state == State::Interrupted
+            && w >= 1920
+            && h >= 1080
+            && (w - 220..w - 72).contains(&x)
+            && (h - 145..h - 107).contains(&y)
+        {
+            return Some(Key::Focus(5));
+        }
         if w < 1920 || h < 1080 || x >= w || y >= h || y < h - 72 {
             return None;
         }
@@ -171,6 +187,29 @@ pub fn render(c: &mut impl Canvas, name: &[u8], state: State, _selected: usize) 
             420,
         );
     }
+    if state == State::Interrupted {
+        ui::rounded(c, w - 610, h - 260, 560, 170, 12, ui::PAPER);
+        ui::label(
+            c,
+            w - 588,
+            h - 240,
+            b"Session check stopped unexpectedly",
+            20,
+            ui::INK,
+            520,
+        );
+        ui::label(
+            c,
+            w - 588,
+            h - 204,
+            b"You can keep using your desktop.",
+            16,
+            ui::INK,
+            520,
+        );
+        ui::rounded(c, w - 220, h - 145, 148, 38, 8, ui::TEAL);
+        ui::label(c, w - 202, h - 136, b"Continue", 16, ui::PAPER, 120);
+    }
     ui::taskbar(c, false);
 }
 #[cfg(target_os = "uefi")]
@@ -182,7 +221,7 @@ pub fn launch<D: crate::ext4::write::Device>(
     timer: bool,
     now: u32,
     next_task: &mut u64,
-) -> Result<(), &'static [u8]> {
+) -> Result<bool, &'static [u8]> {
     let first = *next_task;
     *next_task = first
         .checked_add(2)
@@ -192,16 +231,20 @@ pub fn launch<D: crate::ext4::write::Device>(
         &[(first, session), (first + 1, session)],
         |mount: &mut crate::access::Mount<'_, '_, D>, identities| {
             let mut files = crate::file_calls::Files::new(mount, identities, now)?;
-            crate::userspace::run_session(frames, image, timer, first, &mut files)?;
+            let faulted =
+                crate::userspace::run_session_report(frames, image, timer, first, &mut files)?;
             for number in [10usize, 11, 12, 13, 14, 16, 18, 20, 27] {
-                if files.successes[number - 10] < 2 {
+                if faulted == 0 && files.successes[number - 10] < 2 {
                     return Err(b"desktop application coverage incomplete");
                 }
             }
-            if files.rejected < 2 || files.closed_tasks != 2 || files.handles_remaining() != 0 {
+            if (faulted == 0 && files.rejected < 2)
+                || files.closed_tasks != 2
+                || files.handles_remaining() != 0
+            {
                 return Err(b"desktop task teardown incomplete");
             }
-            Ok(())
+            Ok(faulted != 0)
         },
     )
 }
@@ -272,6 +315,20 @@ mod tests {
         assert_eq!(d.input(Key::Focus(2)), Action::Settings);
         assert_eq!(d.input(Key::Up), Action::Repaint);
         assert_eq!(d.input(Key::Enter), Action::Files);
+    }
+    #[test]
+    fn interrupted_notice_click_dismisses_without_signing_out() {
+        let mut d = Desktop::new();
+        d.state = State::Interrupted;
+        assert_eq!(d.hit(1770, 953, 1920, 1080), Some(Key::Focus(5)));
+        assert_eq!(d.hit(1770, 953, 1919, 1080), None);
+        assert_eq!(d.input(Key::Focus(5)), Action::Repaint);
+        assert_eq!(d.state, State::Ready);
+        d.state = State::Interrupted;
+        assert_eq!(d.input(Key::Escape), Action::Repaint);
+        assert_eq!(d.input(Key::Escape), Action::Logout);
+        d.state = State::Interrupted;
+        assert_eq!(d.input(Key::Focus(1)), Action::Files);
     }
     #[test]
     fn launch_and_logout_state() {

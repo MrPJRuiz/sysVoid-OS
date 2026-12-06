@@ -48,7 +48,7 @@ complete. Separate `pe-nx-self-test`, `pe-code-write-self-test` and
 `--expect-pe-guard`, respectively. Each runs the successful execution checks first,
 then deliberately triggers a hardware page fault at the expected address and
 with the expected error bits. These are terminal diagnostic tests: faults still
-halt the kernel. The separate opt-in recovery build below now contains these page faults; ordinary builds retain terminal diagnostics.
+halt the kernel. The separate opt-in recovery build below now contains these page faults; core builds without the recovery gate retain terminal diagnostics.
 
 The hosted inspector's `--plan` option validates and prints mappings as data;
 it does not execute the input. Repeated fixture builds must be byte-identical.
@@ -71,7 +71,7 @@ pointer and CR2, abandons the failed user context, and restores the suspended
 kernel stack and floating-point state. Dispatch disarms the slice timer, restores
 the boot page-table root, marks the task faulted and invokes task-handle cleanup.
 Kernel faults, missing active contexts and other exception vectors remain fatal.
-This policy is opt-in and is not enabled in the default desktop build.
+Desktop session builds now enable the gate; see [desktop recovery](desktop-crash-recovery.md).
 
 Each of the NX, code-write and guard probes is paired with a healthy PE task.
 The test verifies exact page-fault metadata, runs the healthy peer to status 42,
@@ -82,6 +82,6 @@ after all recovery checks; `--expect-pe-kernel-fault` requires the fatal diagnos
 
 The PE gate uses the unavailable file service. A separate native [file crash
 recovery gate](file-crash-recovery.md) now checks real open-file/orphan cleanup.
-Desktop recovery UX, other exception classes, SMP and individual frame reclamation
+A basic desktop recovery notice is implemented. Other exception classes, SMP and individual frame reclamation
 while long-lived peers remain active are not yet qualified. Paired allocations
 are reclaimed only after both tasks finish.
