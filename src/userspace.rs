@@ -283,6 +283,10 @@ impl Task {
                     28 => self.win32_handles.open(self.id, &mut self.pages, service, args),
                     29 => self.win32_handles.read(self.id, &mut self.pages, service, args),
                     30 => self.win32_handles.close(self.id, &mut self.pages, service, args[0]),
+                    #[cfg(feature = "win32-write-self-test")]
+                    31 => self.win32_handles.write(self.id, &mut self.pages, service, args),
+                    #[cfg(feature = "win32-write-self-test")]
+                    32 => self.win32_handles.mkdir(self.id, &mut self.pages, service, args[0], args[1]),
                     _ => Err(87),
                 };
                 self.context.registers.rax = match result {
@@ -575,6 +579,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         5..=9 => 7, // Page-table changes only after restoring the boot root.
         #[cfg(feature = "win32-files-self-test")]
         28..=30 => 8,
+        #[cfg(feature = "win32-write-self-test")]
+        31..=32 => 8,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -1372,26 +1378,39 @@ fn verify_win32_files(frames: &mut FrameAllocator, timer_verified: bool) -> Resu
 #[cfg(feature = "win32-files-self-test")]
 pub fn run_win32_files(frames: &mut FrameAllocator, timer_verified: bool,
     service: &mut impl Service) -> Result<(), &'static [u8]> {
+    run_win32_file_probe(frames, timer_verified, service,
+        include_bytes!("../target/pe-fixture/win32/files.exe"), 0x4601, false)
+}
+
+#[cfg(feature = "win32-write-self-test")]
+pub fn run_win32_write(frames: &mut FrameAllocator, timer_verified: bool,
+    service: &mut impl Service) -> Result<(), &'static [u8]> {
+    run_win32_file_probe(frames, timer_verified, service,
+        include_bytes!("../target/pe-fixture/win32/write.exe"), 0x4701, true)
+}
+
+#[cfg(feature = "win32-files-self-test")]
+fn run_win32_file_probe(frames: &mut FrameAllocator, timer_verified: bool,
+    service: &mut impl Service, exe_bytes: &[u8], first_id: u64, write: bool) -> Result<(), &'static [u8]> {
     use crate::win32_env::{Blocks, TEB};
-    const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/files.exe");
     const DLL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
     let mut exe = [0u8; 12288];
     let mut dll = [0u8; 12288];
     let plan = crate::pe_pair_process::Plan::fixed_selected(
-        crate::pe_binding::Library::Kernel32, EXE, DLL, &mut exe, &mut dll,
+        crate::pe_binding::Library::Kernel32, exe_bytes, DLL, &mut exe, &mut dll,
     ).map_err(|_| &b"Win32 file pair refused"[..])?;
     let layout = plan.layout().map_err(|_| &b"Win32 file layout refused"[..])?;
-    let a = Blocks::new(0x4601,0x7f8000010000).ok_or(&b"Win32 file env A refused"[..])?;
-    let b = Blocks::new(0x4602,0x7f8000010000).ok_or(&b"Win32 file env B refused"[..])?;
+    let a = Blocks::new(first_id,0x7f8000010000).ok_or(&b"Win32 file env A refused"[..])?;
+    let b = Blocks::new(first_id+1,0x7f8000010000).ok_or(&b"Win32 file env B refused"[..])?;
     let la = a.layout(&layout).ok_or(&b"Win32 file A layout refused"[..])?;
     let lb = b.layout(&layout).ok_or(&b"Win32 file B layout refused"[..])?;
     let timer = SliceTimer::after_probe(timer_verified);
     let gs = read_gs_base();
     let checkpoint = frames.checkpoint();
     let outcome = (|| {
-        let mut first = Task::new(frames,&la,0x4601,0x4600,timer.is_some(),false)
+        let mut first = Task::new(frames,&la,first_id,first_id-1,timer.is_some(),false)
             .ok_or(&b"Win32 file A task refused"[..])?;
-        let mut second = Task::new(frames,&lb,0x4602,0x4601,timer.is_some(),false)
+        let mut second = Task::new(frames,&lb,first_id+1,first_id,timer.is_some(),false)
             .ok_or(&b"Win32 file B task refused"[..])?;
         let root = first.pages.root_address();
         if root == second.pages.root_address() { return Err(&b"Win32 file roots overlap"[..]); }
@@ -1399,6 +1418,15 @@ pub fn run_win32_files(frames: &mut FrameAllocator, timer_verified: bool,
         second.context.gs_base = TEB as u64;
         first.win32_file_only = true;
         second.win32_file_only = true;
+        if write {
+            #[cfg(feature = "win32-write-self-test")]
+            {
+                first.win32_handles.allow_write();
+                second.win32_handles.allow_write();
+            }
+            #[cfg(not(feature = "win32-write-self-test"))]
+            return Err(&b"Win32 write feature disabled"[..]);
+        }
         while !first.finished || !second.finished {
             for task in [&mut first,&mut second] {
                 if !task.finished {
