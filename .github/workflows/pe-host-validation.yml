@@ -55,3 +55,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-env-self-test --target-dir target/win32-env-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-env-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-env
+      - name: Build and verify original Win32 dual-library runtime
+        run: |
+          cargo build --release --locked --offline --features win32-multi-self-test --target-dir target/win32-multi-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-multi-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-multi
