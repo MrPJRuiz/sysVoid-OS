@@ -19,6 +19,18 @@ sysvoid_exception_entry:
     mov rcx, [rsp]
     mov rdx, [rsp + 8]
     mov r8, [rsp + 16]
+    .if {recovery_enabled}
+        // Only synchronous application faults may return to the scheduler.
+        cmp qword ptr [rsp + 24], 0x1b
+        jne 2f
+        // This first recovery gate covers page faults only.
+        cmp rcx, 14
+        jne 2f
+    1:
+        mov r9, cr2
+        jmp sysvoid_user_fault_entry
+    2:
+    .endif
     // The fatal Rust handler uses the x64 EFI ABI.
     and rsp, -16
     sub rsp, 32

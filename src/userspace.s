@@ -86,6 +86,7 @@ sysvoid_finish_event:
     test eax, eax
     jz sysvoid_resume_user
 
+sysvoid_return_kernel:
     // Yield and exit both return to the suspended kernel invocation.
     mov dx, {kernel_data}
     mov ss, dx
@@ -111,3 +112,21 @@ sysvoid_kernel_rsp:
     .quad 0
 sysvoid_running_context:
     .quad 0
+
+.text
+.globl sysvoid_user_fault_entry
+sysvoid_user_fault_entry:
+    mov rax, [rip + sysvoid_running_context]
+    test rax, rax
+    jz 1f
+    mov [rax + {fault_offset}], rcx
+    mov [rax + {fault_offset} + 8], rdx
+    mov [rax + {fault_offset} + 16], r8
+    mov [rax + {fault_offset} + 24], r9
+    mov eax, 5
+    jmp sysvoid_return_kernel
+1:
+    and rsp, -16
+    sub rsp, 32
+    call sysvoid_exception
+    ud2

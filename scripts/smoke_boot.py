@@ -150,6 +150,11 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             valid=(kind=="nx" and address==base+0x12000 or kind=="write" and address==base+0x11000 or kind=="guard" and base+0x1fe000<=address<base+0x1ff000)
             if valid:return "PE32+ hardware protection fault verified: "+kind+" (terminal self-test)"
         return None
+    if mode == "pe-kernel-fault":
+        fault = INVALID_OPCODE.search(output)
+        if fault and int(fault[1],16) != 0 and b"sysVoid: recovered three PE user faults; healthy peers exited 42; frames reclaimed" in output:
+            return "kernel invalid opcode remains fatal after recovered user faults"
+        return None
     if mode == "exception":
         fault = INVALID_OPCODE.search(output)
         if fault and int(fault[1], 16) != 0:
@@ -211,7 +216,13 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode == "pe-execution":
+            if mode == "pe-recovery":
+                marker = b"sysVoid: recovered three PE user faults; healthy peers exited 42; frames reclaimed"
+                if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
+                    and output.count(b"task 0x0000000000002001 terminated after user fault vector=") == 3
+                    and output.count(b"task 0x0000000000002002 exited with status=0x000000000000002a") == 3):
+                    return "three PE faults contained; healthy peers and subsequent ELF tasks completed; frames reclaimed"
+            elif mode == "pe-execution":
                 if PE_EXECUTED in output and PE_RECLAIMED in output:
                     return "two import-free PE32+ probes executed at CPL3, returned 42, isolated data and reclaimed frames"
             elif mode == "pe-staging":
@@ -789,6 +800,8 @@ def main() -> None:
     expectation.add_argument("--expect-pe-nx", dest="mode", action="store_const", const="pe-nx", help="Verify PE data execution is denied")
     expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
     expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
+    expectation.add_argument("--expect-pe-kernel-fault", dest="mode", action="store_const", const="pe-kernel-fault")
+    expectation.add_argument("--expect-pe-recovery", dest="mode", action="store_const", const="pe-recovery")
     expectation.add_argument("--expect-pe-execution", dest="mode", action="store_const",
                              const="pe-execution", help="Verify original import-free PE probes in user mode")
     expectation.add_argument("--expect-pe-staging", dest="mode", action="store_const",

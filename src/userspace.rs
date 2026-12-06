@@ -85,6 +85,7 @@ struct Registers {
 struct Context {
     fx: [u8; 512],
     registers: Registers,
+    fault: [u64; 4],
 }
 
 impl Context {
@@ -94,6 +95,7 @@ impl Context {
         fx[24..28].copy_from_slice(&0x1f80_u32.to_le_bytes());
         Self {
             fx,
+            fault: [0; 4],
             registers: Registers {
                 rip: pages.entry,
                 cs: u64::from(USER_CODE),
@@ -122,6 +124,7 @@ global_asm!(
     frame_bytes = const size_of::<Registers>(),
     frame_qwords = const size_of::<Registers>() / size_of::<u64>(),
     kernel_data = const KERNEL_DATA,
+    fault_offset = const core::mem::offset_of!(Context, fault),
 );
 
 unsafe extern "efiapi" {
@@ -139,6 +142,7 @@ struct Task {
     id: u64,
     expected_status: u64,
     finished: bool,
+    faulted: bool,
 }
 
 impl Task {
@@ -182,6 +186,7 @@ impl Task {
             id,
             expected_status: input + 1,
             finished: false,
+            faulted: false,
         })
     }
 
@@ -210,6 +215,17 @@ impl Task {
                     return Err(b"unexpected ring-3 exit status");
                 }
                 self.finished = true;
+            }
+            5 => {
+                self.log(b" terminated after user fault vector=");
+                for value in self.context.fault {
+                    serial::write_hex(value);
+                    serial::write(b" ");
+                }
+                serial::write(b"\r\n");
+                self.finished = true;
+                self.faulted = true;
+                service.close_task(self.id)?;
             }
             2 => {
                 self.log(b" yielded\r\n");
@@ -513,6 +529,8 @@ pub fn verify_pe_execution(
         return Err(b"PE process frames were not reclaimed");
     }
     serial::write(b"sysVoid: PE32+ process frames reclaimed; experimental execution complete\r\n");
+    #[cfg(feature = "pe-fault-recovery-self-test")]
+    verify_pe_fault_recovery(frames, timer_verified)?;
     #[cfg(feature = "pe-nx-self-test")]
     verify_pe_protection(
         frames,
@@ -570,4 +588,87 @@ fn verify_pe_protection(
     })();
     unsafe { frames.rewind(checkpoint) };
     outcome
+}
+
+/// Fault a private probe, then run a healthy peer before reclaiming both roots.
+#[cfg(feature = "pe-fault-recovery-self-test")]
+fn verify_pe_fault_recovery(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    for (bytes, vector, error, address) in [
+        (
+            &include_bytes!("../assets/pe/probe-nx.exe")[..],
+            14,
+            0x15,
+            0x7f8000012000,
+        ),
+        (
+            &include_bytes!("../assets/pe/probe-write.exe")[..],
+            14,
+            7,
+            0x7f8000011000,
+        ),
+        (
+            &include_bytes!("../assets/pe/probe-guard.exe")[..],
+            14,
+            4,
+            0,
+        ),
+    ] {
+        let bad =
+            crate::pe_process::Plan::parse(bytes).map_err(|_| &b"fault fixture refused"[..])?;
+        let good = crate::pe_process::Plan::parse(include_bytes!("../assets/pe/return42-user.exe"))
+            .map_err(|_| &b"healthy fixture refused"[..])?;
+        let bad_layout = bad.layout().map_err(|_| &b"fault layout refused"[..])?;
+        let good_layout = good.layout().map_err(|_| &b"healthy layout refused"[..])?;
+        let timer = SliceTimer::after_probe(timer_verified);
+        let checkpoint = frames.checkpoint();
+        let result = (|| {
+            let mut failed = Task::new(frames, &bad_layout, 0x2001, 41, timer.is_some(), false)
+                .ok_or(&b"fault task allocation failed"[..])?;
+            let mut peer = Task::new(frames, &good_layout, 0x2002, 41, timer.is_some(), false)
+                .ok_or(&b"peer task allocation failed"[..])?;
+            let root = failed.pages.root_address();
+            let mut service = crate::file_calls::Unavailable;
+            while !failed.finished {
+                failed.dispatch(timer.as_ref(), &mut service)?;
+            }
+            let f = failed.context.fault;
+            if !failed.faulted
+                || f[0] != vector
+                || f[1] != error
+                || f[2] == 0
+                || (address != 0 && f[3] != address)
+                || (address == 0 && !(0x7f80001fe000..0x7f80001ff000).contains(&f[3]))
+            {
+                return Err(&b"unexpected recovered fault metadata"[..]);
+            }
+            while !peer.finished {
+                peer.dispatch(timer.as_ref(), &mut service)?;
+            }
+            if peer.faulted {
+                return Err(&b"healthy peer faulted"[..]);
+            }
+            Ok(root)
+        })();
+        // Dispatch restored the boot CR3; all context/page owners are now dropped.
+        unsafe { frames.rewind(checkpoint) };
+        let root = result?;
+        let checkpoint = frames.checkpoint();
+        let reused = frames.allocate().map(|f| f.address());
+        unsafe { frames.rewind(checkpoint) };
+        if reused != Some(root) {
+            return Err(b"faulted process frames not reclaimed");
+        }
+    }
+    serial::write(
+        b"sysVoid: recovered three PE user faults; healthy peers exited 42; frames reclaimed\r\n",
+    );
+    #[cfg(feature = "pe-kernel-fault-self-test")]
+    unsafe {
+        asm!("ud2", options(noreturn));
+    }
+    #[cfg(not(feature = "pe-kernel-fault-self-test"))]
+    Ok(())
 }

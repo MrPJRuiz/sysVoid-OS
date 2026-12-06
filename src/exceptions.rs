@@ -3,7 +3,7 @@ use core::ptr::{addr_of, addr_of_mut};
 
 const EXCEPTION_COUNT: usize = 32;
 
-global_asm!(include_str!("exceptions.s"));
+global_asm!(include_str!("exceptions.s"), recovery_enabled = const cfg!(all(feature = "pe-fault-recovery-self-test", not(feature = "exception-self-test"))) as u8);
 
 unsafe extern "C" {
     static sysvoid_exception_stubs: [unsafe extern "efiapi" fn(); EXCEPTION_COUNT];

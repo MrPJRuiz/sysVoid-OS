@@ -22,7 +22,7 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 
 ## Status
 
-The first [Windows-format executable foundation](docs/pe-foundation.md) now validates and stages a bounded subset of x64 PE32+ images as data, with hosted malformed-file tests and opt-in kernel verification. An opt-in [restricted execution proof](docs/pe-execution.md) also runs two original import-free PE console probes at user privilege with private memory and normal-exit cleanup. General Windows applications, DLLs and Direct3D are not supported yet.
+The first [Windows-format executable foundation](docs/pe-foundation.md) now validates and stages a bounded subset of x64 PE32+ images as data, with hosted malformed-file tests and opt-in kernel verification. An opt-in [restricted execution proof](docs/pe-execution.md) also runs two original import-free PE console probes at user privilege with private memory and normal-exit cleanup. A further opt-in recovery test contains three user page faults, runs healthy peers and reclaims their paired allocations; default desktop fault handling is unchanged. General Windows applications, DLLs and Direct3D are not supported yet.
 
 The [modern desktop theme](docs/desktop-theme.md) implements the approved ivory/teal Files window, local setup/sign-in, Settings and account management, standard personal folders, a bottom taskbar with a firmware-local clock, and a clickable application launcher. The existing account and private-storage workflows remain connected to the native UI.
 
