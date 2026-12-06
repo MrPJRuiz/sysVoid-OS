@@ -35,4 +35,12 @@ cargo build --release --locked --offline --features win32-memory-self-test --tar
 uv run --no-project python scripts/smoke_boot.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU" --image target/win32-memory-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-memory
 ```
 
-The original fixtures and standalone ELF must be built first. Process API CI run 47654636010 passed; the new memory gate requires separate qualification.
+The original fixtures and standalone ELF must be built first. Process API CI run 47654636010 and the initial single-page memory API CI run 47655102676 passed.
+
+## Expanded private allocations and last-error state
+
+The current branch supersedes the single-page implementation described above. Each test process now has four independent 64 KiB-aligned virtual slots with four private 4 KiB physical frames each. Each slot supports up to 16 KiB committed in one reserve-and-commit operation; total committed capacity is 64 KiB per test process. Addresses are still selected by the kernel, not the guest. VirtualProtect accepts byte subranges of one committed region, rounds to the affected pages and returns the previous protection of the first page. It rejects ranges extending beyond that region and invalid old-protection pointers before changing any PTE. All heap pages remain NX. VirtualFree unmaps and zeroes the whole allocated region.
+
+The original Kernel32 subset also exports GetLastError and SetLastError. The DWORD value is maintained by the scheduler per task (one thread per test task); it starts at zero, is preserved on successful memory calls and is set on failure. The supported failure codes are 8 (allocation capacity exhausted), 87 (invalid parameter), 487 (invalid address) and 998 (inaccessible output pointer). This is not yet a Windows TEB or multithreaded implementation.
+
+The expanded PE fixture exercises all four concurrent regions, allocation exhaustion, page rounding, partial cross-page protection, out-of-range protection rejection, independent release, zeroing and task-local error reporting. The kernel checks every heap leaf mapping after dispatch and requires all regions to be released before exit. The same CI smoke gate now qualifies the expanded fixture. The new changes require separate validation; neither the general desktop loader nor arbitrary Windows EXEs are enabled.
