@@ -250,7 +250,8 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                 and b"task 0x0000000000004302 exited with status=0x0000000000004302" in output):
                                 if mode == "win32-memory":
                                     return "Win32 memory allocation, protection, release and private zeroed reuse passed with previous PE and ELF gates"
-                                if (b"sysVoid: Win32 PEB TEB GS switching and private last-error state verified; frames reclaimed" in output
+                                if (b"sysVoid: Win32 command line and private environment APIs verified" in output
+                                    and b"sysVoid: Win32 PEB TEB GS switching and private last-error state verified; frames reclaimed" in output
                                     and b"task 0x0000000000004401 exited with status=0x0000000000004401" in output
                                     and b"task 0x0000000000004402 exited with status=0x0000000000004402" in output):
                                     if mode == "win32-env":

@@ -103,4 +103,20 @@ sysvoid_move_file_w:
     mov eax, 36
     int 0x80
     ret
+
+.globl sysvoid_get_command_line_w
+sysvoid_get_command_line_w:
+    mov eax, 46
+    int 0x80
+    ret
+.globl sysvoid_get_environment_variable_w
+sysvoid_get_environment_variable_w:
+    mov eax, 47
+    int 0x80
+    ret
+.globl sysvoid_set_environment_variable_w
+sysvoid_set_environment_variable_w:
+    mov eax, 48
+    int 0x80
+    ret
 "#);

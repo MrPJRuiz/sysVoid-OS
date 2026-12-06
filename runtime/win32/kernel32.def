@@ -17,3 +17,6 @@ EXPORTS
     FlushFileBuffers=sysvoid_flush_file_buffers
     DeleteFileW=sysvoid_delete_file_w
     MoveFileW=sysvoid_move_file_w
+    GetCommandLineW=sysvoid_get_command_line_w
+    GetEnvironmentVariableW=sysvoid_get_environment_variable_w
+    SetEnvironmentVariableW=sysvoid_set_environment_variable_w

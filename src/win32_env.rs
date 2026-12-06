@@ -5,12 +5,17 @@ use crate::load_layout::{self, Layout, Mapping, PAGE_SIZE};
 
 pub const TEB: usize = load_layout::BASE + 0x80000;
 pub const PEB: usize = TEB + PAGE_SIZE;
+pub const COMMAND_LINE: usize = PEB + PAGE_SIZE;
+#[path = "win32_launch.rs"]
+pub mod launch;
 pub const LAST_ERROR: u64 = TEB as u64 + 0x68;
 pub const STACK_TOP: u64 = (load_layout::BASE + load_layout::APERTURE_PAGES * PAGE_SIZE) as u64;
 
 pub struct Blocks {
     teb: [u8; 0x70],
     peb: [u8; 0x20],
+    command: [u8;512],
+    command_len:usize,
 }
 
 fn put64(out: &mut [u8], at: usize, value: u64) {
@@ -26,7 +31,7 @@ impl Blocks {
         {
             return None;
         }
-        let mut blocks = Self { teb: [0; 0x70], peb: [0; 0x20] };
+        let mut blocks = Self { teb: [0; 0x70], peb: [0; 0x20], command:[0;512],command_len:0 };
         put64(&mut blocks.teb, 0x08, STACK_TOP);
         put64(&mut blocks.teb, 0x10, STACK_TOP - PAGE_SIZE as u64);
         put64(&mut blocks.teb, 0x30, TEB as u64);
@@ -38,13 +43,20 @@ impl Blocks {
         Some(blocks)
     }
 
+    pub fn with_command_line(mut self,command:&[u8])->Option<Self>{
+        if command.is_empty() || command.len()>=256 || !command.is_ascii() || command.contains(&0){return None;}
+        for (i,&b) in command.iter().enumerate(){self.command[i*2]=b;}
+        self.command_len=(command.len()+1)*2;
+        Some(self)
+    }
     pub fn layout<'a>(&'a self, program: &'a Layout<'_>) -> Option<Layout<'a>> {
         Layout::checked(program.entry(), program.segments().chain([
             Mapping { address: TEB, memory_size: PAGE_SIZE, file: &self.teb,
                 writable: true, executable: false },
             Mapping { address: PEB, memory_size: PAGE_SIZE, file: &self.peb,
                 writable: true, executable: false },
-        ]))
+        ]).chain((self.command_len!=0).then(||Mapping{address:COMMAND_LINE,memory_size:PAGE_SIZE,
+            file:&self.command[..self.command_len],writable:false,executable:false})))
     }
 }
 
@@ -70,6 +82,12 @@ mod tests {
         assert_eq!(combined.segments().count(), 3);
         assert!(combined.segments().filter(|m| m.address == TEB || m.address == PEB)
             .all(|m| m.writable && !m.executable));
+        let launch=Blocks::new(41,base as u64).unwrap().with_command_line(b"env.exe --test").unwrap();
+        let layout=launch.layout(&normal).unwrap();
+        let line=layout.segments().find(|m|m.address==COMMAND_LINE).unwrap();
+        assert!(!line.writable && !line.executable);
+        assert_eq!(line.file.len(),28);
+        assert!(Blocks::new(41,base as u64).unwrap().with_command_line(b"bad\0").is_none());
         let collision = Layout::checked(TEB, [code(TEB)]).unwrap();
         assert!(blocks.layout(&collision).is_none());
     }

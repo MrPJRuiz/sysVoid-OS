@@ -147,6 +147,8 @@ struct Task {
     expected_status: u64,
     #[cfg(feature = "win32-memory-self-test")]
     last_error: u32,
+    #[cfg(feature = "win32-env-self-test")]
+    launch_env: Option<crate::win32_env::launch::Environment>,
     #[cfg(feature = "win32-files-self-test")]
     win32_handles: crate::win32_files::Handles,
     #[cfg(feature = "win32-files-self-test")]
@@ -197,6 +199,8 @@ impl Task {
             expected_status: input + 1,
             #[cfg(feature = "win32-memory-self-test")]
             last_error: 0,
+            #[cfg(feature = "win32-env-self-test")]
+            launch_env: None,
             #[cfg(feature = "win32-files-self-test")]
             win32_handles: crate::win32_files::Handles::new(),
             #[cfg(feature = "win32-files-self-test")]
@@ -312,6 +316,25 @@ impl Task {
                     [r.rcx,r.rdx,r.r8,r.r9,r.r10]);
                 // Registry APIs return LSTATUS directly, not GetLastError.
                 self.context.registers.rax = u64::from(status);
+            }
+            #[cfg(feature = "win32-env-self-test")]
+            10 => {
+                let r=&self.context.registers;
+                let op=r.rax;
+                let args=[r.rcx,r.rdx,r.r8];
+                let result=match self.launch_env.as_mut(){
+                    Some(env)=>match op {
+                        46=>Ok((crate::win32_env::COMMAND_LINE as u64,false)),
+                        47=>env.get_user(&mut self.pages,args[0],args[1],args[2]as u32),
+                        48=>env.set_user(&self.pages,args[0],args[1]).map(|n|(n,false)),
+                        _=>Err(87),
+                    },
+                    None=>Err(50),
+                };
+                self.context.registers.rax=match result{
+                    Ok((n,clear))=>{if clear{self.write_last_error(0)?;}n},
+                    Err(code)=>{self.write_last_error(code)?;0},
+                };
             }
             4 => {
                 let r = &self.context.registers;
@@ -599,6 +622,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         31..=36 => 8,
         #[cfg(feature = "win32-registry-self-test")]
         37..=45 => 9,
+        #[cfg(feature = "win32-env-self-test")]
+        46..=48 => 10,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -1260,8 +1285,8 @@ fn verify_win32_env(
         crate::pe_binding::Library::Kernel32, EXE, DLL, &mut exe, &mut dll,
     ).map_err(|_| &b"Win32 env pair refused"[..])?;
     let layout = plan.layout().map_err(|_| &b"Win32 env base layout refused"[..])?;
-    let a = Blocks::new(0x4401, image.preferred_base()).ok_or(&b"Win32 env A refused"[..])?;
-    let b = Blocks::new(0x4402, image.preferred_base()).ok_or(&b"Win32 env B refused"[..])?;
+    let a = Blocks::new(0x4401, image.preferred_base()).and_then(|b|b.with_command_line(br#""C:\Program Files\sysVoid\env.exe" --session=A"#)).ok_or(&b"Win32 env A refused"[..])?;
+    let b = Blocks::new(0x4402, image.preferred_base()).and_then(|b|b.with_command_line(br#""C:\Program Files\sysVoid\env.exe" --session=B"#)).ok_or(&b"Win32 env B refused"[..])?;
     let la = a.layout(&layout).ok_or(&b"Win32 env A layout refused"[..])?;
     let lb = b.layout(&layout).ok_or(&b"Win32 env B layout refused"[..])?;
     let timer = SliceTimer::after_probe(timer_verified);
@@ -1282,6 +1307,13 @@ fn verify_win32_env(
                 return Err(&b"Win32 env PEB not writable"[..]);
             }
         }
+        for (task,ch) in [(&mut first,65u16),(&mut second,66u16)] {
+            task.launch_env=Some(crate::win32_env::launch::Environment::fixture(ch)
+                .map_err(|_| &b"launch environment refused"[..])?);
+            if task.pages.copy_to_user(crate::win32_env::COMMAND_LINE as u64,&[0]) {
+                return Err(&b"command line unexpectedly writable"[..]);
+            }
+        }
         let mut service = crate::file_calls::Unavailable;
         while !first.finished || !second.finished {
             for task in [&mut first, &mut second] {
@@ -1300,6 +1332,11 @@ fn verify_win32_env(
                 || task.read_last_error()? != task.id as u32 {
                 return Err(&b"Win32 env private metadata mismatch"[..]);
             }
+            let env=task.launch_env.as_ref().ok_or(&b"launch environment missing"[..])?;
+            let ch=(task.id-0x4401)as u16+65;
+            if env.get(&[76,79,67,65,76])!=Ok(&[ch][..]) || env.get(&[84,69,77,80])!=Err(203) {
+                return Err(&b"launch environment isolation mismatch"[..]);
+            }
         }
         Ok(root)
     })();
@@ -1311,6 +1348,7 @@ fn verify_win32_env(
     if reused != Some(root) {
         return Err(b"Win32 env frames not reclaimed");
     }
+    serial::write(b"sysVoid: Win32 command line and private environment APIs verified\r\n");
     serial::write(b"sysVoid: Win32 PEB TEB GS switching and private last-error state verified; frames reclaimed\r\n");
     Ok(())
 }
