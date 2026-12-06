@@ -5,3 +5,5 @@ EXPORTS
     SvWriteExperimentalBuffer=sysvoid_SvWriteExperimentalBuffer
     SvReadExperimentalBuffer=sysvoid_SvReadExperimentalBuffer
     SvExperimentalDescriptorCount=sysvoid_SvExperimentalDescriptorCount
+    SvExperimentalCpuDescriptorStart=sysvoid_SvExperimentalCpuDescriptorStart
+    SvReadExperimentalView=sysvoid_SvReadExperimentalView

@@ -164,6 +164,29 @@ copy_buffer_region:
     mov eax,137
     int 0x80
     ret
+gpu_va:
+    mov eax,138
+    int 0x80
+    ret
+.globl sysvoid_SvExperimentalCpuDescriptorStart
+sysvoid_SvExperimentalCpuDescriptorStart:
+    mov eax,139
+    int 0x80
+    ret
+create_cbv:
+    mov eax,140
+    int 0x80
+    ret
+copy_descriptors_simple:
+    mov r10d,[rsp+40]
+    mov eax,141
+    int 0x80
+    ret
+.globl sysvoid_SvReadExperimentalView
+sysvoid_SvReadExperimentalView:
+    mov eax,142
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -203,14 +226,14 @@ device_table:
     .quad create_descriptor_heap
     .quad descriptor_increment
     .quad unsupported
+    .quad create_cbv
     .quad unsupported
     .quad unsupported
     .quad unsupported
     .quad unsupported
     .quad unsupported
     .quad unsupported
-    .quad unsupported
-    .quad unsupported
+    .quad copy_descriptors_simple
     .quad unsupported
     .quad unsupported
     .quad create_buffer
@@ -345,7 +368,7 @@ buffer_table:
     .quad unsupported
     .quad unsupported
     .quad unsupported
-    .quad unsupported
+    .quad gpu_va
     .quad unsupported
     .quad unsupported
     .quad heap_properties

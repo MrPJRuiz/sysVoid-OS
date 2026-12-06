@@ -23,6 +23,9 @@ const COMMON:u32=0;
 const COPY_DEST:u32=0x400;
 const COPY_SOURCE:u32=0x800;
 const COMMANDS:usize=16;
+const VA_BASE:u64=0x100000000000;
+const CPU_BASE:u64=0x200000000000;
+const MAX_GENERATION:u64=0xffff_ffff;
 #[derive(Clone,Copy)]
 struct Buffer{bytes:[u8;4096],size:usize,generation:u64}
 impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0};}
@@ -30,9 +33,11 @@ impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0};}
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy)]
 enum Work{None,Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
-pub struct Objects{device:u64,fence:u64,refs:[u32;8],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,work:[Work;COMMANDS],count:usize}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct View{resource:Resource,offset:usize,len:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;8],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;8],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;8],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],work:[Work::None;COMMANDS],count:0}}
     pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
     pub fn empty(&self)->bool{self.refs==[0;8]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
@@ -61,6 +66,30 @@ impl Objects{
     }
     fn current(&self,r:Resource)->bool{
         self.refs[if r.slot==0{5}else{7}]!=0&&self.buffers[r.slot].generation==r.generation
+    }
+    // These are task-local synthetic tokens, not CPU pointers or GPU mappings.
+    fn va(&self,slot:usize)->u64{
+        VA_BASE+self.buffers[slot].generation*0x2000+slot as u64*0x1000
+    }
+    fn resolve_va(&self,address:u64,len:usize)->Option<View>{
+        if address%256!=0||len==0||len%256!=0{return None;}
+        for slot in 0..2{
+            let r=Resource{slot,generation:self.buffers[slot].generation};
+            if !self.current(r){continue;}
+            if let Some(offset)=address.checked_sub(self.va(slot)){
+                if offset.checked_add(len as u64).is_some_and(|end|end<=self.buffers[slot].size as u64){
+                    return Some(View{resource:r,offset:offset as usize,len});
+                }
+            }
+        }
+        None
+    }
+    fn heap_base(&self)->u64{CPU_BASE+self.heap_generation*256}
+    fn descriptor_slot(&self,address:u64)->Option<usize>{
+        if self.refs[6]==0{return None;}
+        let offset=address.checked_sub(self.heap_base())?;
+        if offset%32!=0||offset/32>=u64::from(self.descriptors){return None;}
+        Some((offset/32) as usize)
     }
     fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;}
     fn record(&mut self,w:Work)->u64{
@@ -125,7 +154,7 @@ impl Objects{
                     self.refs[0]-=1;
                     if i==1{self.value=0;}
                     if let Some(slot)=Self::slot(i){self.buffers[slot].bytes.fill(0);self.buffers[slot].size=0;}
-                    if i==6{self.descriptors=0;}
+                    if i==6{self.descriptors=0;self.views=[None;8];}
                     if i==4{
                         self.open=false;self.poisoned=false;self.list_epoch=0;self.reset_work();
                         self.refs[3]-=1;if self.refs[3]==0{self.refs[0]-=1;}
@@ -233,7 +262,7 @@ impl Objects{
                     ||word(24)!=1||word(28)!=0x10001||word(32)!=0||word(36)!=1||word(40)!=0||word(44)!=1||word(48)!=0{return INVALID;}
                 let Some(index)=[5,7].into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
                 let slot=Self::slot(index).unwrap();
-                let Some(generation)=self.buffers[slot].generation.checked_add(1)else{return FAIL;};
+                let Some(generation)=self.buffers[slot].generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,index,d,e);
                 if status==OK{self.buffers[slot]=Buffer{bytes:[0;4096],size:n as usize,generation};}status
             }
@@ -244,8 +273,9 @@ impl Objects{
                 if !mem.copy_in(b,&mut desc){return POINTER;}
                 let count=u32::from_le_bytes(desc[4..8].try_into().unwrap());
                 if desc[..4]!=[0;4]||desc[8..]!=[0;8]||!(1..=8).contains(&count){return INVALID;}
+                let Some(generation)=self.heap_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,6,c,d);
-                if status==OK{self.descriptors=count;}status
+                if status==OK{self.descriptors=count;self.heap_generation=generation;self.views=[None;8];}status
             }
             131 if i==0=>if b==0{32}else{0},
             132 if Self::slot(i).is_some()=>{
@@ -303,6 +333,39 @@ impl Objects{
                 }
                 self.record(Work::Copy{dst,src,dst_offset:c as usize,src_offset:src_offset as usize,len:len as usize})
             }
+            138 if Self::slot(i).is_some()=>self.va(Self::slot(i).unwrap()),
+            139 if i==6=>self.heap_base(),
+            // CreateConstantBufferView: consume the 16-byte public descriptor.
+            140 if i==0=>{
+                if self.removed{return REMOVED;}
+                let mut raw=[0;16];
+                if !mem.copy_in(b,&mut raw){self.removed=true;return POINTER;}
+                let address=u64::from_le_bytes(raw[..8].try_into().unwrap());
+                let len=u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize;
+                let Some(slot)=self.descriptor_slot(c)else{self.removed=true;return INVALID;};
+                let Some(view)=self.resolve_va(address,len)else{self.removed=true;return INVALID;};
+                self.views[slot]=Some(view);OK
+            }
+            // CopyDescriptorsSimple: bounded nonoverlapping ranges, one heap/type.
+            141 if i==0=>{
+                if self.removed{return REMOVED;}
+                let (Some(dst),Some(src))=(self.descriptor_slot(c),self.descriptor_slot(d))else{self.removed=true;return INVALID;};
+                if e!=0||b==0||b>8{self.removed=true;return INVALID;}
+                let n=b as usize;
+                if dst+n>self.descriptors as usize||src+n>self.descriptors as usize||dst<src+n&&src<dst+n{
+                    self.removed=true;return INVALID;
+                }
+                let old=self.views;
+                if old[src..src+n].iter().any(|v|v.is_none_or(|v|!self.current(v.resource))){self.removed=true;return INVALID;}
+                self.views[dst..dst+n].copy_from_slice(&old[src..src+n]);OK
+            }
+            // Private diagnostic read: exercise the actual view, not its source pointer.
+            142 if i==6=>{
+                let Some(slot)=self.descriptor_slot(b)else{return INVALID;};
+                let Some(v)=self.views[slot]else{return INVALID;};
+                if !self.current(v.resource)||d!=v.len as u64{return INVALID;}
+                if !mem.copy_out(c,&self.buffers[v.resource.slot].bytes[v.offset..v.offset+v.len]){return POINTER;}OK
+            }
             _=>NOT_IMPL,
         }
     }
@@ -315,6 +378,29 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    #[test]fn descriptor_generation_bounds_and_live_views(){
+        let mut d=Objects::new(48,56);
+        let mut m=M([0;512]);
+        d.refs=[3,0,0,0,0,1,1,0];
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        d.descriptors=4;d.heap_generation=1;
+        let va=d.call(&mut m,138,[88,0,0,0,0]);
+        let h=d.call(&mut m,139,[96,0,0,0,0]);
+        assert_eq!(d.descriptor_slot(h+128),None);assert_eq!(d.descriptor_slot(h+1),None);
+        assert!(d.resolve_va(va+1,256).is_none());assert!(d.resolve_va(va+256,512).is_none());
+        m.0[128..136].copy_from_slice(&(va+256).to_le_bytes());m.0[136..140].copy_from_slice(&256u32.to_le_bytes());
+        assert_eq!(d.call(&mut m,140,[48,128,h,0,0]),OK);
+        assert_eq!(d.call(&mut m,141,[48,1,h+32,h,0]),OK);
+        d.buffers[0].bytes[256]=99;
+        assert_eq!(d.call(&mut m,142,[96,h+32,160,256,0]),OK);assert_eq!(m.0[160],99);
+        assert_eq!(d.call(&mut m,110,[88,0,0,0,0]),0);
+        assert_eq!(d.call(&mut m,142,[96,h+32,160,256,0]),INVALID);
+        d.refs[5]=1;d.buffers[0].generation+=1;d.buffers[0].size=512;
+        assert!(d.resolve_va(va,256).is_none());
+        assert_eq!(d.call(&mut m,142,[96,h+32,160,256,0]),INVALID);
+        d.heap_generation+=1;assert_eq!(d.descriptor_slot(h),None);
+        assert_eq!(d.call(&mut m,140,[48,128,h,0,0]),INVALID);assert!(d.removed);
     }
     #[test]fn command_transactions_and_stale_generations(){
         let mut d=Objects::new(48,56);
