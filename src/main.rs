@@ -300,6 +300,9 @@ fn kernel_main(
                     #[cfg(feature = "usb-input-self-test")]
                     input,
                 );
+                #[cfg(feature = "win32-disk-self-test")]
+                userspace::run(&mut frames, image, timer_verified);
+                #[cfg(not(feature = "win32-disk-self-test"))]
                 halt();
             }
             #[cfg(not(feature = "file-syscall-self-test"))]
