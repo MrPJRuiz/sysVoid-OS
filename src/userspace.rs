@@ -1470,37 +1470,45 @@ fn run_win32_file_probe(frames: &mut FrameAllocator, timer_verified: bool,
 
 #[cfg(feature = "win32-registry-self-test")]
 fn verify_win32_registry(frames: &mut FrameAllocator, timer_verified: bool) -> Result<(), &'static [u8]> {
+    let mut service = crate::win32_registry_calls::Fixture::new().map_err(|_| &b"registry hives refused"[..])?;
+    run_registry_probe(frames,timer_verified,&mut service,
+        include_bytes!("../target/pe-fixture/win32/registry.exe"),0x4801)?;
+    serial::write(b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "win32-registry-self-test")]
+pub fn run_registry_probe(frames: &mut FrameAllocator,timer_verified: bool,
+    service: &mut crate::win32_registry_calls::Fixture, exe_bytes:&[u8], first_id:u64) -> Result<(), &'static [u8]> {
     use crate::win32_env::{Blocks, TEB};
-    const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/registry.exe");
     const KERNEL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
     const ADV: &[u8] = include_bytes!("../target/pe-fixture/win32/Advapi32.dll");
     let mut exe = [0;12288];
     let mut kernel = [0;12288];
     let mut adv = [0;12288];
     let plan = crate::pe_multi_process::Plan::fixed_selected(crate::pe_binding::Library::Advapi32,
-        EXE,KERNEL,ADV,&mut exe,&mut kernel,&mut adv).map_err(|_| &b"registry PE plan refused"[..])?;
+        exe_bytes,KERNEL,ADV,&mut exe,&mut kernel,&mut adv).map_err(|_| &b"registry PE plan refused"[..])?;
     let layout = plan.layout().map_err(|_| &b"registry PE layout refused"[..])?;
-    let a = Blocks::new(0x4801,0x7f8000010000).ok_or(&b"registry A env refused"[..])?;
-    let b = Blocks::new(0x4802,0x7f8000010000).ok_or(&b"registry B env refused"[..])?;
+    let a = Blocks::new(first_id,0x7f8000010000).ok_or(&b"registry A env refused"[..])?;
+    let b = Blocks::new(first_id+1,0x7f8000010000).ok_or(&b"registry B env refused"[..])?;
     let la = a.layout(&layout).ok_or(&b"registry A layout refused"[..])?;
     let lb = b.layout(&layout).ok_or(&b"registry B layout refused"[..])?;
     let timer = SliceTimer::after_probe(timer_verified);
     let gs = read_gs_base();
     let checkpoint = frames.checkpoint();
     let result = (|| {
-        let mut first = Task::new(frames,&la,0x4801,0x4800,timer.is_some(),false)
+        let mut first = Task::new(frames,&la,first_id,first_id-1,timer.is_some(),false)
             .ok_or(&b"registry A task refused"[..])?;
-        let mut second = Task::new(frames,&lb,0x4802,0x4801,timer.is_some(),false)
+        let mut second = Task::new(frames,&lb,first_id+1,first_id,timer.is_some(),false)
             .ok_or(&b"registry B task refused"[..])?;
         let root = first.pages.root_address();
         if root == second.pages.root_address() { return Err(&b"registry roots overlap"[..]); }
         first.context.gs_base = TEB as u64;
         second.context.gs_base = TEB as u64;
-        let mut service = crate::win32_registry_calls::Fixture::new().map_err(|_| &b"registry hives refused"[..])?;
         while !first.finished || !second.finished {
             for task in [&mut first,&mut second] {
                 if !task.finished {
-                    task.dispatch(timer.as_ref(),&mut service)?;
+                    task.dispatch(timer.as_ref(),service)?;
                     if task.faulted || read_gs_base() != gs {
                         return Err(&b"registry task fault or GS restoration failed"[..]);
                     }
@@ -1516,6 +1524,5 @@ fn verify_win32_registry(frames: &mut FrameAllocator, timer_verified: bool) -> R
     let reused = frames.allocate().map(|f| f.address());
     unsafe { frames.rewind(checkpoint) };
     if reused != Some(root) { return Err(b"registry frames not reclaimed"); }
-    serial::write(b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed\r\n");
     Ok(())
 }

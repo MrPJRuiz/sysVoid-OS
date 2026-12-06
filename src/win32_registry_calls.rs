@@ -102,8 +102,20 @@ impl Fixture {
     pub fn new() -> core::result::Result<Self,Error> {
         Ok(Self { hives:[Hive::new(1000)?,Hive::new(1001)?],closed:[false;2] })
     }
+    #[cfg(feature = "win32-registry-disk-self-test")]
+    pub fn snapshot(&self,index:usize,out:&mut [u8])->core::result::Result<usize,&'static [u8]> {
+        if self.closed != [true;2] || !self.hives.iter().all(Hive::handles_empty) {
+            return Err(b"registry snapshot requires closed guest tasks");
+        }
+        self.hives.get(index).ok_or(&b"registry index invalid"[..])?
+            .encode_snapshot(out).map_err(|_| &b"registry snapshot encode failed"[..])
+    }
+
+    #[cfg(feature = "win32-registry-disk-self-test")]
+    pub fn restored(hives:[Hive;2])->Self { Self { hives,closed:[false;2] } }
+
     fn identity(task:u64) -> Option<(usize,Principal)> {
-        let i = match task { 0x4801=>0,0x4802=>1,_=>return None };
+        let i = match task { 0x4801|0x4901=>0,0x4802|0x4902=>1,_=>return None };
         Some((i,Principal{uid:1000+i as u32,task}))
     }
     pub fn verify(&mut self) -> bool {
