@@ -108,6 +108,8 @@ mod pe_process;
 mod pe_binding;
 #[cfg(feature = "pe-pair-execution-self-test")]
 mod pe_pair_process;
+#[cfg(all(feature = "win32-multi-self-test", not(feature = "exception-self-test")))]
+mod pe_multi_process;
 #[cfg(all(
     feature = "pe-execution-self-test",
     not(feature = "exception-self-test")
