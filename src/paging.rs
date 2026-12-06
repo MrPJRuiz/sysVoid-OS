@@ -13,8 +13,17 @@ const ENTRIES: usize = PAGE_SIZE / size_of::<u64>();
 const LA57: u64 = 1 << 12;
 const PGE: u64 = 1 << 7;
 
+#[cfg(feature = "win32-memory-self-test")]
+pub const WIN32_HEAP: u64 = BASE as u64 + 0x100000;
+
 pub struct UserPages {
     root: u64,
+    #[cfg(feature = "win32-memory-self-test")]
+    leaf_table: u64,
+    #[cfg(feature = "win32-memory-self-test")]
+    heap_frame: u64,
+    #[cfg(feature = "win32-memory-self-test")]
+    heap_protect: u32,
     previous_root: u64,
     pub entry: u64,
     pub stack_top: u64,
@@ -145,11 +154,92 @@ impl UserPages {
         );
         Some(Self {
             root: root.address(),
+            #[cfg(feature = "win32-memory-self-test")]
+            leaf_table: table.address(),
+            #[cfg(feature = "win32-memory-self-test")]
+            heap_frame: 0,
+            #[cfg(feature = "win32-memory-self-test")]
+            heap_protect: 0,
             previous_root: old_root,
             entry: program.entry() as u64,
             stack_top: (BASE + APERTURE_PAGES * PAGE_SIZE) as u64,
             supervisor_alias: supervisor_alias?,
         })
+    }
+
+    // A dedicated, initially unmapped 64KiB-aligned slot backed by one private
+    // frame. All updates occur on the scheduler stack with the boot CR3 active.
+    // The next activate() flushes the task translations. No global heap exists.
+    #[cfg(feature = "win32-memory-self-test")]
+    pub fn prepare_win32_heap(&mut self, frames: &mut FrameAllocator) -> Option<()> {
+        if self.heap_frame != 0 || unsafe { self.heap_entry().read_volatile() } != 0 {
+            return None;
+        }
+        let mut frame = frames.allocate()?;
+        frame.clear();
+        self.heap_frame = frame.address();
+        Some(())
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    fn heap_entry(&self) -> *mut u64 {
+        core::ptr::without_provenance_mut::<u64>(self.leaf_table as usize)
+            .wrapping_add(((WIN32_HEAP - BASE as u64) / PAGE_SIZE as u64) as usize)
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    fn clear_heap_frame(&self) {
+        // Only the private preallocated frame is addressed, never a guest pointer.
+        unsafe {
+            core::ptr::write_bytes(core::ptr::without_provenance_mut::<u8>(self.heap_frame as usize), 0, PAGE_SIZE);
+        }
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    fn set_heap_protection(&mut self, protection: u32) {
+        let entry = self.heap_frame | PRESENT | USER | NX
+            | if protection == 4 { WRITABLE } else { 0 };
+        unsafe { self.heap_entry().write_volatile(entry); }
+        self.heap_protect = protection;
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    pub fn win32_allocate(&mut self, address: u64, size: u64, flags: u64, protect: u64) -> u64 {
+        if self.heap_frame == 0 || self.heap_protect != 0 || address != 0
+            || !(1..=PAGE_SIZE as u64).contains(&size) || flags != 0x3000
+            || !matches!(protect, 2 | 4) {
+            return 0;
+        }
+        self.clear_heap_frame();
+        self.set_heap_protection(protect as u32);
+        WIN32_HEAP
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    pub fn win32_release(&mut self, address: u64, size: u64, flags: u64) -> u64 {
+        if self.heap_frame == 0 || self.heap_protect == 0 || address != WIN32_HEAP
+            || size != 0 || flags != 0x8000 {
+            return 0;
+        }
+        unsafe { self.heap_entry().write_volatile(0); }
+        self.heap_protect = 0;
+        self.clear_heap_frame();
+        1
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    pub fn win32_protect(&mut self, address: u64, size: u64, protect: u64, old: u64) -> u64 {
+        if self.heap_frame == 0 || self.heap_protect == 0 || address != WIN32_HEAP
+            || !(1..=PAGE_SIZE as u64).contains(&size) || !matches!(protect, 2 | 4) {
+            return 0;
+        }
+        // Preflight and write the old protection using checked guest translation.
+        // On pointer failure, neither the page protection nor the output changes.
+        if !self.copy_to_user(old, &self.heap_protect.to_le_bytes()) {
+            return 0;
+        }
+        self.set_heap_protection(protect as u32);
+        1
     }
 
     pub fn activate(&self) {
