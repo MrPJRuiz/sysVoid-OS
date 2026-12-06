@@ -32,6 +32,10 @@ pub struct UserPages {
     heap_protect: [[u32; HEAP_PAGES]; HEAP_SLOTS],
     #[cfg(feature = "win32-memory-self-test")]
     heap_count: [usize; HEAP_SLOTS],
+    #[cfg(feature = "win32-dynamic-self-test")]
+    dynamic_entries:[u64;crate::win32_dynamic::PAGES],
+    #[cfg(feature = "win32-dynamic-self-test")]
+    dynamic_mapped:bool,
     previous_root: u64,
     pub entry: u64,
     pub stack_top: u64,
@@ -170,6 +174,10 @@ impl UserPages {
             heap_protect: [[0; HEAP_PAGES]; HEAP_SLOTS],
             #[cfg(feature = "win32-memory-self-test")]
             heap_count: [0; HEAP_SLOTS],
+            #[cfg(feature = "win32-dynamic-self-test")]
+            dynamic_entries:[0;crate::win32_dynamic::PAGES],
+            #[cfg(feature = "win32-dynamic-self-test")]
+            dynamic_mapped:false,
             previous_root: old_root,
             entry: program.entry() as u64,
             stack_top: (BASE + APERTURE_PAGES * PAGE_SIZE) as u64,
@@ -319,6 +327,53 @@ impl UserPages {
         Ok(1)
     }
 
+    #[cfg(feature = "win32-dynamic-self-test")]
+    fn dynamic_entry(&self,index:usize)->*mut u64{
+        core::ptr::without_provenance_mut::<u64>(self.leaf_table as usize)
+            .wrapping_add((crate::win32_dynamic::BASE as usize-BASE)/PAGE_SIZE+index)
+    }
+    #[cfg(feature = "win32-dynamic-self-test")]
+    pub fn prepare_dynamic(&mut self,frames:&mut FrameAllocator)->Option<()>{
+        if self.dynamic_entries.iter().any(|&e|e!=0){return None;}
+        for i in 0..self.dynamic_entries.len(){
+            if unsafe{self.dynamic_entry(i).read_volatile()}!=0{return None;}
+        }
+        let image=crate::win32_dynamic::image().ok()?;
+        for segment in crate::pe_pair_process::mappings(&image,crate::win32_dynamic::BASE as usize,None){
+            let start=segment.address.checked_sub(crate::win32_dynamic::BASE as usize)?/PAGE_SIZE;
+            if segment.writable() || start.checked_add(segment.page_count())?>self.dynamic_entries.len(){return None;}
+            for i in 0..segment.page_count(){
+                if self.dynamic_entries[start+i]!=0{return None;}
+                let mut frame=frames.allocate()?;frame.clear();
+                let offset=i*PAGE_SIZE;
+                if offset<segment.file.len(){frame.copy_bytes(&segment.file[offset..(offset+PAGE_SIZE).min(segment.file.len())]);}
+                self.dynamic_entries[start+i]=frame.address()|PRESENT|USER|if segment.executable(){0}else{NX};
+            }
+        }
+        Some(())
+    }
+    #[cfg(feature = "win32-dynamic-self-test")]
+    pub fn dynamic_map(&mut self,mapped:bool)->bool{
+        if !self.dynamic_verify() || self.dynamic_entries.iter().all(|&e|e==0){return false;}
+        if mapped==self.dynamic_mapped{return true;}
+        for i in 0..self.dynamic_entries.len(){
+            unsafe{self.dynamic_entry(i).write_volatile(if mapped{self.dynamic_entries[i]}else{0});}
+        }
+        self.dynamic_mapped=mapped;
+        self.dynamic_verify()
+    }
+    #[cfg(feature = "win32-dynamic-self-test")]
+    pub fn dynamic_verify(&self)->bool{
+        for i in 0..self.dynamic_entries.len(){
+            let expected=if self.dynamic_mapped{self.dynamic_entries[i]}else{0};
+            let entry=unsafe{self.dynamic_entry(i).read_volatile()};
+            if entry & !((1<<5)|(1<<6)) != expected{return false;}
+            let addr=crate::win32_dynamic::BASE+i as u64*PAGE_SIZE as u64;
+            if self.buffer_plan(addr,1,false).is_some()!=(expected!=0)
+                || self.buffer_plan(addr,1,true).is_some(){return false;}
+        }
+        true
+    }
     pub fn activate(&self) {
         // Enable NX before loading any entries that use the NX bit.
         let low: u32;

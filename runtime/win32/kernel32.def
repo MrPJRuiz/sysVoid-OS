@@ -28,3 +28,7 @@ EXPORTS
     GetExitCodeProcess=sysvoid_get_exit_code_process
     WaitForSingleObject=sysvoid_wait_for_single_object
     GetExitCodeThread=sysvoid_get_exit_code_thread
+    LoadLibraryW=sysvoid_load_library_w
+    FreeLibrary=sysvoid_free_library
+    GetModuleHandleW=sysvoid_get_module_handle_w
+    GetProcAddress=sysvoid_get_proc_address

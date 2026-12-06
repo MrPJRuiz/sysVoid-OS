@@ -151,6 +151,8 @@ struct Task {
     launch_env: Option<crate::win32_env::launch::Environment>,
     #[cfg(feature = "win32-env-self-test")]
     launch_paths: Option<crate::win32_env::launch::paths::Paths>,
+    #[cfg(feature = "win32-dynamic-self-test")]
+    modules:Option<crate::win32_dynamic::Modules>,
     #[cfg(feature = "win32-files-self-test")]
     win32_handles: crate::win32_files::Handles,
     #[cfg(feature = "win32-files-self-test")]
@@ -205,6 +207,8 @@ impl Task {
             launch_env: None,
             #[cfg(feature = "win32-env-self-test")]
             launch_paths: None,
+            #[cfg(feature = "win32-dynamic-self-test")]
+            modules:None,
             #[cfg(feature = "win32-files-self-test")]
             win32_handles: crate::win32_files::Handles::new(),
             #[cfg(feature = "win32-files-self-test")]
@@ -228,6 +232,11 @@ impl Task {
             timer.disarm();
         }
         self.pages.restore_boot_root();
+        #[cfg(feature = "win32-dynamic-self-test")]
+        if matches!(action,1|5) && self.modules.is_some(){
+            if !self.pages.dynamic_map(false){return Err(b"dynamic teardown failed");}
+            self.modules=None;
+        }
         match action {
             1 => {
                 self.log(b" exited with status=");
@@ -374,6 +383,30 @@ impl Task {
                 self.context.registers.rax=match result{
                     Ok(value)=>value,
                     Err(code)=>{self.write_last_error(code)?;if op==55{u64::from(u32::MAX)}else{0}}
+                };
+            }
+            #[cfg(feature = "win32-dynamic-self-test")]
+            13 => {
+                let r=&self.context.registers;
+                let (op,a,b)=(r.rax,r.rcx,r.rdx);
+                let result=match self.modules.as_mut(){
+                    Some(modules)=>{
+                        let result=match op{
+                            57=>modules.load(&self.pages,a),
+                            58=>modules.free(a),
+                            59=>modules.handle(&self.pages,a),
+                            60=>modules.proc(&self.pages,a,b),
+                            _=>Err(87),
+                        };
+                        if result.is_ok() && !self.pages.dynamic_map(modules.loaded()){
+                            return Err(b"dynamic mapping invariant failed");
+                        }
+                        result
+                    },
+                    None=>Err(50),
+                };
+                self.context.registers.rax=match result{
+                    Ok(n)=>n,Err(code)=>{self.write_last_error(code)?;0}
                 };
             }
             4 => {
@@ -668,6 +701,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         49..=52 => 11,
         #[cfg(feature = "win32-spawn-self-test")]
         53..=56 => 12,
+        #[cfg(feature = "win32-dynamic-self-test")]
+        57..=60 => 13,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -775,6 +810,8 @@ pub fn verify_pe_execution(
     verify_win32_files(frames, timer_verified)?;
     #[cfg(feature = "win32-spawn-self-test")]
     verify_win32_spawn(frames,timer_verified)?;
+    #[cfg(feature = "win32-dynamic-self-test")]
+    verify_win32_dynamic(frames,timer_verified)?;
     #[cfg(feature = "win32-registry-self-test")]
     verify_win32_registry(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
@@ -1683,5 +1720,56 @@ pub fn run_win32_spawn(frames:&mut FrameAllocator,timer_verified:bool,p_bytes:&[
     unsafe{frames.rewind(checkpoint);}
     if reused!=Some(root){return Err(b"spawn frames not reclaimed");}
     serial::write(b"sysVoid: restricted CreateProcessW child execution handles and polling verified; frames reclaimed\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "win32-dynamic-self-test")]
+fn verify_win32_dynamic(frames:&mut FrameAllocator,timer_verified:bool)->Result<(),&'static [u8]>{
+    use crate::win32_env::{Blocks,TEB};
+    const EXE:&[u8]=include_bytes!("../target/pe-fixture/win32/dynamic.exe");
+    const DLL:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    let mut e=[0;12288];let mut d=[0;12288];
+    let plan=crate::pe_pair_process::Plan::fixed_selected(crate::pe_binding::Library::Kernel32,EXE,DLL,&mut e,&mut d)
+        .map_err(|_| &b"dynamic PE plan refused"[..])?;
+    let layout=plan.layout().map_err(|_| &b"dynamic layout refused"[..])?;
+    let a=Blocks::new(0x4b01,0x7f8000010000).ok_or(&b"dynamic env A refused"[..])?;
+    let b=Blocks::new(0x4b02,0x7f8000010000).ok_or(&b"dynamic env B refused"[..])?;
+    let la=a.layout(&layout).ok_or(&b"dynamic layout A refused"[..])?;
+    let lb=b.layout(&layout).ok_or(&b"dynamic layout B refused"[..])?;
+    let timer=SliceTimer::after_probe(timer_verified);let gs=read_gs_base();
+    let checkpoint=frames.checkpoint();
+    let outcome=(||{
+        let mut a=Task::new(frames,&la,0x4b01,0x4b00,timer.is_some(),false).ok_or(&b"dynamic task A refused"[..])?;
+        let mut b=Task::new(frames,&lb,0x4b02,0x4b01,timer.is_some(),false).ok_or(&b"dynamic task B refused"[..])?;
+        let root=a.pages.root_address();
+        if root==b.pages.root_address(){return Err(&b"dynamic roots overlap"[..]);}
+        for task in [&mut a,&mut b]{
+            task.context.gs_base=TEB as u64;
+            task.pages.prepare_dynamic(frames).ok_or(&b"dynamic reserve refused"[..])?;
+            task.modules=Some(crate::win32_dynamic::Modules::new());
+            if task.pages.copy_from_user(crate::win32_dynamic::BASE,&mut [0;1]){return Err(&b"dynamic image mapped too early"[..]);}
+        }
+        let mut service=crate::file_calls::Unavailable;
+        for _ in 0..1024{
+            for task in [&mut a,&mut b]{
+                if !task.finished{task.dispatch(timer.as_ref(),&mut service)?;}
+                if task.faulted || read_gs_base()!=gs || !task.pages.dynamic_verify(){return Err(&b"dynamic isolation invariant failed"[..]);}
+            }
+            if a.finished&&b.finished{
+                if a.modules.is_some()||b.modules.is_some() || a.pages.copy_from_user(crate::win32_dynamic::BASE,&mut [0;1])
+                    || b.pages.copy_from_user(crate::win32_dynamic::BASE,&mut [0;1]){
+                    return Err(&b"dynamic final unload failed"[..]);
+                }
+                return Ok(root);
+            }
+        }
+        Err(&b"dynamic dispatch budget exhausted"[..])
+    })();
+    unsafe{frames.rewind(checkpoint);}
+    let root=outcome?;
+    let checkpoint=frames.checkpoint();let reused=frames.allocate().map(|f|f.address());
+    unsafe{frames.rewind(checkpoint);}
+    if reused!=Some(root){return Err(b"dynamic frames not reclaimed");}
+    serial::write(b"sysVoid: runtime DLL mapping named export calls reference counts and unload verified; frames reclaimed\r\n");
     Ok(())
 }

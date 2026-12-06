@@ -162,4 +162,25 @@ sysvoid_get_exit_code_thread:
     mov eax,56
     int 0x80
     ret
+
+.globl sysvoid_load_library_w
+sysvoid_load_library_w:
+    mov eax,57
+    int 0x80
+    ret
+.globl sysvoid_free_library
+sysvoid_free_library:
+    mov eax,58
+    int 0x80
+    ret
+.globl sysvoid_get_module_handle_w
+sysvoid_get_module_handle_w:
+    mov eax,59
+    int 0x80
+    ret
+.globl sysvoid_get_proc_address
+sysvoid_get_proc_address:
+    mov eax,60
+    int 0x80
+    ret
 "#);
