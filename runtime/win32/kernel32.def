@@ -6,3 +6,5 @@ EXPORTS
     VirtualAlloc=sysvoid_virtual_alloc
     VirtualFree=sysvoid_virtual_free
     VirtualProtect=sysvoid_virtual_protect
+    GetLastError=sysvoid_get_last_error
+    SetLastError=sysvoid_set_last_error
