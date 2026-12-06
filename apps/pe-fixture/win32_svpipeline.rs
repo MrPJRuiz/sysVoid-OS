@@ -85,7 +85,7 @@ sysvoid_svpipeline_entry:
     mov qword ptr [rsp+208],2
     mov qword ptr [rsp+216],3
     // Reject invalid UV and preserve fence and states.
-    mov byte ptr [rsp+182],255
+    mov byte ptr [rsp+190],255
     mov ecx,1
     lea rdx,[rsp+48]
     mov r8d,4
@@ -95,7 +95,7 @@ sysvoid_svpipeline_entry:
     call qword ptr [rip+__imp_SvCompletedFence]
     test rax,rax
     jnz fail
-    mov byte ptr [rsp+182],0
+    mov byte ptr [rsp+190],0
     mov ecx,1
     lea rdx,[rsp+48]
     mov r8d,4
