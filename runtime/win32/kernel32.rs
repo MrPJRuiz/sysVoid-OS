@@ -21,4 +21,22 @@ sysvoid_exit_process:
     mov eax, 1
     int 0x80
     ud2
+
+// Win64 argument registers are passed unchanged to the native dispatcher.
+// All three calls return in RAX; nonvolatile registers are preserved.
+.globl sysvoid_virtual_alloc
+sysvoid_virtual_alloc:
+    mov eax, 5
+    int 0x80
+    ret
+.globl sysvoid_virtual_free
+sysvoid_virtual_free:
+    mov eax, 6
+    int 0x80
+    ret
+.globl sysvoid_virtual_protect
+sysvoid_virtual_protect:
+    mov eax, 7
+    int 0x80
+    ret
 "#);
