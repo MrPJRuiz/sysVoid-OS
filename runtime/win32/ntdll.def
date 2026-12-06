@@ -1,0 +1,5 @@
+LIBRARY ntdll.dll
+EXPORTS
+    RtlGetLastWin32Error=sysvoid_rtl_get_last_error
+    RtlSetLastWin32Error=sysvoid_rtl_set_last_error
+    RtlGetCurrentPeb=sysvoid_rtl_get_current_peb
