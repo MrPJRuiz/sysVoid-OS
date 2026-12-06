@@ -18,7 +18,7 @@ def main():
     paired = ROOT / 'target/pe-fixture/paired'
     fixtures += [paired / 'imports.exe', paired / 'SysVoidFixture.dll', paired / 'fault/SysVoidFixture.dll']
     win32 = ROOT / 'target/pe-fixture/win32'
-    fixtures += [win32 / 'process.exe', win32 / 'Kernel32.dll', win32 / 'memory.exe', win32 / 'env.exe', win32 / 'multi.exe', win32 / 'ntdll.dll', win32 / 'files.exe']
+    fixtures += [win32 / 'process.exe', win32 / 'Kernel32.dll', win32 / 'memory.exe', win32 / 'env.exe', win32 / 'multi.exe', win32 / 'ntdll.dll', win32 / 'files.exe', win32 / 'write.exe']
     snapshots = {f: f.read_bytes() for f in fixtures}
     fixture = ROOT / 'assets/pe/return42.exe'
     original = fixture.read_bytes()
