@@ -2178,7 +2178,7 @@ pub fn run_desktop_gui(frames:&mut FrameAllocator,timer_verified:bool,display:&m
         task.windows=Some(windows);task.graphics=Some(crate::win32_gdi32::Graphics::new(id as u32));
         let mut service=crate::file_calls::Unavailable;
         let mut placement=Placement::new();
-        let mut shown=false;let mut green=false;let mut redraw=true;let mut lock=false;let mut closing=false;
+        let mut shown=false;let mut green=false;let mut redraw=true;let mut closing=false;
         let clock=crate::ui_clock::Clock::new()?;
         let mut last_action=clock.milliseconds()?;
         crate::desktop::render(display,name,crate::desktop::State::Ready,0);
@@ -2188,7 +2188,8 @@ pub fn run_desktop_gui(frames:&mut FrameAllocator,timer_verified:bool,display:&m
             if read_gs_base()!=gs{return Err(&b"desktop GUI GS mismatch"[..]);}
             if task.finished{
                 if !task.windows.as_ref().unwrap().empty()||!task.graphics.as_ref().unwrap().empty(){return Err(&b"desktop GUI cleanup failed"[..]);}
-                return Ok((root,lock));
+                if task.faulted{return Err(&b"desktop GUI user fault contained"[..]);}
+                return Ok((root,false));
             }
             if let Some((hwnd,w,h,pixels))=task.graphics.as_ref().unwrap().present(){
                 let (_,_,ww,hh,visible)=task.windows.as_ref().unwrap().view(hwnd).map_err(|_| &b"desktop GUI window refused"[..])?;
@@ -2203,23 +2204,23 @@ pub fn run_desktop_gui(frames:&mut FrameAllocator,timer_verified:bool,display:&m
             }
             if let Some(key)=keyboard.poll(){
                 last_action=clock.milliseconds()?;
+                if key==Key::Lock{
+                    task.windows.as_mut().unwrap().clear();
+                    task.graphics.as_mut().unwrap().clear();
+                    return Ok((root,true));
+                }
                 if placement.input(key){
                     crate::desktop::render(display,name,crate::desktop::State::Ready,0);
                     redraw=true;
                     serial::write(b"sysVoid: desktop GUI presentation geometry changed\r\n");
                 }else if let Some(hwnd)=task.windows.as_ref().unwrap().focused_callback_window(){
                     let vk=match key{
-                        Key::Lock=>{lock=true;closing=true;Some(81)},
                         Key::Escape|Key::Applications=>{closing=true;Some(81)},
                         Key::Text(b'q'|b'Q')=>{closing=true;Some(81)},
                         Key::Text(b'b'|b'B') if !closing=>Some(66),
                         _=>None
                     };
                     if let Some(vk)=vk{task.windows.as_mut().unwrap().key_down(hwnd,vk).map_err(|_| &b"desktop GUI key delivery refused"[..])?;}
-                }else if key==Key::Lock{
-                    // No guest window yet: abandon the owned task without dispatch.
-                    task.windows.as_mut().unwrap().clear();task.graphics.as_mut().unwrap().clear();
-                    return Ok((root,true));
                 }
             }
         }

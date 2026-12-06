@@ -46,7 +46,7 @@ JOURNAL_PUBLISH_FAILURES = {
 }
 FILE_RECOVERY_MODES = ("file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption", "file-syscalls-invalid-recovery-preemption", "file-syscalls-divide-recovery-preemption")
 FILE_CALL_MODES = (*FILE_RECOVERY_MODES,"file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
-MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", *FILE_CALL_MODES)
+MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-desktop", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
@@ -111,7 +111,7 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
         {"execute": "screendump", "arguments": {"filename": screenshot.name}},
         {"execute": "quit"},
     ]
-    if mode in ("win32-input", "win32-mouse", "win32-compositor"):
+    if mode in ("win32-input", "win32-mouse", "win32-compositor", "win32-desktop"):
         commands = commands[1:]  # QMP capabilities were negotiated before sending the key.
     requests = "\n".join(map(json.dumps, commands)).encode() + b"\n"
     output, _ = process.communicate(input=requests, timeout=10)
@@ -157,6 +157,24 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
         print("PASS: independently captured original GUI PE client and border pixels")
         return
 
+    if mode == "win32-desktop":
+        app = screenshot.parent / "desktop-app.ppm"
+        with app.open("rb") as ppm:
+            if ppm.readline().strip()!=b"P6": raise SystemExit("desktop screenshot format refused")
+            aw,ah=map(int,ppm.readline().split())
+            if aw<1920 or ah<1080 or ppm.readline().strip()!=b"255":
+                raise SystemExit("desktop screenshot dimensions refused")
+            data=ppm.read()
+        for yy in range(320):
+            for xx in range(320):
+                sx,sy=xx//10,yy//10
+                expected=(0,255,0) if sx==sy==0 else (0,255,255) if sx==sy else (0,0,0)
+                at=((276+yy)*aw+408+xx)*3
+                if data[at:at+3]!=bytes(expected):
+                    raise SystemExit(f"desktop app screenshot mismatch at {xx},{yy}")
+        print("PASS: independently captured moved, scaled and keyboard-responsive installed PE")
+        return
+
     # Hash the centered 1080p region so higher-resolution modes are valid too.
     left = (width - 1920) // 2
     top = (height - 1080) // 2
@@ -170,6 +188,22 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
 
 
 def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
+    if mode == "win32-desktop":
+        markers=[
+            b"sysVoid: account UI account created",
+            b"sysVoid: account UI authenticated uid=",
+            b"sysVoid: desktop Windows Applications manager opened",
+            b"sysVoid: desktop GUI package installed by authenticated administrator",
+            b"sysVoid: desktop GUI application visible",
+            b"sysVoid: desktop GUI application responded to keyboard",
+            b"sysVoid: desktop GUI task closed and resources reclaimed",
+            b"sysVoid: desktop GUI manager resumed after application exit",
+            b"sysVoid: account UI logged out",
+            b"sysVoid: graphical account workflow finished and NVMe quiesced",
+        ]
+        if all(m in output for m in markers) and output.count(b"sysVoid: desktop GUI presentation geometry changed")==2:
+            return "authenticated desktop installed and launched persistent GUI PE, moved/scaled, interacted, closed and signed out"
+        return None
     if mode in FILE_RECOVERY_MODES:
         markers = [b"sysVoid: file crash contained; healthy peer completed",
             b"sysVoid: faulted task file handles and orphan reclaimed; peer cleanup verified",
@@ -887,8 +921,11 @@ def smoke(
             command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as process:
             try:
-                deadline = time.monotonic() + (300 if "accounts" in mode else 60)
+                deadline = time.monotonic() + (300 if "accounts" in mode or mode=="win32-desktop" else 60)
                 output = b""
+                desktop_stage=0
+                desktop_keys=[]
+                next_key=0.0
                 key_sent = False
                 mouse_sent = False
                 while time.monotonic() < deadline:
@@ -906,6 +943,45 @@ def smoke(
                         process.stdin.write(("\n".join(map(json.dumps,commands))+"\n").encode())
                         process.stdin.flush()
                         mouse_sent = True
+                    if mode=="win32-desktop":
+                        def qmp(command):
+                            assert process.stdin is not None
+                            process.stdin.write((json.dumps(command)+"\n").encode())
+                            process.stdin.flush()
+                        now=time.monotonic()
+                        password=list("testpassword1234")
+                        if not desktop_keys and now>=next_key:
+                            if desktop_stage==0 and b"account UI setup ready" in output:
+                                qmp({"execute":"qmp_capabilities"})
+                                desktop_keys=list("demo")+["tab"]+password+["tab"]+password+["ret"]
+                                desktop_stage=1
+                            elif desktop_stage==1 and b"account UI account created" in output:
+                                desktop_keys=password+["ret"];desktop_stage=2
+                            elif desktop_stage==2 and b"account UI authenticated uid=" in output:
+                                desktop_keys=["f1","w","ret"];desktop_stage=3
+                            elif desktop_stage==3 and b"desktop Windows Applications manager opened" in output:
+                                desktop_keys=["i"];desktop_stage=4
+                            elif desktop_stage==4 and b"desktop GUI package installed by authenticated administrator" in output:
+                                desktop_keys=["ret"];desktop_stage=5
+                            elif desktop_stage==5 and b"desktop GUI application visible" in output:
+                                desktop_keys=["up"];desktop_stage=6
+                            elif desktop_stage==6 and output.count(b"desktop GUI presentation geometry changed")==1:
+                                desktop_keys=["pgup"];desktop_stage=7
+                            elif desktop_stage==7 and output.count(b"desktop GUI presentation geometry changed")==2:
+                                desktop_keys=["b"];desktop_stage=8
+                            elif desktop_stage==8 and b"desktop GUI application responded to keyboard" in output:
+                                qmp({"execute":"screendump","arguments":{"filename":"desktop-app.ppm"}})
+                                desktop_stage=9;next_key=now+1.0
+                            elif desktop_stage==9 and (work/"desktop-app.ppm").exists():
+                                desktop_keys=["esc"];desktop_stage=10
+                            elif desktop_stage==10 and b"desktop GUI manager resumed after application exit" in output:
+                                desktop_keys=["esc","esc"];desktop_stage=11
+                            elif desktop_stage==11 and b"account UI logged out" in output:
+                                desktop_keys=["f10"];desktop_stage=12
+                        if desktop_keys and now>=next_key:
+                            key=desktop_keys.pop(0)
+                            qmp({"execute":"human-monitor-command","arguments":{"command-line":f"sendkey {key} 80"}})
+                            next_key=now+0.4
                     outcome = boot_outcome(output, mode, ext4_damage)
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
                     if mode not in NVME_FAILURE_MODES:
@@ -920,6 +996,15 @@ def smoke(
                             if outside_root_digest(work / "nvme.img") != outside_digest:
                                 raise SystemExit("Filesystem operations changed sectors outside the root partition")
                             verify_ext4_write(work, b"")
+                            if mode=="win32-desktop":
+                                partition=work/"ext4-after.img"
+                                extracted=work/"desktop-demo.exe"
+                                subprocess.run([ext4_tool("debugfs"),"-R",f'dump "/win32/program files/sysvoid-gui/demo.exe" {extracted}',str(partition)],check=True)
+                                if extracted.read_bytes()!=(ROOT/"target/pe-fixture/win32/desktop-demo.exe").read_bytes():
+                                    raise SystemExit("installed GUI executable bytes differ from original build")
+                                metadata=subprocess.check_output([ext4_tool("debugfs"),"-R",'stat "/win32/program files/sysvoid-gui/demo.exe"',str(partition)])
+                                if b"Mode:  0555" not in metadata or not re.search(rb"User:\s+0\b",metadata):
+                                    raise SystemExit("GUI executable protection mismatch")
                             if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor"):
                                 partition = work / "ext4-after.img"
                                 extracted = work / "win32-readme.txt"
@@ -1019,6 +1104,7 @@ def main() -> None:
     expectation.add_argument("--expect-win32-registry", dest="mode", action="store_const", const="win32-registry")
     expectation.add_argument("--expect-win32-write", dest="mode", action="store_const", const="win32-write")
     expectation.add_argument("--expect-win32-disk", dest="mode", action="store_const", const="win32-disk")
+    expectation.add_argument("--expect-win32-desktop", dest="mode", action="store_const", const="win32-desktop")
     expectation.add_argument("--expect-win32-compositor", dest="mode", action="store_const", const="win32-compositor")
     expectation.add_argument("--expect-win32-mouse", dest="mode", action="store_const", const="win32-mouse")
     expectation.add_argument("--expect-win32-input", dest="mode", action="store_const", const="win32-input")

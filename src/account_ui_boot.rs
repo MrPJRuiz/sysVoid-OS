@@ -657,6 +657,7 @@ pub fn run<D: Device>(
                         serial::write(b"sysVoid: desktop Windows Applications manager opened\r\n");
                         loop{
                             crate::desktop_apps::render(display,installed,admin,message);
+                            if message==b"Application closed" {serial::write(b"sysVoid: desktop GUI manager resumed after application exit\r\n");}
                             let k=loop{if let Some(k)=keyboard.poll(){break k;}core::hint::spin_loop();};
                             use crate::desktop_apps::Action as A;
                             match crate::desktop_apps::action(k,installed,admin){
