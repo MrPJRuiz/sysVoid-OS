@@ -8,3 +8,6 @@ EXPORTS
     VirtualProtect=sysvoid_virtual_protect
     GetLastError=sysvoid_get_last_error
     SetLastError=sysvoid_set_last_error
+    CreateFileW=sysvoid_create_file_w
+    ReadFile=sysvoid_read_file
+    CloseHandle=sysvoid_close_handle
