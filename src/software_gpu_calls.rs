@@ -1,6 +1,6 @@
 //! Private sysVoid rendering ABI. Never advertised as D3D12.
 use crate::{file_calls::UserMemory,software_gpu::{Device,State,Command,Handle,Vertex,Shader,PIXELS}};
-fn state(n:u64)->Option<State>{match n{0=>Some(State::CopyDest),1=>Some(State::CopySource),2=>Some(State::RenderTarget),3=>Some(State::Present),_=>None}}
+fn state(n:u64)->Option<State>{match n{0=>Some(State::CopyDest),1=>Some(State::CopySource),2=>Some(State::RenderTarget),3=>Some(State::Present),4=>Some(State::ShaderRead),_=>None}}
 fn command(bytes:&[u8])->Option<Command>{
     if bytes.len()!=48{return None;}
     let q=|i:usize|u64::from_le_bytes(bytes[8*i..8*i+8].try_into().unwrap());
@@ -20,6 +20,12 @@ fn command(bytes:&[u8])->Option<Command>{
             let vertices=core::array::from_fn(|i|{let b=16+4*i;Vertex{x:bytes[b],y:bytes[b+1],z:u16::from_le_bytes([bytes[b+2],bytes[b+3]])}});
             let words=core::array::from_fn(|i|u32::from_le_bytes(bytes[28+4*i..32+4*i].try_into().unwrap()));
             Some(Command::DepthTriangle{target,vertices,program:Program::new(words)?})
+        }
+        6=>{
+            use crate::software_gpu::texture::Vertex;
+            let vertices=core::array::from_fn(|i|{let at=24+8*i;let s=|n|i16::from_le_bytes([bytes[at+n],bytes[at+n+1]]);
+                Vertex{x:s(0),y:s(2),z:s(4),u:bytes[at+6],v:bytes[at+7]}});
+            Some(Command::TexturedTriangle{target,texture:Handle::from_raw(q(2)),vertices})
         }
         _=>None
     }
@@ -47,6 +53,17 @@ pub fn call(device:&mut Device,mem:&mut impl UserMemory,op:u64,args:[u64;5])->u6
         }
         99=>u64::from(device.release(Handle::from_raw(a)).is_ok()),
         100=>device.completed(),
+        101=>{
+            if c!=4096{return 0;}let mut bytes=[0;4096];
+            if !mem.copy_in(b,&mut bytes){return 0;}
+            let pixels=core::array::from_fn(|i|u32::from_le_bytes(bytes[4*i..4*i+4].try_into().unwrap()));
+            u64::from(device.upload(Handle::from_raw(a),&pixels).is_ok())
+        }
+        102=>u64::from(device.create_chain().is_ok()),
+        103=>device.back().map_or(0,Handle::raw),
+        104=>u64::from(device.flip(a).is_ok()),
+        105=>device.front().map_or(0,Handle::raw),
+        106=>u64::from(device.destroy_chain().is_ok()),
         _=>0,
     }
 }

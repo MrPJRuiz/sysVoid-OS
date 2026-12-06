@@ -27,4 +27,34 @@ sysvoid_SvCompletedFence:
     mov eax,100
     int 0x80
     ret
+.globl sysvoid_SvUploadImage
+sysvoid_SvUploadImage:
+    mov eax,101
+    int 0x80
+    ret
+.globl sysvoid_SvCreateSwapChain
+sysvoid_SvCreateSwapChain:
+    mov eax,102
+    int 0x80
+    ret
+.globl sysvoid_SvBackBuffer
+sysvoid_SvBackBuffer:
+    mov eax,103
+    int 0x80
+    ret
+.globl sysvoid_SvFlip
+sysvoid_SvFlip:
+    mov eax,104
+    int 0x80
+    ret
+.globl sysvoid_SvFrontBuffer
+sysvoid_SvFrontBuffer:
+    mov eax,105
+    int 0x80
+    ret
+.globl sysvoid_SvDestroySwapChain
+sysvoid_SvDestroySwapChain:
+    mov eax,106
+    int 0x80
+    ret
 "#);

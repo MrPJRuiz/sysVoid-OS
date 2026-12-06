@@ -1,6 +1,8 @@
 //! Original bounded software reference backend, not a D3D12 device or GPU driver.
 #[path="software_3d.rs"]
 pub mod depth;
+#[path="software_texture.rs"]
+pub mod texture;
 pub const SIDE:usize=32;
 pub const PIXELS:usize=SIDE*SIDE;
 const SLOTS:usize=4;
@@ -9,7 +11,7 @@ const MAX_COMMANDS:usize=16;
 pub enum Error{Invalid,Capacity,Handle,State,Fence}
 type Result<T>=core::result::Result<T,Error>;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum State{CopyDest,CopySource,RenderTarget,Present}
+pub enum State{CopyDest,CopySource,RenderTarget,Present,ShaderRead}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Handle(u64);
 impl Handle{pub const fn from_raw(value:u64)->Self{Self(value)}pub const fn raw(self)->u64{self.0}}
@@ -34,12 +36,15 @@ pub enum Command{
     Triangle{target:Handle,vertices:[Vertex;3],shader:Shader},
     ClearDepth{target:Handle,value:u16},
     DepthTriangle{target:Handle,vertices:[depth::Vertex;3],program:depth::Program},
+    TexturedTriangle{target:Handle,texture:Handle,vertices:[texture::Vertex;3]},
 }
-pub struct Device{owner:u32,resources:[Resource;SLOTS],completed:u64}
+#[derive(Clone,Copy)]
+struct Chain{images:[Handle;2],back:usize,front:Option<usize>}
+pub struct Device{owner:u32,resources:[Resource;SLOTS],completed:u64,chain:Option<Chain>}
 impl Device{
     pub fn new(owner:u32)->Result<Self>{
         if owner==0{return Err(Error::Invalid);}
-        Ok(Self{owner,resources:[Resource::EMPTY;SLOTS],completed:0})
+        Ok(Self{owner,resources:[Resource::EMPTY;SLOTS],completed:0,chain:None})
     }
     fn token(&self,i:usize)->Handle{
         Handle((u64::from(self.owner)<<32)|(u64::from(self.resources[i].generation)<<8)|(i as u64+1))
@@ -55,10 +60,39 @@ impl Device{
         Ok(self.token(i))
     }
     pub fn release(&mut self,h:Handle)->Result<()>{
+        if self.chain.is_some_and(|c|c.images.contains(&h)){return Err(Error::State);}
         let i=self.index(h)?;self.resources[i].pixels.fill(0);self.resources[i].depth.fill(u16::MAX);self.resources[i].state=None;Ok(())
     }
+    pub fn upload(&mut self,h:Handle,pixels:&[u32;PIXELS])->Result<()>{
+        let i=self.index(h)?;
+        if self.resources[i].state!=Some(State::CopyDest){return Err(Error::State);}
+        if pixels.iter().any(|&p|p>0xffffff){return Err(Error::Invalid);}
+        self.resources[i].pixels=*pixels;Ok(())
+    }
+    pub fn create_chain(&mut self)->Result<()>{
+        if self.chain.is_some(){return Err(Error::State);}
+        if self.resources.iter().filter(|r|r.state.is_none()&&r.generation<0xffffff).count()<2{return Err(Error::Capacity);}
+        let a=self.allocate(State::RenderTarget)?;let b=self.allocate(State::RenderTarget)?;
+        self.chain=Some(Chain{images:[a,b],back:0,front:None});Ok(())
+    }
+    pub fn back(&self)->Option<Handle>{self.chain.map(|c|c.images[c.back])}
+    pub fn front(&self)->Option<Handle>{self.chain.and_then(|c|c.front.map(|i|c.images[i]))}
+    pub fn flip(&mut self,fence:u64)->Result<()>{
+        let mut c=self.chain.ok_or(Error::State)?;
+        if fence==0||fence!=self.completed{return Err(Error::Fence);}
+        let h=c.images[c.back];self.present(h)?;
+        let next=1-c.back;
+        let i=self.index(c.images[next])?;
+        if self.resources[i].state!=Some(if c.front.is_some(){State::Present}else{State::RenderTarget}){return Err(Error::State);}
+        self.resources[i].state=Some(State::RenderTarget);self.resources[i].pixels.fill(0);self.resources[i].depth.fill(u16::MAX);
+        c.front=Some(c.back);c.back=next;self.chain=Some(c);Ok(())
+    }
+    pub fn destroy_chain(&mut self)->Result<()>{
+        let c=self.chain.take().ok_or(Error::State)?;
+        self.release(c.images[0])?;self.release(c.images[1])?;Ok(())
+    }
     pub fn completed(&self)->u64{self.completed}
-    pub fn clear(&mut self){for r in &mut self.resources{r.pixels.fill(0);r.depth.fill(u16::MAX);r.state=None;}}
+    pub fn clear(&mut self){self.chain=None;for r in &mut self.resources{r.pixels.fill(0);r.depth.fill(u16::MAX);r.state=None;}}
     pub fn empty(&self)->bool{self.resources.iter().all(|r|r.state.is_none())}
     pub fn present(&self,h:Handle)->Result<&[u32;PIXELS]>{
         let i=self.index(h)?;
@@ -71,6 +105,8 @@ impl Device{
         let mut states=core::array::from_fn::<Option<State>,SLOTS,_>(|i|self.resources[i].state);
         // Complete preflight before any resource or fence changes.
         for &cmd in commands{
+            let target=match cmd{Command::Barrier{resource,..}=>resource,Command::Clear{target,..}|Command::Copy{target,..}|Command::Triangle{target,..}|Command::ClearDepth{target,..}|Command::DepthTriangle{target,..}|Command::TexturedTriangle{target,..}=>target};
+            if self.front()==Some(target){return Err(Error::State);}
             match cmd{
                 Command::Barrier{resource,from,to}=>{
                     let i=self.index(resource)?;
@@ -84,6 +120,11 @@ impl Device{
                 Command::Copy{source,target}=>{
                     let s=self.index(source)?;let t=self.index(target)?;
                     if s==t||states[s]!=Some(State::CopySource)||states[t]!=Some(State::CopyDest){return Err(Error::State);}
+                }
+                Command::TexturedTriangle{target,texture,vertices}=>{
+                    let t=self.index(target)?;let s=self.index(texture)?;
+                    if t==s||states[t]!=Some(State::RenderTarget)||states[s]!=Some(State::ShaderRead){return Err(Error::State);}
+                    if !texture::valid(vertices){return Err(Error::Invalid);}
                 }
                 Command::ClearDepth{target,..}=>{if states[self.index(target)?]!=Some(State::RenderTarget){return Err(Error::State);}}
                 Command::DepthTriangle{target,vertices,..}=>{
@@ -103,6 +144,10 @@ impl Device{
                 Command::Copy{source,target}=>{
                     let s=self.index(source).unwrap();let t=self.index(target).unwrap();
                     let pixels=self.resources[s].pixels;self.resources[t].pixels=pixels;
+                }
+                Command::TexturedTriangle{target,texture,vertices}=>{
+                    let s=self.index(texture).unwrap();let t=self.index(target).unwrap();let tex=self.resources[s].pixels;
+                    let r=&mut self.resources[t];texture::raster(&mut r.pixels,&mut r.depth,&tex,vertices);
                 }
                 Command::ClearDepth{target,value}=>{let i=self.index(target).unwrap();self.resources[i].depth.fill(value);}
                 Command::DepthTriangle{target,vertices,program}=>{let i=self.index(target).unwrap();let r=&mut self.resources[i];depth::raster(&mut r.pixels,&mut r.depth,vertices,program);}
@@ -170,9 +215,35 @@ pub fn qualification_depth()->Result<[u32;PIXELS]>{
     if fresh==h||d.resources[0].depth.iter().any(|&z|z!=u16::MAX){return Err(Error::Invalid);}
     Ok(pixels)
 }
+pub fn qualification_pipeline()->Result<[u32;PIXELS]>{
+    use Command::*;use State::*;
+    let mut d=Device::new(7)?;
+    let tex=d.allocate(CopyDest)?;
+    let pixels=core::array::from_fn(|i|(i%32)as u32|(((i/32)as u32)<<8)|0x800000);
+    d.upload(tex,&pixels)?;
+    d.create_chain()?;
+    let first=d.back().ok_or(Error::State)?;
+    if d.front().is_some()||d.flip(0)!=Err(Error::Fence)||d.release(first)!=Err(Error::State){return Err(Error::Invalid);}
+    d.submit(1,&[Barrier{resource:tex,from:CopyDest,to:ShaderRead},Clear{target:first,color:0x201008},
+        TexturedTriangle{target:first,texture:tex,vertices:texture::vertices()},Barrier{resource:first,from:RenderTarget,to:Present}])?;
+    d.flip(1)?;
+    if d.front()!=Some(first)||d.submit(2,&[Barrier{resource:first,from:Present,to:RenderTarget}])!=Err(Error::State){return Err(Error::Invalid);}
+    let image=*d.present(first)?;
+    for y in 0..SIDE{for x in 0..SIDE{if image[y*SIDE+x]!=texture::expected(x,y){return Err(Error::Invalid);}}}
+    let second=d.back().ok_or(Error::State)?;
+    if first==second||d.flip(1)!=Err(Error::State){return Err(Error::Invalid);}
+    d.submit(2,&[Clear{target:second,color:0xff00},Barrier{resource:second,from:RenderTarget,to:Present}])?;
+    if d.present(first)?!=&image{return Err(Error::Invalid);}
+    d.flip(2)?;
+    if d.front()!=Some(second)||d.back()!=Some(first)||d.present(first)!=Err(Error::State)||d.present(second)?.iter().any(|&p|p!=0xff00){return Err(Error::Invalid);}
+    d.destroy_chain()?;d.release(tex)?;
+    if !d.empty(){return Err(Error::Invalid);}
+    Ok(image)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn texture_swap_pipeline(){assert!(qualification_pipeline().is_ok());}
     #[test]fn depth_pipeline(){assert!(qualification_depth().is_ok());}
     #[test]fn full_reference_pipeline(){assert!(qualification().is_ok());}
     #[test]fn bounds_and_transactional_validation(){

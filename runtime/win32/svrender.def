@@ -5,3 +5,9 @@ EXPORTS
     SvReadPresent=sysvoid_SvReadPresent
     SvReleaseImage=sysvoid_SvReleaseImage
     SvCompletedFence=sysvoid_SvCompletedFence
+    SvUploadImage=sysvoid_SvUploadImage
+    SvCreateSwapChain=sysvoid_SvCreateSwapChain
+    SvBackBuffer=sysvoid_SvBackBuffer
+    SvFlip=sysvoid_SvFlip
+    SvFrontBuffer=sysvoid_SvFrontBuffer
+    SvDestroySwapChain=sysvoid_SvDestroySwapChain

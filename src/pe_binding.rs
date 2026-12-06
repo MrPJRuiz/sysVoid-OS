@@ -33,7 +33,7 @@ impl Library {
         match self {
             Self::Fixture => true,
             Self::Dxgi => matches!(symbol,pe_imports::Symbol::Name{name,..} if matches!(name,b"CreateDXGIFactory"|b"CreateDXGIFactory1")),
-            Self::SvRender => matches!(symbol,pe_imports::Symbol::Name{name,..} if [b"SvCreateImage".as_slice(),b"SvSubmit",b"SvReadPresent",b"SvReleaseImage",b"SvCompletedFence"].contains(&name)),
+            Self::SvRender => matches!(symbol,pe_imports::Symbol::Name{name,..} if [b"SvCreateImage".as_slice(),b"SvSubmit",b"SvReadPresent",b"SvReleaseImage",b"SvCompletedFence",b"SvUploadImage",b"SvCreateSwapChain",b"SvBackBuffer",b"SvFlip",b"SvFrontBuffer",b"SvDestroySwapChain"].contains(&name)),
             Self::D3d12 => matches!(symbol,pe_imports::Symbol::Name{name,..} if name==b"D3D12CreateDevice"),
             Self::Gdi32 => match symbol {
                 pe_imports::Symbol::Name {name,..} => [b"CreateCompatibleDC".as_slice(), b"CreateCompatibleBitmap", b"SelectObject", b"SetPixel", b"GetPixel", b"BitBlt", b"DeleteObject", b"DeleteDC"].contains(&name),
