@@ -1108,7 +1108,8 @@ fn verify_win32_memory(
             }
         }
         for task in [&mut first, &mut second] {
-            if task.pages.copy_from_user(WIN32_HEAP, &mut [0u8; 4])
+            if !task.pages.win32_heap_empty()
+                || task.pages.copy_from_user(WIN32_HEAP, &mut [0u8; 4])
                 || task.pages.copy_to_user(WIN32_HEAP, b"X") {
                 return Err(&b"Win32 released heap remained mapped"[..]);
             }
