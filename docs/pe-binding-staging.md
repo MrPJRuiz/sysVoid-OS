@@ -2,7 +2,7 @@
 
 **Status: uncompiled draft, not a kernel feature.**
 
-`src/pe_binding.rs` extends the existing read-only import/export inspection with an opt-in hosted unit-test experiment. It takes the explicitly selected original `SysVoidFixture.dll` bytes and the original EXE bytes, validates the two hypothetical nonoverlapping image ranges inside the current user aperture, resolves named and ordinal code exports, and stages the executable into a caller-owned data buffer with the validated 64-bit IAT slots replaced. This module is included only in the hosted test harness. It is not linked into the kernel or the ordinary inspector.
+`src/pe_binding.rs` extends the existing read-only import/export inspection with an opt-in hosted unit-test experiment. It takes the explicitly selected original `SysVoidFixture.dll` bytes and the original EXE bytes, validates the two hypothetical nonoverlapping image ranges inside the current user aperture, resolves named and ordinal code exports, and stages both images into caller-owned data buffers with the validated 64-bit IAT slots replaced in the executable. Both destination sizes and all symbol lookups must pass before either buffer changes. The DLL is staged without modification. This module is included only in the hosted test harness. It is not linked into the kernel or the ordinary inspector.
 
 The experiment accepts one fixture DLL basename, case-insensitively, with no DLL entry point or dependency directories. An embedded name does not establish trust. No DLL file search, module authentication, relocation, mapping, code execution, initialization, TLS, data exports, forwarders, runtime API, or general importing executable is supported. The output must not be mapped or executed. Existing execution-plan rejection is unchanged.
 
@@ -15,7 +15,7 @@ source .test-tools/env.sh
 uv run --no-project python scripts/check_pe.py
 ```
 
-The draft tests cover the two original named/ordinal imports and refusal of invalid module input, overlapping ranges and unaligned addresses without output mutation. The fixture headers were checked separately: imports.exe has import and IAT directories only; exports.dll has an export directory only and a zero entry RVA. The Rust tests have not been executed in the editing session. Before merging, extend refusal cases for missing symbols, data/forwarded exports, wrong identity, invalid output size, and compare all non-IAT staged bytes against the unbound image. Run existing host and native smoke regressions in the pinned environment.
+The draft tests cover full-image byte equality except for the two IAT entries, DLL staging equality, invalid module input, overlapping or invalid ranges, buffer-size mismatches, wrong module identity, missing ordinals, data exports, and forwarders. Rejected inputs must leave both buffers unchanged, including a failure on the second import after a successful first lookup. The fixture headers were checked separately: imports.exe has import and IAT directories only; exports.dll has an export directory only and a zero entry RVA. The Rust tests have not been executed in the editing session. A branch-scoped GitHub Actions workflow now runs the existing hosted qualification script with the repository-pinned Rust toolchain. Before merging, require a successful hosted run, then run native smoke regressions in the pinned environment. No mapping or execution is enabled by these changes.
 
 ## Subsequent gates
 
