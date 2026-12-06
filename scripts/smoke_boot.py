@@ -46,7 +46,7 @@ JOURNAL_PUBLISH_FAILURES = {
 }
 FILE_RECOVERY_MODES = ("file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption", "file-syscalls-invalid-recovery-preemption", "file-syscalls-divide-recovery-preemption")
 FILE_CALL_MODES = (*FILE_RECOVERY_MODES,"file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
-MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", *FILE_CALL_MODES)
+MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
@@ -228,7 +228,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn", "win32-install", "win32-dynamic"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn", "win32-install", "win32-dynamic", "win32-user32"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -286,7 +286,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                     and b"task 0x0000000000004702 exited with status=0x0000000000004702" in output):
                                                     if mode == "win32-write":
                                                         return "Win32 private file creation and writing persisted on NVMe; isolation, remount and teardown passed"
-                                                    if (mode in ("win32-registry-disk", "win32-install", "win32-dynamic")
+                                                    if (mode in ("win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32")
                                                         and b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed" in output
                                                         and b"sysVoid: registry session checkpoint replaced existing hives; invalid update preserved old snapshot" in output
                                                         and b"sysVoid: registry snapshots persisted on NVMe; fresh cache remount and PE restoration verified" in output
@@ -305,7 +305,12 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                             if (b"sysVoid: runtime DLL mapping named export calls reference counts and unload verified; frames reclaimed" in output
                                                                 and b"task 0x0000000000004b01 exited with status=0x0000000000004b01" in output
                                                                 and b"task 0x0000000000004b02 exited with status=0x0000000000004b02" in output):
-                                                                return "runtime DLL mapping and unloading passed with persistent package and registry gates"
+                                                                if mode == "win32-dynamic":
+                                                                    return "runtime DLL mapping and unloading passed with persistent package and registry gates"
+                                                                if (b"sysVoid: original User32 window objects titles visibility geometry and ownership verified; frames reclaimed" in output
+                                                                    and b"task 0x0000000000004c01 exited with status=0x0000000000004c01" in output
+                                                                    and b"task 0x0000000000004c02 exited with status=0x0000000000004c02" in output):
+                                                                    return "User32 window objects passed with preceding native compatibility and disk gates"
             elif mode == "pe-relocation":
                 marker = b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified"
                 if marker in output and PE_EXECUTED in output and PE_RECLAIMED in output:
@@ -847,7 +852,7 @@ def smoke(
                             if outside_root_digest(work / "nvme.img") != outside_digest:
                                 raise SystemExit("Filesystem operations changed sectors outside the root partition")
                             verify_ext4_write(work, b"")
-                            if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic"):
+                            if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32"):
                                 partition = work / "ext4-after.img"
                                 extracted = work / "win32-readme.txt"
                                 subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/readme.txt {extracted}", str(partition)], check=True)
@@ -857,7 +862,7 @@ def smoke(
                                     metadata = subprocess.check_output([ext4_tool("debugfs"), "-R", f'stat "/win32/{name}"', str(partition)])
                                     if b"Type: directory" not in metadata or b"Mode:  0755" not in metadata:
                                         raise SystemExit(f"C drive directory missing or wrong mode: {name}")
-                            if mode in ("win32-write", "win32-registry-disk", "win32-install", "win32-dynamic"):
+                            if mode in ("win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32"):
                                 for user, pid in ((1, 0x4701), (2, 0x4702)):
                                     extracted = work / f"win32-user{user}.bin"
                                     subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/users/user{user}/app/data.bin {extracted}", str(partition)], check=True)
@@ -879,7 +884,7 @@ def smoke(
                                     expected += struct.pack("<HHIH", 2, 3, 4, 4) + b"pid" + struct.pack("<I",0x4801+i)
                                     if raw[24:] != expected:
                                         raise SystemExit("registry snapshot persisted wrong content")
-                            if mode in ("win32-install", "win32-dynamic"):
+                            if mode in ("win32-install", "win32-dynamic", "win32-user32"):
                                 for name in ("parent", "child"):
                                     extracted = work / f"installed-{name}.exe"
                                     path = f"/win32/program files/sysvoid/{name}.exe"
@@ -946,6 +951,7 @@ def main() -> None:
     expectation.add_argument("--expect-win32-registry", dest="mode", action="store_const", const="win32-registry")
     expectation.add_argument("--expect-win32-write", dest="mode", action="store_const", const="win32-write")
     expectation.add_argument("--expect-win32-disk", dest="mode", action="store_const", const="win32-disk")
+    expectation.add_argument("--expect-win32-user32", dest="mode", action="store_const", const="win32-user32")
     expectation.add_argument("--expect-win32-dynamic", dest="mode", action="store_const", const="win32-dynamic")
     expectation.add_argument("--expect-win32-install", dest="mode", action="store_const", const="win32-install")
     expectation.add_argument("--expect-win32-spawn", dest="mode", action="store_const", const="win32-spawn")

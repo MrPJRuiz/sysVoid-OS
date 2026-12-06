@@ -1,0 +1,10 @@
+LIBRARY User32.dll
+EXPORTS
+    CreateWindowExW=sysvoid_CreateWindowExW
+    DestroyWindow=sysvoid_DestroyWindow
+    IsWindow=sysvoid_IsWindow
+    SetWindowTextW=sysvoid_SetWindowTextW
+    GetWindowTextW=sysvoid_GetWindowTextW
+    GetClientRect=sysvoid_GetClientRect
+    ShowWindow=sysvoid_ShowWindow
+    IsWindowVisible=sysvoid_IsWindowVisible

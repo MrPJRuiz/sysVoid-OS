@@ -9,6 +9,7 @@ pub enum Library {
     Kernel32,
     Ntdll,
     Advapi32,
+    User32,
 }
 impl Library {
     pub(crate) fn name(self) -> &'static [u8] {
@@ -17,11 +18,16 @@ impl Library {
             Self::Kernel32 => b"Kernel32.dll",
             Self::Ntdll => b"ntdll.dll",
             Self::Advapi32 => b"Advapi32.dll",
+            Self::User32 => b"User32.dll",
         }
     }
     pub(crate) fn permits(self, symbol: pe_imports::Symbol<'_>) -> bool {
         match self {
             Self::Fixture => true,
+            Self::User32 => match symbol {
+                pe_imports::Symbol::Name {name,..} => [b"CreateWindowExW".as_slice(), b"DestroyWindow", b"IsWindow", b"SetWindowTextW", b"GetWindowTextW", b"GetClientRect", b"ShowWindow", b"IsWindowVisible"].contains(&name),
+                _=>false,
+            },
             Self::Advapi32 => match symbol {
                 pe_imports::Symbol::Name { name, .. } =>
                     [b"RegCreateKeyExW".as_slice(), b"RegOpenKeyExW", b"RegSetValueExW", b"RegQueryValueExW", b"RegCloseKey", b"RegDeleteValueW", b"RegEnumValueW", b"RegEnumKeyExW", b"RegDeleteKeyW"].contains(&name),
