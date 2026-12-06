@@ -156,6 +156,8 @@ mod win32_dxgi;
 mod software_gpu;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
 mod software_gpu_calls;
+#[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
+mod graphics_inventory;
 #[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
 mod pe_gui_process;
 #[cfg(all(feature = "win32-desktop-self-test", not(feature = "exception-self-test")))]
@@ -198,6 +200,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
             let mut context = KernelContext {
                 memory_map,
                 framebuffer,
+                #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+                graphics: _inventory.graphics,
                 #[cfg(feature = "nvme-self-test")]
                 nvme_bar: _inventory.qemu_nvme_bar,
                 #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
@@ -217,6 +221,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
 struct KernelContext {
     memory_map: uefi::MemoryMap,
     framebuffer: Option<framebuffer::Framebuffer>,
+    #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+    graphics: graphics_inventory::Catalog,
     #[cfg(feature = "nvme-self-test")]
     nvme_bar: Option<usize>,
     #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
@@ -230,6 +236,8 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
     kernel_main(
         context.memory_map,
         context.framebuffer,
+        #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+        context.graphics,
         #[cfg(feature = "nvme-self-test")]
         context.nvme_bar,
         #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
@@ -242,6 +250,8 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
 fn kernel_main(
     memory_map: uefi::MemoryMap,
     #[allow(unused_mut)] mut framebuffer: Option<framebuffer::Framebuffer>,
+    #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+    graphics: graphics_inventory::Catalog,
     #[cfg(feature = "nvme-self-test")] nvme_bar: Option<usize>,
     #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
     xhci_bar: Option<(usize, u32)>,
@@ -302,6 +312,13 @@ fn kernel_main(
     }
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
     {
+        use graphics_inventory::{Driver,Family};
+        if !graphics.complete()||!graphics.iter().any(|a|a.family()==Family::QemuDisplay)
+            ||graphics.iter().any(|a|a.driver()!=Driver::Unbound)
+            ||graphics.software_driver()!=Driver::SoftwareReference{
+            serial::write(b"sysVoid: graphics hardware inventory qualification refused\r\n");halt();
+        }
+        serial::write(b"sysVoid: read-only PCI graphics catalog survived firmware handoff; physical acceleration remains unbound\r\n");
         let result=software_gpu::qualification().ok().and_then(|pixels|{
             if framebuffer.as_mut().is_some_and(|display|display.present_reference(&pixels)){Some(())}else{None}
         });

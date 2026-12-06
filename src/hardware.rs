@@ -19,15 +19,17 @@ struct PciIo {
     read_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *mut c_void) -> Status,
     #[cfg(feature = "nvme-self-test")]
     write_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *const c_void) -> Status,
-    #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+    #[cfg(all(any(feature = "usb-input-self-test",feature = "win32-render-self-test"), not(feature = "exception-self-test")))]
     after_config: [usize; 6],
-    #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
+    #[cfg(all(any(feature = "usb-input-self-test",feature = "win32-render-self-test"), not(feature = "exception-self-test")))]
     get_location:
         extern "efiapi" fn(*mut Self, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
 }
 
 #[derive(Default)]
 pub struct Inventory {
+    #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+    pub graphics:crate::graphics_inventory::Catalog,
     #[cfg(feature = "nvme-self-test")]
     pub qemu_nvme_bar: Option<usize>,
     #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
@@ -44,6 +46,8 @@ pub unsafe fn report(services: *const BootServices) -> Inventory {
         ((*services).locate_handle_buffer)(2, &PCI_IO, null_mut(), &mut count, &mut handles)
     };
     if status != 0 || handles.is_null() {
+        #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+        inventory.graphics.mark_incomplete();
         serial::write(b"sysVoid: firmware PCI inventory unavailable\r\n");
         return inventory;
     }
@@ -67,6 +71,16 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
         return;
     }
     let class = config[2] >> 16;
+    #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+    if (0x0300..=0x03ff).contains(&class){
+        let (mut segment,mut bus,mut device,mut function)=(0,0,0,0);
+        if unsafe{((*pci).get_location)(pci,&mut segment,&mut bus,&mut device,&mut function)}==0{
+            if let Some(adapter)=crate::graphics_inventory::Address::checked(segment,bus,device,function)
+                .and_then(|address|crate::graphics_inventory::Adapter::from_config(address,config)){
+                _inventory.graphics.record(adapter);
+            }else{_inventory.graphics.mark_incomplete();}
+        }else{_inventory.graphics.mark_incomplete();}
+    }
     #[cfg(feature = "nvme-self-test")]
     if class == 0x0108 && config[0] == 0x0010_1b36 && _inventory.qemu_nvme_bar.is_none() {
         _inventory.qemu_nvme_bar = unsafe { prepare_qemu_nvme(pci, config[1] as u16) };

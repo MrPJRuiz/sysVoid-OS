@@ -94,8 +94,8 @@ sysvoid_dxgi_entry:
     call qword ptr [rax+16]
     test eax,eax
     jnz 9f
-    // Legacy factory entry point also returns the restricted base interface.
-    lea rcx,[rip+factory_iid]
+    // Legacy factory entry point requests the restricted base interface.
+    lea rcx,[rip+base_factory_iid]
     lea rdx,[rsp+40]
     call qword ptr [rip+__imp_CreateDXGIFactory]
     test eax,eax
@@ -112,6 +112,8 @@ sysvoid_dxgi_entry:
 .p2align 3
 factory_iid:
     .byte 0x78,0xae,0x0a,0x77,0x6f,0xf2,0xba,0x4d,0xa8,0x29,0x25,0x3c,0x83,0xd1,0xb3,0x87
+base_factory_iid:
+    .byte 0xec,0x66,0x71,0x7b,0xc7,0x21,0xae,0x44,0xb2,0x1a,0xc9,0xae,0x32,0x1a,0xe3,0x69
 unknown_iid:
     .byte 0,0,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46
 bad_iid:

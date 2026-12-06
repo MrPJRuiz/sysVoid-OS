@@ -113,6 +113,9 @@ mod tests{
         let mut m=Memory([0;1024]);m.0[16..32].copy_from_slice(&FACTORY1);
         let mut d=Dxgi::new(64,128);let mut peer=Dxgi::new(64,128);
         assert_eq!(d.call(&mut m,86,[16,128,64,0,0]),OK);
+        m.0[32..48].copy_from_slice(&OBJECT);
+        assert_eq!(d.call(&mut m,87,[64,32,144,0,0]),OK);
+        assert_eq!(d.call(&mut m,89,[64,0,0,0,0]),1);
         assert_eq!(peer.call(&mut m,88,[64,0,0,0,0]),0);
         assert_eq!(d.call(&mut m,90,[64,1,136,72,0]),NOT_FOUND);
         assert_eq!(d.call(&mut m,90,[64,0,136,72,0]),OK);

@@ -396,6 +396,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                             if mode=="win32-dxgi":
                                                                                 return "DXGI COM software enumeration and D3D12 capability rejection passed with previous disk gates"
                                                                             if (b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP" in output
+                                                                                and b"sysVoid: read-only PCI graphics catalog survived firmware handoff; physical acceleration remains unbound" in output
                                                                                 and b"sysVoid: two isolated PE tasks used private software render ABI with checked command submission pixel readback and cleanup verified" in output
                                                                                 and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5201,0x5202))):
                                                                                 return "protected software reference rendering pipeline and framebuffer verified"
