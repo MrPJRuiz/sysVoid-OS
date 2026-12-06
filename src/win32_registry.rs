@@ -221,6 +221,10 @@ impl Hive {
     }
 }
 
+#[path = "win32_registry_snapshot.rs"]
+mod snapshot;
+pub use snapshot::{SnapshotError, MAX_SNAPSHOT};
+
 #[cfg(test)]
 mod tests {
     use super::*;
