@@ -291,6 +291,9 @@ impl Hive {
 mod snapshot;
 pub use snapshot::{SnapshotError, MAX_SNAPSHOT};
 
+#[path = "registry_editor.rs"]
+pub mod editor;
+
 #[cfg(test)]
 mod tests {
     use super::*;
