@@ -152,6 +152,10 @@ mod win32_user32;
 mod win32_gdi32;
 #[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
 mod pe_gui_process;
+#[cfg(all(feature = "win32-desktop-self-test", not(feature = "exception-self-test")))]
+mod desktop_apps;
+#[cfg(all(feature = "win32-desktop-self-test", not(feature = "exception-self-test")))]
+mod desktop_package;
 #[cfg(all(feature = "win32-compositor-self-test", not(feature = "exception-self-test")))]
 mod win32_compositor;
 #[cfg(all(any(feature = "win32-registry-self-test", feature = "registry-editor-preview"), not(feature = "exception-self-test")))]
@@ -290,7 +294,7 @@ fn kernel_main(
         serial::write(error);
         halt();
     }
-    #[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
+    #[cfg(all(feature = "win32-present-self-test", not(feature = "win32-desktop-self-test"), not(feature = "exception-self-test")))]
     {
         let result=framebuffer.as_mut().ok_or(&b"GOP unavailable for presentation test"[..])
             .and_then(|display|{

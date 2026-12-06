@@ -516,6 +516,21 @@ impl<'a, 's, 'd, D: Device> Service<'a, 's, 'd, D> {
         crate::win32_registry_storage::publish_account(self.mount,uid,bytes,now)?;
         self.mount.sync_registry()
     }
+    #[cfg(feature = "win32-desktop-self-test")]
+    pub(crate) fn gui_status(&mut self,session:&Session)->Result<bool>{
+        let creds=self.credentials(session)?;
+        crate::desktop_package::status(self.mount,&creds)
+    }
+    #[cfg(feature = "win32-desktop-self-test")]
+    pub(crate) fn gui_install(&mut self,session:&Session,now:u32)->Result<()>{
+        self.admin(session)?;
+        crate::desktop_package::install(self.mount,now)
+    }
+    #[cfg(feature = "win32-desktop-self-test")]
+    pub(crate) fn gui_load(&mut self,session:&Session,out:&mut [u8;crate::desktop_package::MAX])->Result<usize>{
+        let creds=self.credentials(session)?;
+        crate::desktop_package::load(self.mount,&creds,out)
+    }
     /// Trusted graphical services borrow only the live user's permission gate.
     pub fn with_access<T>(
         &mut self,

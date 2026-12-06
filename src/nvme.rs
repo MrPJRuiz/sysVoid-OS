@@ -1394,9 +1394,9 @@ fn verify_file_calls(
     _display: Option<crate::framebuffer::Framebuffer>,
     #[cfg(feature = "usb-input-self-test")] input: Option<crate::usb::Controller>,
 ) -> Result<(), &'static [u8]> {
-    #[cfg(feature = "win32-disk-self-test")]
+    #[cfg(all(feature = "win32-disk-self-test", not(feature = "win32-desktop-self-test")))]
     return verify_win32_disk(io, root, partitions, trim_limit, frames, timer);
-    #[cfg(not(feature = "win32-disk-self-test"))]
+    #[cfg(any(not(feature = "win32-disk-self-test"), feature = "win32-desktop-self-test"))]
     {
     let scratch = write_fixture_partition(partitions)?;
     check_scratch(io, scratch, &[0x69; 512])?;

@@ -5,6 +5,8 @@ pub enum App {
     Files,
     Settings,
     Diagnostics,
+    #[cfg(feature = "win32-desktop-self-test")]
+    WindowsApps,
     #[cfg(feature = "registry-editor-preview")]
     Registry,
 }
@@ -29,6 +31,8 @@ const APPS: &[Entry] = &[
         name: b"Session Diagnostics",
         detail: b"Check your session and storage",
     },
+    #[cfg(feature = "win32-desktop-self-test")]
+    Entry {app:App::WindowsApps,name:b"Windows Applications",detail:b"Install and launch trusted local PE apps"},
     #[cfg(feature = "registry-editor-preview")]
     Entry {app:App::Registry,name:b"Registry Editor",detail:b"Browse and edit your private settings"},
 ];
@@ -83,8 +87,8 @@ impl Menu {
             Key::Applications | Key::Escape | Key::Focus(299) => return Action::Close,
             Key::Focus(203) => return Action::SignOut,
             Key::Focus(204) => return Action::Lock,
-            Key::Focus(i) if (200..203).contains(&i) || (cfg!(feature = "registry-editor-preview") && i==205) => {
-                let row = if i==205 {3}else{i-200};
+            Key::Focus(i) if (200..203).contains(&i) || (i>=205 && i<202+APPS.len()) => {
+                let row = if i>=205 {i-202}else{i-200};
                 if row < count {
                     return Action::Launch(APPS[rows[row]].app);
                 }
@@ -160,19 +164,19 @@ impl Menu {
         if w < 1920 || h < 1080 {
             return None;
         }
-        let top = h - if cfg!(feature = "registry-editor-preview") {735}else{650};
+        let top = h - (650+(APPS.len()-3)*85);
         let (_, count) = self.matches();
-        if (24..764).contains(&x) && (top..top + if cfg!(feature = "registry-editor-preview") {645}else{560}).contains(&y) {
+        if (24..764).contains(&x) && (top..top + 560+(APPS.len()-3)*85).contains(&y) {
             if (54..734).contains(&x) {
                 for i in 0..count {
                     if (top + 150 + i * 85..top + 220 + i * 85).contains(&y) {
-                        return Some(Key::Focus(if i==3 {205}else{200+i}));
+                        return Some(Key::Focus(if i>=3 {202+i}else{200+i}));
                     }
                 }
-                if (top + if cfg!(feature = "registry-editor-preview") {480}else{395}..top + if cfg!(feature = "registry-editor-preview") {530}else{445}).contains(&y) {
+                if (top + 395+(APPS.len()-3)*85..top + 445+(APPS.len()-3)*85).contains(&y) {
                     return Some(Key::Focus(204));
                 }
-                if (top + if cfg!(feature = "registry-editor-preview") {555}else{470}..top + if cfg!(feature = "registry-editor-preview") {605}else{520}).contains(&y) {
+                if (top + 470+(APPS.len()-3)*85..top + 520+(APPS.len()-3)*85).contains(&y) {
                     return Some(Key::Focus(203));
                 }
             }
@@ -183,9 +187,9 @@ impl Menu {
     pub fn render(&self, c: &mut impl Canvas) {
         use crate::ui;
         let (_, h) = c.size();
-        let top = h - if cfg!(feature = "registry-editor-preview") {735}else{650};
-        ui::rounded(c, 24, top + 8, 740, if cfg!(feature = "registry-editor-preview") {645}else{560}, 18, [47, 64, 66]);
-        ui::rounded(c, 24, top, 740, if cfg!(feature = "registry-editor-preview") {645}else{560}, 18, ui::PAPER);
+        let top = h - (650+(APPS.len()-3)*85);
+        ui::rounded(c, 24, top + 8, 740, 560+(APPS.len()-3)*85, 18, [47, 64, 66]);
+        ui::rounded(c, 24, top, 740, 560+(APPS.len()-3)*85, 18, ui::PAPER);
         ui::label(c, 54, top + 23, b"Applications", 28, ui::INK, 650);
         ui::rounded(c, 54, top + 75, 680, 55, 10, ui::SIDE);
         ui::label(
@@ -237,11 +241,11 @@ impl Menu {
                 620,
             );
         }
-        ui::button(c, 54, top + if cfg!(feature = "registry-editor-preview") {480}else{395}, 680, b"Lock", self.focus == Focus::Lock);
+        ui::button(c, 54, top + 395+(APPS.len()-3)*85, 680, b"Lock", self.focus == Focus::Lock);
         ui::button(
             c,
             54,
-            top + if cfg!(feature = "registry-editor-preview") {555}else{470},
+            top + 470+(APPS.len()-3)*85,
             680,
             b"Sign out",
             self.focus == Focus::SignOut,
@@ -275,7 +279,7 @@ mod tests {
     #[test]
     fn hit_testing_follows_filtered_rows_and_dismisses_outside_clicks() {
         let mut m = Menu::new();
-        assert_eq!(m.hit(100, if cfg!(feature = "registry-editor-preview") {515}else{600}, 1920, 1080), Some(Key::Focus(200)));
+        assert_eq!(m.hit(100, 600-(APPS.len()-3)*85, 1920, 1080), Some(Key::Focus(200)));
         for b in b"diagnostics" {
             m.input(Key::Text(*b));
         }

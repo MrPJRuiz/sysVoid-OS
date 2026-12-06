@@ -88,7 +88,7 @@ impl<'s, 'd, D: Device> Mount<'s, 'd, D> {
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
-    #[cfg(feature = "registry-editor-preview")]
+    #[cfg(any(feature = "registry-editor-preview",feature = "win32-desktop-self-test"))]
     pub(crate) fn sync_registry(&mut self) -> Result<()> {
         if self.read_only {return Err(b"registry mount is read-only");}
         self.fs.sync()

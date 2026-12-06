@@ -16,6 +16,8 @@ pub enum Action {
     Files,
     Bin,
     Settings,
+    #[cfg(feature = "win32-desktop-self-test")]
+    WindowsApps,
     #[cfg(feature = "registry-editor-preview")]
     Registry,
     Repaint,
@@ -71,6 +73,8 @@ impl Desktop {
                         App::Diagnostics => 0,
                         App::Files => 1,
                         App::Settings => 2,
+                        #[cfg(feature = "win32-desktop-self-test")]
+                        App::WindowsApps=>2,
                         #[cfg(feature = "registry-editor-preview")]
                         App::Registry => 2,
                     };
@@ -81,6 +85,8 @@ impl Desktop {
                         }
                         App::Files => Action::Files,
                         App::Settings => Action::Settings,
+                        #[cfg(feature = "win32-desktop-self-test")]
+                        App::WindowsApps=>Action::WindowsApps,
                         #[cfg(feature = "registry-editor-preview")]
                         App::Registry => Action::Registry,
                     }

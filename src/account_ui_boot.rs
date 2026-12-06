@@ -645,6 +645,60 @@ pub fn run<D: Device>(
                         pointer.show(display);
                         continue;
                     }
+                    #[cfg(all(feature = "win32-desktop-self-test",not(feature = "usb-input-self-test")))]
+                    crate::desktop::Action::WindowsApps => {
+                        // Keyboard-only development shell, with one trusted
+                        // catalog entry and session-bound installation authority.
+                        let token=session.as_ref().ok_or(&b"Windows applications session missing"[..])?;
+                        let admin=authority.profile(token)?.administrator;
+                        let mut installed=authority.gui_status(token)?;
+                        let mut message:&[u8]=b"";
+                        let mut lock_requested=false;
+                        serial::write(b"sysVoid: desktop Windows Applications manager opened\r\n");
+                        loop{
+                            crate::desktop_apps::render(display,installed,admin,message);
+                            let k=loop{if let Some(k)=keyboard.poll(){break k;}core::hint::spin_loop();};
+                            use crate::desktop_apps::Action as A;
+                            match crate::desktop_apps::action(k,installed,admin){
+                                A::Close=>break,
+                                A::Lock=>{lock_requested=true;break;}
+                                A::Install=>{
+                                    if authority.gui_install(token,now).is_ok(){
+                                        installed=authority.gui_status(token)?;
+                                        message=b"Trusted package installed";
+                                        serial::write(b"sysVoid: desktop GUI package installed by authenticated administrator\r\n");
+                                    }else{message=b"Installation refused";}
+                                }
+                                A::Launch=>{
+                                    let mut bytes=[0;crate::desktop_package::MAX];
+                                    let n=authority.gui_load(token,&mut bytes)?;
+                                    let id=next_task;
+                                    next_task=next_task.checked_add(1).ok_or(&b"GUI task IDs exhausted"[..])?;
+                                    authority.credentials(token)?;
+                                    let result=crate::userspace::run_desktop_gui(frames,timer,display,&mut keyboard,form.view().name,&bytes[..n],id);
+                                    bytes.fill(0);
+                                    match result{
+                                        Ok(lock)=>{message=b"Application closed";if lock{lock_requested=true;break;}}
+                                        Err(_)=>{message=b"Application interrupted";}
+                                    }
+                                    desktop.render(display,form.view().name);
+                                }
+                                A::None=>{}
+                            }
+                        }
+                        if lock_requested{
+                            let token=session.take().ok_or(&b"GUI lock session missing"[..])?;
+                            let profile=authority.profile(&token)?;
+                            authority.lock(&token)?;
+                            desktop.dismiss_menu();
+                            let panel=crate::account_lock::Lock::new(profile);
+                            panel.render(display);locked=Some(panel);
+                            serial::write(b"sysVoid: desktop locked; capability revoked\r\n");
+                        }else{desktop.render(display,form.view().name);}
+                        continue;
+                    }
+                    #[cfg(all(feature = "win32-desktop-self-test",feature = "usb-input-self-test"))]
+                    crate::desktop::Action::WindowsApps => {continue;}
                     crate::desktop::Action::Launch => {
                         desktop.render(display, form.view().name);
                         let interrupted = crate::desktop::launch(

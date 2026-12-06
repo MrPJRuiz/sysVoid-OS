@@ -142,3 +142,6 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-compositor-self-test --target-dir target/win32-compositor-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-compositor-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-compositor
+      - name: Build authenticated Windows Applications desktop and protected package launcher
+        run: |
+          cargo build --release --locked --offline --features win32-desktop-self-test --target-dir target/win32-desktop-native
