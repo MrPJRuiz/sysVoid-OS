@@ -127,7 +127,7 @@ mod timer;
 mod uefi;
 #[cfg(all(feature = "account-ui-self-test", not(feature = "exception-self-test")))]
 mod ui;
-#[cfg(all(any(feature = "account-ui-self-test", feature = "win32-input-self-test"), not(feature = "exception-self-test")))]
+#[cfg(all(any(feature = "account-ui-self-test", feature = "win32-input-self-test",feature = "virtio-scanout-self-test"), not(feature = "exception-self-test")))]
 mod ui_clock;
 #[cfg(all(feature = "usb-input-self-test", not(feature = "exception-self-test")))]
 mod usb;

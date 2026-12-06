@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -174,3 +174,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features virtio-gpu-self-test --target-dir target/virtio-gpu-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-gpu-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-gpu
+      - name: Verify four-page virtual GPU scanout and independent screenshot
+        run: |
+          cargo build --release --locked --offline --features virtio-scanout-self-test --target-dir target/virtio-scanout-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-scanout-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-scanout

@@ -74,30 +74,89 @@ fn command(op:u32,id:u64)->[u8;56]{
     let mut b=[0;56];b[..4].copy_from_slice(&op.to_le_bytes());b[4..8].copy_from_slice(&1u32.to_le_bytes());b[8..16].copy_from_slice(&id.to_le_bytes());b
 }
 fn word(b:&mut[u8],at:usize,value:u32){b[at..at+4].copy_from_slice(&value.to_le_bytes());}
+#[cfg(feature = "virtio-scanout-self-test")]
+fn wait_for_capture()->Result<()>{
+    // Dedicated test-only second UART. The host acknowledges only after
+    // independently verifying the selected virtio display's screenshot.
+    const PORT:u16=0x2f8;
+    fn output(port:u16,value:u8){
+        unsafe{core::arch::asm!("out dx,al",in("dx")port,in("al")value,options(nomem,nostack,preserves_flags));}
+    }
+    fn input(port:u16)->u8{
+        let value:u8;
+        unsafe{core::arch::asm!("in al,dx",in("dx")port,out("al")value,options(nomem,nostack,preserves_flags));}
+        value
+    }
+    output(PORT+1,0);output(PORT+3,0x80);output(PORT,1);output(PORT+1,0);
+    output(PORT+3,3);output(PORT+2,0xc7);output(PORT+4,3);
+    if input(PORT+5)==0xff{return Err(b"virtio screenshot acknowledgment UART absent");}
+    let clock=crate::ui_clock::Clock::new()?;
+    crate::serial::write(b"sysVoid: virtio GPU scanout ready for independent capture\r\n");
+    loop{
+        if clock.milliseconds()?>20000{return Err(b"virtio GPU screenshot acknowledgment timed out");}
+        let status=input(PORT+5);
+        if status==0xff||status&0x1e!=0{return Err(b"virtio screenshot UART error");}
+        if status&1!=0{
+            if input(PORT)==b'K'{return Ok(());}
+            return Err(b"virtio screenshot acknowledgment invalid");
+        }
+        core::hint::spin_loop();
+    }
+}
 fn run(frames:&mut FrameAllocator,t:Transport)->Result<()>{
     let mut q=Queue::new(frames,t)?;
     let pixels=crate::software_gpu::qualification().map_err(|_| &b"GPU software reference refused"[..])?;
-    let mut backing=page(frames)?;
-    let mut raw=[0;4096];
-    // B8G8R8X8_UNORM: convert the reference engine's COLORREF to BGRA bytes.
-    for (i,&c) in pixels.iter().enumerate(){raw[i*4..i*4+4].copy_from_slice(&[(c>>16)as u8,(c>>8)as u8,c as u8,255]);}
-    backing.copy_bytes(&raw);
+    // The transport probe uses one 32x32 page. The scanout probe uses
+    // four independently allocated pages, each containing 16 rows.
+    const SIDE:usize=if cfg!(feature="virtio-scanout-self-test"){64}else{32};
+    const PAGES:usize=SIDE*SIDE*4/4096;
+    let mut backing:[Option<Frame>;4]=core::array::from_fn(|_|None);
+    for (n,slot) in backing[..PAGES].iter_mut().enumerate(){
+        let mut p=page(frames)?;
+        let mut raw=[0;4096];
+        for i in 0..1024{
+            let index=n*1024+i;
+            let x=index%SIDE;let y=index/SIDE;
+            let c=pixels[(y*32/SIDE)*32+x*32/SIDE];
+            // B8G8R8X8_UNORM: convert the reference engine COLORREF.
+            raw[i*4..i*4+4].copy_from_slice(&[(c>>16)as u8,(c>>8)as u8,c as u8,255]);
+        }
+        p.copy_bytes(&raw);*slot=Some(p);
+    }
     let info=q.submit(&command(0x100,1)[..24],408,0x1101,1)?;
     for i in 0..16{
         let at=24+24*i;let enabled=u32::from_le_bytes(info[at+16..at+20].try_into().unwrap());
         if enabled>1{return Err(b"virtio display response flags invalid");}
     }
-    // Create a private 32x32 host 2D resource, attach one owned backing page,
-    // transfer it to the host, detach and unref. No scanout is changed.
-    let mut b=command(0x101,2);word(&mut b,24,1);word(&mut b,28,2);word(&mut b,32,32);word(&mut b,36,32);
+    let mut b=command(0x101,2);word(&mut b,24,1);word(&mut b,28,2);word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);
     q.submit(&b[..40],24,0x1100,2)?;
-    let mut b=command(0x106,3);word(&mut b,24,1);word(&mut b,28,1);
-    b[32..40].copy_from_slice(&backing.address().to_le_bytes());word(&mut b,40,4096);
-    q.submit(&b[..48],24,0x1100,3)?;
-    let mut b=command(0x105,4);word(&mut b,32,32);word(&mut b,36,32);word(&mut b,48,1);
+    let mut attach=[0;96];attach[..24].copy_from_slice(&command(0x106,3)[..24]);
+    word(&mut attach,24,1);word(&mut attach,28,PAGES as u32);
+    for (i,p) in backing[..PAGES].iter().enumerate(){
+        let at=32+16*i;
+        attach[at..at+8].copy_from_slice(&p.as_ref().unwrap().address().to_le_bytes());
+        word(&mut attach,at+8,4096);
+    }
+    q.submit(&attach[..32+16*PAGES],24,0x1100,3)?;
+    let mut b=command(0x105,4);word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);word(&mut b,48,1);
     q.submit(&b,24,0x1100,4)?;
-    let mut b=command(0x107,5);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,5)?;
-    let mut b=command(0x102,6);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,6)?;
+    #[cfg(feature = "virtio-scanout-self-test")]
+    {
+        let mut b=command(0x103,5);
+        word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);
+        // scanout_id 0, resource_id 1.
+        word(&mut b,44,1);
+        q.submit(&b[..48],24,0x1100,5)?;
+        let mut b=command(0x104,6);
+        word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);word(&mut b,40,1);
+        q.submit(&b[..48],24,0x1100,6)?;
+        wait_for_capture()?;
+        // Disable the scanout before backing detachment.
+        q.submit(&command(0x103,7)[..48],24,0x1100,7)?;
+        crate::serial::write(b"sysVoid: virtio GPU scanout capture acknowledged and output disabled\r\n");
+    }
+    let mut b=command(0x107,8);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,8)?;
+    let mut b=command(0x102,9);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,9)?;
     // Do not recycle DMA memory until the device reset is observed.
     if !reset(t.common.base){return Err(b"virtio GPU quiescence failed");}
     Ok(())
