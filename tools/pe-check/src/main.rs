@@ -164,3 +164,7 @@ fn run() -> Result<(), String> {
 #[cfg(test)]
 #[path = "../../../src/win32_env.rs"]
 mod win32_env;
+
+#[cfg(test)]
+#[path = "../../../src/pe_multi_process.rs"]
+mod pe_multi_process;
