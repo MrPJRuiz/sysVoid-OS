@@ -18,6 +18,7 @@ const LIST:[u8;16]=[0x0f,0x0d,0x16,0x5b,0x1b,0xac,0x85,0x41,0x8b,0xa8,0xb3,0xae,
 const BASE_LIST:[u8;16]=[0x1c,0xd9,0x16,0x71,0xe4,0xe7,0xce,0x47,0xb8,0xc6,0xec,0x81,0x68,0xf4,0x37,0xe5];
 const RESOURCE:[u8;16]=[0xbe,0x42,0x64,0x69,0x2e,0xa7,0x59,0x40,0xbc,0x79,0x5b,0x5c,0x98,0x04,0x0f,0xad];
 const HEAP:[u8;16]=[0x1d,0x47,0xfb,0x8e,0x6c,0x61,0x49,0x4f,0x90,0xf7,0x12,0x7b,0xb7,0x63,0xfa,0x51];
+const ROOT:[u8;16]=[0x66,0x6b,0x4a,0xc5,0xdf,0x72,0xe8,0x4e,0x8b,0xe5,0xa9,0x46,0xa1,0x42,0x92,0x14];
 const REMOVED:u64=0x887a0005;
 const COMMON:u32=0;
 const COPY_DEST:u32=0x400;
@@ -32,19 +33,35 @@ impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy)]
-enum Work{None,Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
-pub struct Objects{device:u64,fence:u64,refs:[u32;8],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],work:[Work;COMMANDS],count:usize}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Binding{Empty,Cbv(View),Constant(u32)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct RootState{generation:u64,bindings:[Binding;4]}
+impl RootState{const EMPTY:Self=Self{generation:0,bindings:[Binding::Empty;4]};}
+#[derive(Clone,Copy)]
+struct RootLayout{count:usize,kinds:[u8;4]}
+impl RootLayout{
+    fn parse(raw:[u8;16])->Option<Self>{
+        if &raw[..8]!=b"SVROOT01"||!(1..=4).contains(&raw[8])||raw[13..]!=[0;3]{return None;}
+        let count=raw[8]as usize;
+        let kinds:[u8;4]=raw[9..13].try_into().ok()?;
+        if kinds[..count].iter().any(|&k|!matches!(k,1|2))||kinds[count..].iter().any(|&k|k!=0){return None;}
+        Some(Self{count,kinds})
+    }
+}
+pub struct Objects{device:u64,fence:u64,refs:[u32;9],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;8],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;9],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,work:[Work::None;COMMANDS],count:0}}
     pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
-    pub fn empty(&self)->bool{self.refs==[0;8]}
+    pub fn empty(&self)->bool{self.refs==[0;9]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
     fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
-    fn live(&self,a:u64)->Option<usize>{(0..8).find(|&i|self.refs[i]>0&&self.address(i)==a)}
-    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
+    fn live(&self,a:u64)->Option<usize>{(0..9).find(|&i|self.refs[i]>0&&self.address(i)==a)}
+    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,_=>false}}
     fn add(&mut self,mem:&mut impl UserMemory,i:usize,out:u64)->u64{
         let addr=self.address(i);
         if !mem.validate(addr,8,false)||mem.validate(addr,8,true){return INVALID;}
@@ -91,18 +108,30 @@ impl Objects{
         if offset%32!=0||offset/32>=u64::from(self.descriptors){return None;}
         Some((offset/32) as usize)
     }
-    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;}
+    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;}
     fn record(&mut self,w:Work)->u64{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
     }
     fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE)}
+    fn binding_valid(&self,state:RootState)->bool{
+        let Some(layout)=self.root else{return false;};
+        self.refs[8]!=0&&state.generation==self.root_generation&&(0..layout.count).all(|i|match (layout.kinds[i],state.bindings[i]){
+            (1,Binding::Cbv(v))=>self.current(v.resource),(2,Binding::Constant(_))=>true,_=>false
+        })
+    }
+    fn recordable(&self)->bool{!self.removed&&self.open&&!self.poisoned}
+    fn bind_error(&mut self)->u64{self.poisoned=true;INVALID}
     fn execute_work(&mut self)->bool{
         // Buffer states decay to COMMON at each synchronous submission boundary.
         // Preflight the complete list, including live generations, before writing bytes.
         let mut states=[COMMON;2];
         for &w in &self.work[..self.count]{match w{
             Work::None=>return false,
+            Work::CheckBindings(state)=>{
+                if !self.binding_valid(state){return false;}
+                for b in state.bindings{if let Binding::Cbv(v)=b{if states[v.resource.slot]==COPY_DEST{return false;}}}
+            }
             Work::Barrier{resource:r,before,after}=>{
                 if !self.current(r)||states[r.slot]!=before{return false;}
                 states[r.slot]=after;
@@ -155,6 +184,7 @@ impl Objects{
                     if i==1{self.value=0;}
                     if let Some(slot)=Self::slot(i){self.buffers[slot].bytes.fill(0);self.buffers[slot].size=0;}
                     if i==6{self.descriptors=0;self.views=[None;8];}
+                    if i==8{self.root=None;}
                     if i==4{
                         self.open=false;self.poisoned=false;self.list_epoch=0;self.reset_work();
                         self.refs[3]-=1;if self.refs[3]==0{self.refs[0]-=1;}
@@ -366,6 +396,42 @@ impl Objects{
                 if !self.current(v.resource)||d!=v.len as u64{return INVALID;}
                 if !mem.copy_out(c,&self.buffers[v.resource.slot].bytes[v.offset..v.offset+v.len]){return POINTER;}OK
             }
+            143 if i==0=>{
+                if !Self::output(mem,e,0){return POINTER;}
+                if self.removed{return REMOVED;}
+                if c!=16{return INVALID;}
+                let mut raw=[0;16];if !mem.copy_in(b,&mut raw){return POINTER;}
+                let Some(layout)=RootLayout::parse(raw)else{return INVALID;};
+                let Some(g)=self.root_generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return FAIL;};
+                let status=self.create_child(mem,8,d,e);
+                if status==OK{self.root=Some(layout);self.root_generation=g;}status
+            }
+            144 if i==4=>{
+                if !self.recordable(){return self.bind_error();}
+                if b==0{self.binding=RootState::EMPTY;return OK;}
+                if self.live(b)!=Some(8){return self.bind_error();}
+                if self.binding.generation!=self.root_generation{self.binding=RootState{generation:self.root_generation,bindings:[Binding::Empty;4]};}
+                OK
+            }
+            145|146 if i==4=>{
+                if !self.recordable()||self.binding.generation!=self.root_generation{return self.bind_error();}
+                let Some(layout)=self.root else{return self.bind_error();};
+                if b>=layout.count as u64{return self.bind_error();}
+                let j=b as usize;
+                let value=if op==145{
+                    if layout.kinds[j]!=1{return self.bind_error();}
+                    let Some(v)=self.resolve_va(c,256)else{return self.bind_error();};
+                    Binding::Cbv(v)
+                }else{
+                    if layout.kinds[j]!=2||d!=0||c>u32::MAX as u64{return self.bind_error();}
+                    Binding::Constant(c as u32)
+                };
+                self.binding.bindings[j]=value;OK
+            }
+            147 if i==4=>{
+                if !self.recordable()||!self.binding_valid(self.binding){return self.bind_error();}
+                self.record(Work::CheckBindings(self.binding))
+            }
             _=>NOT_IMPL,
         }
     }
@@ -379,10 +445,27 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
+    #[test]fn root_binding_snapshot_and_lifetime(){
+        let mut d=Objects::new(48,56);let mut m=M([0;512]);
+        d.refs=[3,0,0,0,1,1,0,0,1];d.open=true;d.root_generation=1;
+        let raw=*b"SVROOT01\x02\x01\x02\0\0\0\0\0";
+        d.root=RootLayout::parse(raw);assert!(d.root.is_some());
+        let mut bad=raw;bad[10]=3;assert!(RootLayout::parse(bad).is_none());
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        let va=d.va(0);assert_eq!(d.call(&mut m,144,[80,112,0,0,0]),OK);
+        assert_eq!(d.call(&mut m,145,[80,0,va,0,0]),OK);
+        assert_eq!(d.call(&mut m,146,[80,1,7,0,0]),OK);
+        assert_eq!(d.call(&mut m,147,[80,0,0,0,0]),OK);
+        assert_eq!(d.call(&mut m,146,[80,1,9,0,0]),OK);
+        match d.work[0]{Work::CheckBindings(s)=>assert_eq!(s.bindings[1],Binding::Constant(7)),_=>panic!()}
+        assert!(d.execute_work());
+        d.buffers[0].generation+=1;assert!(!d.execute_work());
+        d.reset_work();assert_eq!(d.binding,RootState::EMPTY);
+    }
     #[test]fn descriptor_generation_bounds_and_live_views(){
         let mut d=Objects::new(48,56);
         let mut m=M([0;512]);
-        d.refs=[3,0,0,0,0,1,1,0];
+        d.refs=[3,0,0,0,0,1,1,0,0];
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.descriptors=4;d.heap_generation=1;
         let va=d.call(&mut m,138,[88,0,0,0,0]);
@@ -404,7 +487,7 @@ mod tests{
     }
     #[test]fn command_transactions_and_stale_generations(){
         let mut d=Objects::new(48,56);
-        d.refs=[1,0,1,1,1,1,0,1];d.open=true;d.list_epoch=1;
+        d.refs=[1,0,1,1,1,1,0,1,0];d.open=true;d.list_epoch=1;
         d.buffers[0]=Buffer{size:64,generation:1,..Buffer::EMPTY};d.buffers[1]=Buffer{size:64,generation:1,..Buffer::EMPTY};
         d.buffers[0].bytes[..4].copy_from_slice(b"test");
         let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();

@@ -187,6 +187,29 @@ sysvoid_SvReadExperimentalView:
     mov eax,142
     int 0x80
     ret
+.globl sysvoid_SvCreateExperimentalRootSignature
+sysvoid_SvCreateExperimentalRootSignature:
+    mov r10,[rsp+40]
+    mov eax,143
+    int 0x80
+    ret
+set_graphics_root:
+    mov eax,144
+    int 0x80
+    ret
+set_graphics_cbv:
+    mov eax,145
+    int 0x80
+    ret
+set_graphics_constant:
+    mov eax,146
+    int 0x80
+    ret
+.globl sysvoid_SvRecordExperimentalBindings
+sysvoid_SvRecordExperimentalBindings:
+    mov eax,147
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -208,6 +231,8 @@ heap:
     .quad heap_table
 buffer2:
     .quad buffer_table
+root:
+    .quad root_table
 device_table:
     .quad query
     .quad addref
@@ -326,15 +351,15 @@ list_table:
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
+    .quad set_graphics_root
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
+    .quad set_graphics_constant
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
-    .quad unsupported_work
-    .quad unsupported_work
-    .quad unsupported_work
+    .quad set_graphics_cbv
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
@@ -384,4 +409,13 @@ heap_table:
     .quad unsupported
     .quad unsupported
     .quad unsupported
+root_table:
+    .quad query
+    .quad addref
+    .quad release
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad get_device
 "#);

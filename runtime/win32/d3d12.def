@@ -7,3 +7,5 @@ EXPORTS
     SvExperimentalDescriptorCount=sysvoid_SvExperimentalDescriptorCount
     SvExperimentalCpuDescriptorStart=sysvoid_SvExperimentalCpuDescriptorStart
     SvReadExperimentalView=sysvoid_SvReadExperimentalView
+    SvCreateExperimentalRootSignature=sysvoid_SvCreateExperimentalRootSignature
+    SvRecordExperimentalBindings=sysvoid_SvRecordExperimentalBindings
