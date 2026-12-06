@@ -87,6 +87,8 @@ def main():
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_present_entry','/subsystem:windows','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"present.exe"}',str(win32/'present.obj'),str(win32/'Kernel32.lib'),str(win32/'User32.lib'),str(win32/'Gdi32.lib')],check=True,cwd=ROOT)
     subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_interactive.rs'),'-o',str(win32/'interactive.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_present_entry','/subsystem:windows','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"interactive.exe"}',str(win32/'interactive.obj'),str(win32/'Kernel32.lib'),str(win32/'User32.lib'),str(win32/'Gdi32.lib')],check=True,cwd=ROOT)
+    subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_mouse.rs'),'-o',str(win32/'mouse.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_present_entry','/subsystem:windows','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"mouse.exe"}',str(win32/'mouse.obj'),str(win32/'Kernel32.lib'),str(win32/'User32.lib'),str(win32/'Gdi32.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',

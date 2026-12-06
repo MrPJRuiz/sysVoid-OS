@@ -223,6 +223,45 @@ mod device {
                 decoder: Decoder::default(),
             })
         }
+        // Switch to the mouse phase of the guarded input probe. The same
+        // i8042 owner demultiplexes auxiliary bytes; no concurrent reader.
+        #[cfg(feature = "win32-mouse-self-test")]
+        pub fn enable_mouse(&mut self)->Result<(),&'static [u8]>{
+            send(0x64,0xad)?;
+            for _ in 0..256{if input(0x64)&1==0{break;}input(0x60);}
+            send(0x64,0x20)?;
+            let config=receive()?;
+            send(0x64,0x60)?;
+            send(0x60,config&!0x22)?;
+            send(0x64,0xa8)?;
+            for command in [0xf6,0xf4]{
+                send(0x64,0xd4)?;send(0x60,command)?;
+                let mut ack=false;
+                for _ in 0..100000{
+                    let s=input(0x64);
+                    if s==255{break;}
+                    if s&1!=0{
+                        let b=input(0x60);
+                        if s&0xe0==0x20{
+                            if b!=0xfa{return Err(b"PS/2 mouse command refused");}
+                            ack=true;break;
+                        }
+                    }
+                    core::hint::spin_loop();
+                }
+                if !ack{return Err(b"PS/2 mouse response timeout");}
+            }
+            Ok(())
+        }
+        #[cfg(feature = "win32-mouse-self-test")]
+        pub fn poll_mouse(&mut self,decoder:&mut crate::ps2_mouse::Decoder)->Option<crate::ps2_mouse::Packet>{
+            let s=input(0x64);
+            if s==255||s&1==0{return None;}
+            let b=input(0x60);
+            if s&0x20==0{return None;}
+            if s&0xc0!=0{decoder.reset();return None;}
+            decoder.feed(b)
+        }
         pub fn poll(&mut self) -> Option<Key> {
             let s = input(0x64);
             if s == 255 || s & 1 == 0 {

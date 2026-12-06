@@ -5,7 +5,7 @@ const MAX:usize=4;
 const TITLE:usize=96;
 const TAG:u64=0x5357_0000_0000_0000;
 #[derive(Clone,Copy)]
-struct Window {title:[u16;TITLE],len:usize,x:u32,y:u32,width:u32,height:u32,visible:bool,proc:u64}
+struct Window {title:[u16;TITLE],len:usize,x:u32,y:u32,width:u32,height:u32,visible:bool,proc:u64,order:u64}
 #[derive(Clone,Copy)]
 struct Slot {generation:u16,window:Option<Window>}
 const QUEUE:usize=16;
@@ -26,7 +26,7 @@ impl Message{
 }
 #[derive(Clone,Copy)]
 struct Class {name:[u16;32],len:usize,proc:u64}
-pub struct Windows {owner:u32,slots:[Slot;MAX],queue:[Message;QUEUE],count:usize,quit:Option<u32>,class:Option<Class>,code:Option<(u64,u64)>}
+pub struct Windows {owner:u32,slots:[Slot;MAX],queue:[Message;QUEUE],count:usize,quit:Option<u32>,class:Option<Class>,code:Option<(u64,u64)>,focus:Option<u64>,order:u64}
 fn wide(mem:&impl UserMemory,ptr:u64,out:&mut [u16])->Result<usize>{
     if ptr==0{return Err(998);}
     for (i,u) in out.iter_mut().enumerate(){
@@ -41,7 +41,7 @@ fn wide(mem:&impl UserMemory,ptr:u64,out:&mut [u16])->Result<usize>{
     Err(87)
 }
 impl Windows {
-    pub fn new(owner:u32)->Self{Self{owner,slots:[Slot{generation:0,window:None};MAX],queue:[Message::EMPTY;QUEUE],count:0,quit:None,class:None,code:None}}
+    pub fn new(owner:u32)->Self{Self{owner,slots:[Slot{generation:0,window:None};MAX],queue:[Message::EMPTY;QUEUE],count:0,quit:None,class:None,code:None,focus:None,order:0}}
     fn token(&self,index:usize)->u64{TAG|(u64::from(self.owner)<<16)|(u64::from(self.slots[index].generation)<<3)|(index as u64+1)}
     fn index(&self,handle:u64)->Result<usize>{
         let i=((handle&7)as usize).checked_sub(1).ok_or(1400u32)?;
@@ -53,8 +53,9 @@ impl Windows {
             || !(1..=1920).contains(&width) || !(1..=1080).contains(&height){return Err(87);}
         let i=self.slots.iter().position(|s|s.window.is_none() && s.generation<8191).ok_or(8u32)?;
         let mut text=[0;TITLE];text[..title.len()].copy_from_slice(title);
+        self.order=self.order.checked_add(1).ok_or(8u32)?;
         self.slots[i].generation+=1;
-        self.slots[i].window=Some(Window{title:text,len:title.len(),x:0,y:0,width,height,visible,proc:0});
+        self.slots[i].window=Some(Window{title:text,len:title.len(),x:0,y:0,width,height,visible,proc:0,order:self.order});
         Ok(self.token(i))
     }
     fn window(&self,handle:u64)->Result<&Window>{Ok(self.slots[self.index(handle)?].window.as_ref().unwrap())}
@@ -69,6 +70,7 @@ impl Windows {
     fn destroy(&mut self,handle:u64)->Result<u64>{
         let i=self.index(handle)?;
         self.slots[i].window=None;
+        if self.focus==Some(handle){self.focus=None;}
         let mut index=0;
         while index<self.count{
             if self.queue[index].hwnd==handle{self.remove_message(index);}else{index+=1;}
@@ -122,10 +124,29 @@ impl Windows {
         Ok(window.proc)
     }
     pub fn focused_callback_window(&self)->Option<u64>{
+        if let Some(h)=self.focus.filter(|&h|self.window(h).is_ok_and(|w|w.visible&&w.proc!=0)){return Some(h);}
         let mut visible=self.slots.iter().enumerate().filter(|(_,s)|s.window.is_some_and(|w|w.visible&&w.proc!=0));
         let (i,_)=visible.next()?;
         if visible.next().is_some(){return None;}
         Some(self.token(i))
+    }
+    /// Select the topmost visible callback window under a trusted click.
+    /// Queue insertion must succeed before changing focus or stacking order.
+    pub fn route_click(&mut self,x:u32,y:u32)->Result<Option<u64>>{
+        let hit=self.slots.iter().enumerate().filter_map(|(i,s)|{
+            let w=s.window.as_ref()?;
+            (w.visible&&x>=w.x&&y>=w.y&&x-w.x<w.width&&y-w.y<w.height).then_some((i,w.order,w.proc))
+        }).max_by_key(|&(_,order,_)|order);
+        let Some((i,_,proc))=hit else{return Ok(None);};
+        // A visible non-callback window still occludes windows behind it.
+        if proc==0{return Ok(None);}
+        let handle=self.token(i);
+        let order=self.order.checked_add(1).ok_or(8u32)?;
+        self.left_down(handle,x,y)?;
+        self.order=order;
+        self.window_mut(handle)?.order=order;
+        self.focus=Some(handle);
+        Ok(Some(handle))
     }
     // These entry points are kernel-only, not guest system calls. Hardware
     // integration will later feed them decoded input from trusted drivers.
@@ -171,7 +192,7 @@ impl Windows {
     }
     pub fn clear(&mut self){
         for slot in &mut self.slots{slot.window=None;}
-        self.queue.fill(Message::EMPTY);self.count=0;self.quit=None;self.class=None;self.code=None;
+        self.queue.fill(Message::EMPTY);self.count=0;self.quit=None;self.class=None;self.code=None;self.focus=None;self.order=0;
     }
     pub fn empty(&self)->bool{self.slots.iter().all(|s|s.window.is_none())&&self.count==0&&self.quit.is_none()&&self.class.is_none()}
     #[cfg(feature = "win32-present-self-test")]
@@ -223,7 +244,9 @@ impl Windows {
             }
             67=>{
                 if !matches!(b as u32,0|5){return Err(87);}
-                let w=self.window_mut(a)?;let old=w.visible;w.visible=b as u32==5;Ok(u64::from(old))
+                let w=self.window_mut(a)?;let old=w.visible;w.visible=b as u32==5;
+                if b as u32==0&&self.focus==Some(a){self.focus=None;}
+                Ok(u64::from(old))
             }
             68=>Ok(u64::from(self.window(a)?.visible)),
             77=>self.post(a,b as u32,c,d),
@@ -244,6 +267,26 @@ mod tests{
         fn validate(&self,a:u64,n:usize,_:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=256)}
         fn copy_in(&self,a:u64,out:&mut [u8])->bool{if !self.validate(a,out.len(),false){return false;}out.copy_from_slice(&self.0[a as usize..a as usize+out.len()]);true}
         fn copy_out(&mut self,a:u64,bytes:&[u8])->bool{if !self.validate(a,bytes.len(),true){return false;}self.0[a as usize..a as usize+bytes.len()].copy_from_slice(bytes);true}
+    }
+    #[test]
+    fn topmost_click_focus_and_failed_queue_do_not_reorder(){
+        let mut w=Windows::new(1);let mut m=Memory([0;256]);
+        let a=w.create(&[],64,64,true).unwrap();
+        let b=w.create(&[],64,64,true).unwrap();
+        w.window_mut(a).unwrap().proc=0x1000;
+        {let win=w.window_mut(b).unwrap();win.proc=0x1000;win.x=32;win.y=32;}
+        assert_eq!(w.route_click(40,40),Ok(Some(b)));
+        assert_eq!(w.focused_callback_window(),Some(b));
+        assert_eq!(w.route_click(1,1),Ok(Some(a)));
+        assert_eq!(w.route_click(40,40),Ok(Some(a)));
+        for _ in w.count..QUEUE{w.post(a,0x8001,0,0).unwrap();}
+        assert_eq!(w.route_click(80,80),Err(1816));
+        assert_eq!(w.focused_callback_window(),Some(a));
+        assert_eq!(w.route_click(200,200),Ok(None));
+        w.call(&mut m,67,[a,0,0,0,0]).unwrap();
+        assert_eq!(w.focused_callback_window(),Some(b));
+        w.destroy(b).unwrap();
+        assert_eq!(w.focused_callback_window(),None);
     }
     #[test]
     fn callbacks_and_trusted_input_are_bounded_to_live_window(){

@@ -1913,8 +1913,10 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
     use crate::win32_env::{Blocks,TEB};
     #[cfg(not(feature = "win32-input-self-test"))]
     const E:&[u8]=include_bytes!("../target/pe-fixture/win32/present.exe");
-    #[cfg(feature = "win32-input-self-test")]
+    #[cfg(all(feature = "win32-input-self-test",not(feature = "win32-mouse-self-test")))]
     const E:&[u8]=include_bytes!("../target/pe-fixture/win32/interactive.exe");
+    #[cfg(feature = "win32-mouse-self-test")]
+    const E:&[u8]=include_bytes!("../target/pe-fixture/win32/mouse.exe");
     const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
     const U:&[u8]=include_bytes!("../target/pe-fixture/win32/User32.dll");
     const G:&[u8]=include_bytes!("../target/pe-fixture/win32/Gdi32.dll");
@@ -1939,6 +1941,8 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
         let mut keyboard=crate::keyboard::Keyboard::new()?;
         #[cfg(feature = "win32-input-self-test")]
         let mut updated=false;
+        #[cfg(feature = "win32-mouse-self-test")]
+        let mut mouse_updated=false;
         for _ in 0..4096{
             task.dispatch(timer.as_ref(),&mut service)?;
             if task.faulted||read_gs_base()!=gs{return Err(&b"GUI task fault or GS mismatch"[..]);}
@@ -1992,10 +1996,46 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
                         }}
                         if !display.present_probe(x,y,w,h,pixels){return Err(&b"GUI updated framebuffer failed"[..]);}
                         updated=true;
+                        #[cfg(feature = "win32-mouse-self-test")]
+                        {
+                            keyboard.enable_mouse()?;
+                            let mut decoder=crate::ps2_mouse::Decoder::default();
+                            let mut pointer=crate::ps2_mouse::Pointer::new(1920,1080,100,100).ok_or(&b"GUI pointer init failed"[..])?;
+                            let clock=crate::ui_clock::Clock::new()?;
+                            serial::write(b"sysVoid: GUI mouse input ready after keyboard update\r\n");
+                            loop{
+                                if clock.milliseconds()?>15000{return Err(&b"GUI mouse input timed out"[..]);}
+                                if let Some(packet)=keyboard.poll_mouse(&mut decoder){
+                                    if let Some((x,y))=pointer.update(packet){
+                                        let hit=task.windows.as_mut().unwrap().route_click(x,y).map_err(|_| &b"GUI mouse route failed"[..])?;
+                                        if hit==Some(hwnd){break;}
+                                    }
+                                }
+                                core::hint::spin_loop();
+                            }
+                            serial::write(b"sysVoid: GUI received decoded i8042 mouse click and selected focused window\r\n");
+                        }
+                    }
+                }
+            }
+            #[cfg(feature = "win32-mouse-self-test")]
+            if !task.finished&&updated&&!mouse_updated{
+                if let Some((hwnd,w,h,pixels))=task.graphics.as_ref().unwrap().present(){
+                    if pixels[10*64+12]==0x0000ff{
+                        let (x,y,width,height,visible)=task.windows.as_ref().unwrap().view(hwnd).map_err(|_| &b"GUI mouse window refused"[..])?;
+                        if (x,y,width,height,w,h,visible)!=(96,96,64,64,64,64,true){return Err(&b"GUI mouse geometry mismatch"[..]);}
+                        for yy in 0..64{for xx in 0..64{
+                            let expected=if xx==12&&yy==10{0x0000ff}else if xx==0&&yy==0{0x00ff00}else if xx==yy{0xffff00}else if xx+yy==63{0x0080ff}else{0};
+                            if pixels[yy*64+xx]!=expected{return Err(&b"GUI mouse surface mismatch"[..]);}
+                        }}
+                        if !display.present_probe(x,y,w,h,pixels){return Err(&b"GUI mouse framebuffer update failed"[..]);}
+                        mouse_updated=true;
                     }
                 }
             }
             if task.finished{
+                #[cfg(feature = "win32-mouse-self-test")]
+                if !mouse_updated{return Err(&b"GUI mouse response missing"[..]);}
                 #[cfg(feature = "win32-input-self-test")]
                 if !updated{return Err(&b"GUI did not render a response to device input"[..]);}
                 if !injected||!presented||!task.windows.as_ref().unwrap().empty()||!task.graphics.as_ref().unwrap().empty(){
@@ -2013,6 +2053,8 @@ pub fn verify_win32_present(frames:&mut FrameAllocator,timer_verified:bool,displ
     serial::write(b"sysVoid: User32 user-mode callbacks and trusted synthetic key pointer delivery verified\r\n");
     #[cfg(feature = "win32-input-self-test")]
     serial::write(b"sysVoid: native i8042 keyboard event dispatched to GUI PE and responsive framebuffer update verified\r\n");
+    #[cfg(feature = "win32-mouse-self-test")]
+    serial::write(b"sysVoid: native i8042 mouse click dispatched to GUI PE and responsive framebuffer update verified\r\n");
     serial::write(b"sysVoid: original GUI-subsystem PE rendered client pixels to physical GOP; DC lease and cleanup verified\r\n");
     Ok(())
 }

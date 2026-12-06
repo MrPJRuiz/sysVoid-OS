@@ -18,7 +18,7 @@ def main():
     paired = ROOT / 'target/pe-fixture/paired'
     fixtures += [paired / 'imports.exe', paired / 'SysVoidFixture.dll', paired / 'fault/SysVoidFixture.dll']
     win32 = ROOT / 'target/pe-fixture/win32'
-    fixtures += [win32 / 'process.exe', win32 / 'Kernel32.dll', win32 / 'memory.exe', win32 / 'env.exe', win32 / 'multi.exe', win32 / 'ntdll.dll', win32 / 'files.exe', win32 / 'write.exe', win32 / 'registry.exe', win32 / 'registry-restore.exe', win32 / 'Advapi32.dll', win32 / 'spawn-parent.exe', win32 / 'spawn-child.exe', win32 / 'dynamic.exe', win32 / 'user32.exe', win32 / 'User32.dll', win32 / 'gdi32.exe', win32 / 'Gdi32.dll', win32 / 'present.exe', win32 / 'interactive.exe']
+    fixtures += [win32 / 'process.exe', win32 / 'Kernel32.dll', win32 / 'memory.exe', win32 / 'env.exe', win32 / 'multi.exe', win32 / 'ntdll.dll', win32 / 'files.exe', win32 / 'write.exe', win32 / 'registry.exe', win32 / 'registry-restore.exe', win32 / 'Advapi32.dll', win32 / 'spawn-parent.exe', win32 / 'spawn-child.exe', win32 / 'dynamic.exe', win32 / 'user32.exe', win32 / 'User32.dll', win32 / 'gdi32.exe', win32 / 'Gdi32.dll', win32 / 'present.exe', win32 / 'interactive.exe', win32 / 'mouse.exe']
     snapshots = {f: f.read_bytes() for f in fixtures}
     fixture = ROOT / 'assets/pe/return42.exe'
     original = fixture.read_bytes()
