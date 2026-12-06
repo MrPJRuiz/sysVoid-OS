@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -148,3 +148,11 @@ jobs:
       - name: Exercise authenticated desktop installation, interactive EXE and screenshot
         run: |
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-desktop-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-desktop
+      - name: Test DXGI COM identity and capability contracts
+        run: |
+          rustc --edition=2024 --test scripts/dxgi_host.rs --target x86_64-unknown-linux-gnu -o target/registry-host/dxgi-tests
+          target/registry-host/dxgi-tests
+      - name: Validate original DXGI software adapter and D3D12 capability probe
+        run: |
+          cargo build --release --locked --offline --features win32-dxgi-self-test --target-dir target/win32-dxgi-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-dxgi-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-dxgi

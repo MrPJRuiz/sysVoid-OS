@@ -150,6 +150,8 @@ mod win32_dynamic;
 mod win32_user32;
 #[cfg(all(feature = "win32-gdi32-self-test", not(feature = "exception-self-test")))]
 mod win32_gdi32;
+#[cfg(all(feature = "win32-dxgi-self-test", not(feature = "exception-self-test")))]
+mod win32_dxgi;
 #[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
 mod pe_gui_process;
 #[cfg(all(feature = "win32-desktop-self-test", not(feature = "exception-self-test")))]

@@ -93,6 +93,11 @@ def main():
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_compositor_entry','/subsystem:windows','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"compositor.exe"}',str(win32/'compositor.obj'),str(win32/'Kernel32.lib'),str(win32/'User32.lib'),str(win32/'Gdi32.lib')],check=True,cwd=ROOT)
     subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_desktop.rs'),'-o',str(win32/'desktop-demo.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_desktop_entry','/subsystem:windows','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"desktop-demo.exe"}',str(win32/'desktop-demo.obj'),str(win32/'Kernel32.lib'),str(win32/'User32.lib'),str(win32/'Gdi32.lib')],check=True,cwd=ROOT)
+    for name,base in [('dxgi','0x7f8000070000'),('d3d12','0x7f8000090000')]:
+        for source,obj in [(ROOT/f'runtime/win32/{name}.rs',win32/f'{name}.obj'),(ROOT/f'apps/pe-fixture/win32_{name}.rs',win32/f'{name}-probe.obj')]:
+            subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(source),'-o',str(obj)],check=True,cwd=ROOT)
+        subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0',f'/base:{base}',f'/def:{ROOT/f"runtime/win32/{name}.def"}',f'/implib:{win32/f"{name}.lib"}',f'/out:{win32/f"{name}.dll"}',str(win32/f'{name}.obj')],check=True,cwd=ROOT)
+        subprocess.run([str(linker),'-flavor','link',f'/entry:sysvoid_{name}_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/f"{name}.exe"}',str(win32/f'{name}-probe.obj'),str(win32/'Kernel32.lib'),str(win32/f'{name}.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',

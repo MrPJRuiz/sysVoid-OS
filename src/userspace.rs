@@ -157,6 +157,10 @@ struct Task {
     windows:Option<crate::win32_user32::Windows>,
     #[cfg(feature = "win32-gdi32-self-test")]
     graphics:Option<crate::win32_gdi32::Graphics>,
+    #[cfg(feature = "win32-dxgi-self-test")]
+    dxgi:Option<crate::win32_dxgi::Dxgi>,
+    #[cfg(feature = "win32-dxgi-self-test")]
+    d3d12:bool,
     #[cfg(feature = "win32-files-self-test")]
     win32_handles: crate::win32_files::Handles,
     #[cfg(feature = "win32-files-self-test")]
@@ -217,6 +221,10 @@ impl Task {
             windows:None,
             #[cfg(feature = "win32-gdi32-self-test")]
             graphics:None,
+            #[cfg(feature = "win32-dxgi-self-test")]
+            dxgi:None,
+            #[cfg(feature = "win32-dxgi-self-test")]
+            d3d12:false,
             #[cfg(feature = "win32-files-self-test")]
             win32_handles: crate::win32_files::Handles::new(),
             #[cfg(feature = "win32-files-self-test")]
@@ -249,6 +257,8 @@ impl Task {
         if matches!(action,1|5) {if let Some(windows)=self.windows.as_mut(){windows.clear();}}
         #[cfg(feature = "win32-gdi32-self-test")]
         if matches!(action,1|5){if let Some(g)=self.graphics.as_mut(){g.clear();}}
+        #[cfg(feature = "win32-dxgi-self-test")]
+        if matches!(action,1|5){if let Some(d)=self.dxgi.as_mut(){d.clear();}}
         match action {
             1 => {
                 self.log(b" exited with status=");
@@ -447,6 +457,12 @@ impl Task {
                 let r=&self.context.registers;let op=r.rax;let args=[r.rcx,r.rdx,r.r8,r.r9,r.r10];
                 let result=self.graphics.as_mut().map_or(Err(50),|g|g.call(&self.pages,op,args));
                 self.context.registers.rax=match result{Ok(n)=>n,Err(code)=>{self.write_last_error(code)?;if matches!(op,72|73){u64::from(u32::MAX)}else{0}}};
+            }
+            #[cfg(feature = "win32-dxgi-self-test")]
+            16 => {
+                let r=&self.context.registers;let op=r.rax;let args=[r.rcx,r.rdx,r.r8,r.r9,r.r10];
+                self.context.registers.rax=if op==95&&self.d3d12{crate::win32_dxgi::create_device(&mut self.pages,args)}
+                    else{self.dxgi.as_mut().map_or(0x887a0004,|d|d.call(&mut self.pages,op,args))};
             }
             4 => {
                 let r = &self.context.registers;
@@ -746,6 +762,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         61..=68 | 77..=84 => 14,
         #[cfg(feature = "win32-gdi32-self-test")]
         69..=76 => 15,
+        #[cfg(feature = "win32-dxgi-self-test")]
+        85..=95 => 16,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -859,6 +877,8 @@ pub fn verify_pe_execution(
     verify_win32_user32(frames,timer_verified)?;
     #[cfg(feature = "win32-gdi32-self-test")]
     verify_win32_gdi32(frames,timer_verified)?;
+    #[cfg(feature = "win32-dxgi-self-test")]
+    verify_win32_dxgi(frames,timer_verified)?;
     #[cfg(feature = "win32-registry-self-test")]
     verify_win32_registry(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
@@ -2232,4 +2252,53 @@ pub fn run_desktop_gui(frames:&mut FrameAllocator,timer_verified:bool,display:&m
     if reused!=Some(root){return Err(b"desktop GUI frames not reclaimed");}
     serial::write(b"sysVoid: desktop GUI task closed and resources reclaimed\r\n");
     Ok(lock)
+}
+
+#[cfg(feature = "win32-dxgi-self-test")]
+fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u64,exe:&[u8],dll:&[u8],library:crate::pe_binding::Library)->Result<(),&'static [u8]>{
+    use crate::win32_env::{Blocks,TEB};
+    const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    let mut e=[0;12288];let mut k=[0;12288];let mut u=[0;12288];
+    let plan=crate::pe_multi_process::Plan::fixed_selected(library,exe,K,dll,&mut e,&mut k,&mut u)
+        .map_err(|_| &b"DXGI plan refused"[..])?;
+    let layout=plan.layout().map_err(|_| &b"DXGI layout refused"[..])?;
+    let a=Blocks::new(first,0x7f8000010000).ok_or(&b"DXGI env A refused"[..])?;
+    let b=Blocks::new(first+1,0x7f8000010000).ok_or(&b"DXGI env B refused"[..])?;
+    let la=a.layout(&layout).ok_or(&b"DXGI layout A refused"[..])?;
+    let lb=b.layout(&layout).ok_or(&b"DXGI layout B refused"[..])?;
+    let timer=SliceTimer::after_probe(timer_verified);let gs=read_gs_base();
+    let checkpoint=frames.checkpoint();
+    let outcome=(||{
+        let mut a=Task::new(frames,&la,first,first-1,timer.is_some(),false).ok_or(&b"DXGI task A refused"[..])?;
+        let mut b=Task::new(frames,&lb,first+1,first,timer.is_some(),false).ok_or(&b"DXGI task B refused"[..])?;
+        let root=a.pages.root_address();
+        if root==b.pages.root_address(){return Err(&b"DXGI roots overlap"[..]);}
+        for task in [&mut a,&mut b]{task.context.gs_base=TEB as u64;if library==crate::pe_binding::Library::Dxgi{task.dxgi=Some(crate::win32_dxgi::Dxgi::new(0x7f8000072000,0x7f8000073000));}else{task.d3d12=true;}}
+        let mut service=crate::file_calls::Unavailable;
+        for _ in 0..1024{
+            for task in [&mut a,&mut b]{
+                if !task.finished{task.dispatch(timer.as_ref(),&mut service)?;}
+                if task.faulted || read_gs_base()!=gs{return Err(&b"DXGI isolation or GS failed"[..]);}
+            }
+            if a.finished&&b.finished{
+                if [&a,&b].iter().any(|t|t.dxgi.as_ref().is_some_and(|d|!d.empty())){return Err(&b"DXGI graphics cleanup failed"[..]);}
+                return Ok(root);
+            }
+        }
+        Err(&b"DXGI dispatch budget exhausted"[..])
+    })();
+    unsafe{frames.rewind(checkpoint);}
+    let root=outcome?;let checkpoint=frames.checkpoint();let reused=frames.allocate().map(|f|f.address());
+    unsafe{frames.rewind(checkpoint);}
+    if reused!=Some(root){return Err(b"DXGI frames not reclaimed");}
+    Ok(())
+}
+
+#[cfg(feature = "win32-dxgi-self-test")]
+fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool)->Result<(),&'static [u8]>{
+    use crate::pe_binding::Library;
+    verify_win32_dxgi_pair(frames,timer_verified,0x5001,include_bytes!("../target/pe-fixture/win32/dxgi.exe"),include_bytes!("../target/pe-fixture/win32/dxgi.dll"),Library::Dxgi)?;
+    verify_win32_dxgi_pair(frames,timer_verified,0x5101,include_bytes!("../target/pe-fixture/win32/d3d12.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12)?;
+    serial::write(b"sysVoid: DXGI software adapter COM enumeration and honest D3D12 unsupported device capability verified; frames reclaimed\r\n");
+    Ok(())
 }

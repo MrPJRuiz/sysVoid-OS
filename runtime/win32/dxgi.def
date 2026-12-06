@@ -1,0 +1,4 @@
+LIBRARY dxgi.dll
+EXPORTS
+    CreateDXGIFactory=sysvoid_CreateDXGIFactory
+    CreateDXGIFactory1=sysvoid_CreateDXGIFactory1
