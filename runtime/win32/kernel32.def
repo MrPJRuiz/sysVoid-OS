@@ -11,3 +11,5 @@ EXPORTS
     CreateFileW=sysvoid_create_file_w
     ReadFile=sysvoid_read_file
     CloseHandle=sysvoid_close_handle
+    WriteFile=sysvoid_write_file
+    CreateDirectoryW=sysvoid_create_directory_w
