@@ -142,6 +142,8 @@ mod win32_files;
 mod win32_registry;
 #[cfg(all(feature = "win32-registry-self-test", not(feature = "exception-self-test")))]
 mod win32_registry_calls;
+#[cfg(all(feature = "win32-registry-disk-self-test", not(feature = "exception-self-test")))]
+mod win32_registry_storage;
 
 use core::arch::asm;
 use core::ffi::c_void;

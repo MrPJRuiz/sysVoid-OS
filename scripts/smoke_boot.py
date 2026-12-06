@@ -282,6 +282,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                         return "Win32 private file creation and writing persisted on NVMe; isolation, remount and teardown passed"
                                                     if (mode == "win32-registry-disk"
                                                         and b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed" in output
+                                                        and b"sysVoid: registry session checkpoint replaced existing hives; invalid update preserved old snapshot" in output
                                                         and b"sysVoid: registry snapshots persisted on NVMe; fresh cache remount and PE restoration verified" in output
                                                         and output.count(b"task 0x0000000000004801 exited with status=0x0000000000004801") == 2
                                                         and output.count(b"task 0x0000000000004802 exited with status=0x0000000000004802") == 2

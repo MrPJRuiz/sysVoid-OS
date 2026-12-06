@@ -1610,75 +1610,66 @@ fn verify_win32_disk(
     #[cfg(feature = "win32-registry-disk-self-test")]
     {
         use crate::win32_registry::{Hive,MAX_SNAPSHOT};
-        const DIR: &[u8] = b"system/registry";
-        const PATHS: [&[u8];2] = [b"system/registry/user1000.svr", b"system/registry/user1001.svr"];
-        const STAGE: &[u8] = b"system/registry/.snapshot-new";
+        use crate::win32_registry_storage as registry;
+        // Provision an empty hive once, then reopen it before guest execution.
         {
-            let mut service = crate::win32_registry_calls::Fixture::new()
-                .map_err(|_| &b"disk registry hives refused"[..])?;
+            let mut fs=ext4::write::Filesystem::open(&mut cached)?;
+            {
+                let mut mount=crate::access::Mount::new(&mut fs,false);
+                registry::prepare(&mut mount,NOW)?;
+                let mut bytes=[0;MAX_SNAPSHOT];
+                for i in 0..2 {
+                    let hive=Hive::new(1000+i as u32).map_err(|_| &b"registry initial hive refused"[..])?;
+                    let n=hive.encode_snapshot(&mut bytes).map_err(|_| &b"registry initial snapshot refused"[..])?;
+                    registry::publish(&mut mount,i,&bytes[..n],NOW)?;
+                }
+            }
+            fs.sync()?;
+        }
+        drop(cached);
+        cached=crate::block_cache::Cached::new(&mut device);
+        let initial={
+            let mut fs=ext4::write::Filesystem::open_read_only(&mut cached)?;
+            let mut mount=crate::access::Mount::new(&mut fs,true);
+            registry::verify_private(&mut mount)?;
+            [registry::load(&mut mount,0)?,registry::load(&mut mount,1)?]
+        };
+        {
+            let mut service=crate::win32_registry_calls::Fixture::restored(initial);
             crate::userspace::run_registry_probe(frames,timer,&mut service,
                 include_bytes!("../target/pe-fixture/win32/registry.exe"),0x4801)?;
-            let mut fs = ext4::write::Filesystem::open(&mut cached)?;
+            // Successful session completion automatically checkpoints both hives.
+            // Each publication is atomic at the native journaled rename boundary.
+            let mut fs=ext4::write::Filesystem::open(&mut cached)?;
             {
-                let mut mount = crate::access::Mount::new(&mut fs,false);
-                crate::storage_setup::verify(&mut mount)?;
-                let mut system = mount.access(&admin);
-                system.create(DIR,true,0o700,NOW)?;
-                let mut bytes = [0;MAX_SNAPSHOT];
-                for (i,path) in PATHS.into_iter().enumerate() {
-                    let n = service.snapshot(i,&mut bytes)?;
-                    system.create(STAGE,false,0o600,NOW)?;
-                    if system.write_at(STAGE,0,&bytes[..n],NOW)? != n {
-                        return Err(b"registry snapshot short write");
+                let mut mount=crate::access::Mount::new(&mut fs,false);
+                let mut bytes=[0;MAX_SNAPSHOT];
+                for i in 0..2 {
+                    let n=service.snapshot(i,&mut bytes)?;
+                    // A malformed new snapshot cannot replace the prior hive.
+                    if registry::publish(&mut mount,i,b"invalid",NOW).is_ok() {
+                        return Err(b"registry accepted invalid update");
                     }
-                    // Fresh fixture only: do not replace a pre-existing snapshot.
-                    if !matches!(system.metadata(path),Err(e) if e==b"ext4 path entry is missing") {
-                        return Err(b"registry snapshot destination exists");
-                    }
-                    system.rename(STAGE,path,NOW)?;
+                    let old=registry::load(&mut mount,i)?;
+                    if old.snapshot_size()>=n {return Err(b"registry initial snapshot lost");}
+                    registry::publish(&mut mount,i,&bytes[..n],NOW)?;
                     bytes.fill(0);
                 }
             }
             fs.sync()?;
-        } // Drop the live hives and the writable filesystem.
-        // Discard the old read cache before loading the persisted snapshots.
+        }
         drop(cached);
-        cached = crate::block_cache::Cached::new(&mut device);
-        let hives = {
-            let mut fs = ext4::write::Filesystem::open_read_only(&mut cached)?;
-            let mut mount = crate::access::Mount::new(&mut fs,true);
-            crate::storage_setup::verify(&mut mount)?;
-            for uid in [1000,1001] {
-                let guest = crate::access::Credentials::new(uid,uid,&[],0o077)?;
-                if mount.access(&guest).read(PATHS[0],0,&mut [0;1]).is_ok()
-                    || mount.access(&guest).read(PATHS[1],0,&mut [0;1]).is_ok() {
-                    return Err(b"raw registry snapshot accessible to guest");
-                }
-            }
-            let mut system = mount.access(&admin);
-            let d = system.metadata(DIR)?;
-            if !d.directory || d.uid!=0 || d.gid!=0 || d.mode!=0o700 || d.has_attributes {
-                return Err(b"unsafe registry directory");
-            }
-            let mut load = |i:usize| -> Result<Hive,&'static [u8]> {
-                let m=system.metadata(PATHS[i])?;
-                if m.directory || m.uid!=0 || m.gid!=0 || m.mode!=0o600 || m.links!=1
-                    || m.has_attributes || m.size==0 || m.size>MAX_SNAPSHOT as u64 {
-                    return Err(b"unsafe registry snapshot metadata");
-                }
-                let mut bytes=[0;MAX_SNAPSHOT];
-                let n=m.size as usize;
-                if system.read(PATHS[i],0,&mut bytes[..n])?!=n {
-                    return Err(b"registry snapshot short read");
-                }
-                Hive::decode_snapshot(1000+i as u32,&bytes[..n])
-                    .map_err(|_| &b"registry snapshot decode refused"[..])
-            };
-            [load(0)?,load(1)?]
+        cached=crate::block_cache::Cached::new(&mut device);
+        let hives={
+            let mut fs=ext4::write::Filesystem::open_read_only(&mut cached)?;
+            let mut mount=crate::access::Mount::new(&mut fs,true);
+            registry::verify_private(&mut mount)?;
+            [registry::load(&mut mount,0)?,registry::load(&mut mount,1)?]
         };
         let mut restored=crate::win32_registry_calls::Fixture::restored(hives);
         crate::userspace::run_registry_probe(frames,timer,&mut restored,
             include_bytes!("../target/pe-fixture/win32/registry-restore.exe"),0x4901)?;
+        serial::write(b"sysVoid: registry session checkpoint replaced existing hives; invalid update preserved old snapshot\r\n");
         serial::write(b"sysVoid: registry snapshots persisted on NVMe; fresh cache remount and PE restoration verified\r\n");
     }
     drop(cached);
