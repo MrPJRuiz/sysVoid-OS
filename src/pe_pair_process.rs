@@ -77,6 +77,16 @@ impl<'a> Plan<'a> {
         exe_data: &'a mut [u8],
         dll_data: &'a mut [u8],
     ) -> Result<Self, Error> {
+        Self::fixed_selected(pe_binding::Library::Fixture, exe_bytes, dll_bytes, exe_data, dll_data)
+    }
+
+    pub fn fixed_selected(
+        library: pe_binding::Library,
+        exe_bytes: &'a [u8],
+        dll_bytes: &'a [u8],
+        exe_data: &'a mut [u8],
+        dll_data: &'a mut [u8],
+    ) -> Result<Self, Error> {
         let exe = pe::Image::parse(exe_bytes).map_err(Error::Image)?;
         let dll = pe::Image::inspect_dll(dll_bytes).map_err(Error::Image)?;
         let exe_base = usize::try_from(exe.preferred_base()).map_err(|_| Error::Address)?;
@@ -105,7 +115,7 @@ impl<'a> Plan<'a> {
                 .chain(mappings(&dll, dll_base, None))
                 .chain(core::iter::once(trampoline_mapping(&trampoline))))
             .ok_or(Error::Layout)?;
-        pe_binding::stage_pair(exe_bytes, dll_bytes, exe_base, dll_base, exe_data, dll_data)
+        pe_binding::stage_selected(library, exe_bytes, dll_bytes, exe_base, dll_base, exe_data, dll_data)
             .map_err(Error::Binding)?;
         Ok(Self { exe, dll, exe_base, dll_base, exe_data, dll_data, trampoline })
     }
