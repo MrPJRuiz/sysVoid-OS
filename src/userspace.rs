@@ -86,6 +86,7 @@ struct Context {
     fx: [u8; 512],
     registers: Registers,
     fault: [u64; 4],
+    gs_base: u64,
 }
 
 impl Context {
@@ -96,6 +97,7 @@ impl Context {
         Self {
             fx,
             fault: [0; 4],
+            gs_base: 0,
             registers: Registers {
                 rip: pages.entry,
                 cs: u64::from(USER_CODE),
@@ -125,6 +127,8 @@ global_asm!(
     frame_qwords = const size_of::<Registers>() / size_of::<u64>(),
     kernel_data = const KERNEL_DATA,
     fault_offset = const core::mem::offset_of!(Context, fault),
+    env_enabled = const cfg!(feature = "win32-env-self-test") as u8,
+    gs_offset = const core::mem::offset_of!(Context, gs_base),
 );
 
 unsafe extern "efiapi" {
@@ -242,9 +246,9 @@ impl Task {
                     5 => self.pages.win32_allocate(r.rcx, r.rdx, r.r8, r.r9),
                     6 => self.pages.win32_release(r.rcx, r.rdx, r.r8),
                     7 => self.pages.win32_protect(r.rcx, r.rdx, r.r8, r.r9),
-                    8 => Ok(u64::from(self.last_error)),
+                    8 => Ok(u64::from(self.read_last_error()?)),
                     9 => {
-                        self.last_error = r.rcx as u32;
+                        self.write_last_error(r.rcx as u32)?;
                         Ok(0)
                     }
                     _ => Err(87),
@@ -252,7 +256,7 @@ impl Task {
                 self.context.registers.rax = match result {
                     Ok(value) => value,
                     Err(code) => {
-                        self.last_error = code;
+                        self.write_last_error(code)?;
                         0
                     }
                 };
@@ -274,6 +278,30 @@ impl Task {
             }
             _ => return Err(b"unknown userspace scheduler action"),
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    fn read_last_error(&self) -> Result<u32, &'static [u8]> {
+        #[cfg(feature = "win32-env-self-test")]
+        if self.context.gs_base != 0 {
+            let mut bytes = [0; 4];
+            if !self.pages.copy_from_user(crate::win32_env::LAST_ERROR, &mut bytes) {
+                return Err(b"TEB last-error read failed");
+            }
+            return Ok(u32::from_le_bytes(bytes));
+        }
+        Ok(self.last_error)
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
+    fn write_last_error(&mut self, value: u32) -> Result<(), &'static [u8]> {
+        #[cfg(feature = "win32-env-self-test")]
+        if self.context.gs_base != 0
+            && !self.pages.copy_to_user(crate::win32_env::LAST_ERROR, &value.to_le_bytes()) {
+            return Err(b"TEB last-error write failed");
+        }
+        self.last_error = value;
         Ok(())
     }
 
@@ -599,6 +627,8 @@ pub fn verify_pe_execution(
     verify_win32_process(frames, timer_verified)?;
     #[cfg(feature = "win32-memory-self-test")]
     verify_win32_memory(frames, timer_verified)?;
+    #[cfg(feature = "win32-env-self-test")]
+    verify_win32_env(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
     verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
@@ -1125,5 +1155,85 @@ fn verify_win32_memory(
         return Err(b"Win32 memory frames not reclaimed");
     }
     serial::write(b"sysVoid: Win32 virtual allocation protection and release verified; private zeroed reuse and frames reclaimed\r\n");
+    Ok(())
+}
+
+#[cfg(feature = "win32-env-self-test")]
+fn read_gs_base() -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!("rdmsr", in("ecx") 0xc0000101u32, out("eax") low, out("edx") high, options(nostack));
+    }
+    u64::from(low) | (u64::from(high) << 32)
+}
+
+#[cfg(feature = "win32-env-self-test")]
+fn verify_win32_env(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    use crate::win32_env::{Blocks, TEB, PEB};
+    const EXE: &[u8] = include_bytes!("../target/pe-fixture/win32/env.exe");
+    const DLL: &[u8] = include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
+    let image = crate::pe::Image::parse(EXE).map_err(|_| &b"Win32 env image refused"[..])?;
+    let mut exe = [0u8; 12288];
+    let mut dll = [0u8; 12288];
+    let plan = crate::pe_pair_process::Plan::fixed_selected(
+        crate::pe_binding::Library::Kernel32, EXE, DLL, &mut exe, &mut dll,
+    ).map_err(|_| &b"Win32 env pair refused"[..])?;
+    let layout = plan.layout().map_err(|_| &b"Win32 env base layout refused"[..])?;
+    let a = Blocks::new(0x4401, image.preferred_base()).ok_or(&b"Win32 env A refused"[..])?;
+    let b = Blocks::new(0x4402, image.preferred_base()).ok_or(&b"Win32 env B refused"[..])?;
+    let la = a.layout(&layout).ok_or(&b"Win32 env A layout refused"[..])?;
+    let lb = b.layout(&layout).ok_or(&b"Win32 env B layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let gs = read_gs_base();
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut first = Task::new(frames, &la, 0x4401, 0x4400, timer.is_some(), false)
+            .ok_or(&b"Win32 env A task refused"[..])?;
+        let mut second = Task::new(frames, &lb, 0x4402, 0x4401, timer.is_some(), false)
+            .ok_or(&b"Win32 env B task refused"[..])?;
+        let root = first.pages.root_address();
+        if root == second.pages.root_address() {
+            return Err(&b"Win32 env roots overlap"[..]);
+        }
+        for task in [&mut first, &mut second] {
+            task.context.gs_base = TEB as u64;
+            if !task.pages.copy_to_user(PEB as u64 + 0x20, &[0; 8]) {
+                return Err(&b"Win32 env PEB not writable"[..]);
+            }
+        }
+        let mut service = crate::file_calls::Unavailable;
+        while !first.finished || !second.finished {
+            for task in [&mut first, &mut second] {
+                if !task.finished {
+                    task.dispatch(timer.as_ref(), &mut service)?;
+                    if task.faulted || read_gs_base() != gs {
+                        return Err(&b"Win32 env task fault or kernel GS restoration failed"[..]);
+                    }
+                }
+            }
+        }
+        for task in [&mut first, &mut second] {
+            let mut bytes = [0; 8];
+            if !task.pages.copy_from_user(PEB as u64 + 0x20, &mut bytes)
+                || u64::from_le_bytes(bytes) != task.id
+                || task.read_last_error()? != task.id as u32 {
+                return Err(&b"Win32 env private metadata mismatch"[..]);
+            }
+        }
+        Ok(root)
+    })();
+    unsafe { frames.rewind(checkpoint) };
+    let root = outcome?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) {
+        return Err(b"Win32 env frames not reclaimed");
+    }
+    serial::write(b"sysVoid: Win32 PEB TEB GS switching and private last-error state verified; frames reclaimed\r\n");
     Ok(())
 }
