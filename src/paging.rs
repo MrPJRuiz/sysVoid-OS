@@ -204,6 +204,20 @@ impl UserPages {
     }
 
     #[cfg(feature = "win32-memory-self-test")]
+    pub fn verify_win32_heap_mapping(&self) -> bool {
+        let entry = unsafe { self.heap_entry().read_volatile() };
+        if self.heap_protect == 0 {
+            return entry == 0;
+        }
+        // Hardware may set accessed and dirty bits after guest use.
+        let expected = self.heap_frame | PRESENT | USER | NX
+            | if self.heap_protect == 4 { WRITABLE } else { 0 };
+        (entry & !((1 << 5) | (1 << 6))) == expected
+            && self.buffer_plan(WIN32_HEAP, 1, false).is_some()
+            && self.buffer_plan(WIN32_HEAP, 1, true).is_some() == (self.heap_protect == 4)
+    }
+
+    #[cfg(feature = "win32-memory-self-test")]
     pub fn win32_allocate(&mut self, address: u64, size: u64, flags: u64, protect: u64) -> u64 {
         if self.heap_frame == 0 || self.heap_protect != 0 || address != 0
             || !(1..=PAGE_SIZE as u64).contains(&size) || flags != 0x3000
