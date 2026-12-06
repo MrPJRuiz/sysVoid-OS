@@ -10,6 +10,7 @@ type Result<T>=core::result::Result<T,Error>;
 pub enum State{CopyDest,CopySource,RenderTarget,Present}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Handle(u64);
+impl Handle{pub const fn from_raw(value:u64)->Self{Self(value)}pub const fn raw(self)->u64{self.0}}
 #[derive(Clone,Copy)]
 struct Resource{generation:u32,state:Option<State>,pixels:[u32;PIXELS]}
 impl Resource{const EMPTY:Self=Self{generation:0,state:None,pixels:[0;PIXELS]};}
@@ -53,6 +54,8 @@ impl Device{
         let i=self.index(h)?;self.resources[i].pixels.fill(0);self.resources[i].state=None;Ok(())
     }
     pub fn completed(&self)->u64{self.completed}
+    pub fn clear(&mut self){for r in &mut self.resources{r.pixels.fill(0);r.state=None;}}
+    pub fn empty(&self)->bool{self.resources.iter().all(|r|r.state.is_none())}
     pub fn present(&self,h:Handle)->Result<&[u32;PIXELS]>{
         let i=self.index(h)?;
         if self.resources[i].state!=Some(State::Present){return Err(Error::State);}

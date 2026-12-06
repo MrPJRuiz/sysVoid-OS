@@ -13,6 +13,7 @@ pub enum Library {
     Gdi32,
     Dxgi,
     D3d12,
+    SvRender,
 }
 impl Library {
     pub(crate) fn name(self) -> &'static [u8] {
@@ -25,12 +26,14 @@ impl Library {
             Self::Gdi32 => b"Gdi32.dll",
             Self::Dxgi => b"dxgi.dll",
             Self::D3d12 => b"d3d12.dll",
+            Self::SvRender => b"SysVoidRender.dll",
         }
     }
     pub(crate) fn permits(self, symbol: pe_imports::Symbol<'_>) -> bool {
         match self {
             Self::Fixture => true,
             Self::Dxgi => matches!(symbol,pe_imports::Symbol::Name{name,..} if matches!(name,b"CreateDXGIFactory"|b"CreateDXGIFactory1")),
+            Self::SvRender => matches!(symbol,pe_imports::Symbol::Name{name,..} if [b"SvCreateImage".as_slice(),b"SvSubmit",b"SvReadPresent",b"SvReleaseImage",b"SvCompletedFence"].contains(&name)),
             Self::D3d12 => matches!(symbol,pe_imports::Symbol::Name{name,..} if name==b"D3D12CreateDevice"),
             Self::Gdi32 => match symbol {
                 pe_imports::Symbol::Name {name,..} => [b"CreateCompatibleDC".as_slice(), b"CreateCompatibleBitmap", b"SelectObject", b"SetPixel", b"GetPixel", b"BitBlt", b"DeleteObject", b"DeleteDC"].contains(&name),

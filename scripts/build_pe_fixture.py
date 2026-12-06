@@ -98,6 +98,10 @@ def main():
             subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(source),'-o',str(obj)],check=True,cwd=ROOT)
         subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0',f'/base:{base}',f'/def:{ROOT/f"runtime/win32/{name}.def"}',f'/implib:{win32/f"{name}.lib"}',f'/out:{win32/f"{name}.dll"}',str(win32/f'{name}.obj')],check=True,cwd=ROOT)
         subprocess.run([str(linker),'-flavor','link',f'/entry:sysvoid_{name}_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/f"{name}.exe"}',str(win32/f'{name}-probe.obj'),str(win32/'Kernel32.lib'),str(win32/f'{name}.lib')],check=True,cwd=ROOT)
+    for source,obj in [(ROOT/'runtime/win32/svrender.rs',win32/'svrender.obj'),(ROOT/'apps/pe-fixture/win32_svrender.rs',win32/'svrender-probe.obj')]:
+        subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(source),'-o',str(obj)],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/dll','/noentry','/nodefaultlib','/machine:x64','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f80000a0000',f'/def:{ROOT/"runtime/win32/svrender.def"}',f'/implib:{win32/"SysVoidRender.lib"}',f'/out:{win32/"SysVoidRender.dll"}',str(win32/'svrender.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_svrender_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"svrender.exe"}',str(win32/'svrender-probe.obj'),str(win32/'Kernel32.lib'),str(win32/'SysVoidRender.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',

@@ -1,0 +1,7 @@
+LIBRARY SysVoidRender.dll
+EXPORTS
+    SvCreateImage=sysvoid_SvCreateImage
+    SvSubmit=sysvoid_SvSubmit
+    SvReadPresent=sysvoid_SvReadPresent
+    SvReleaseImage=sysvoid_SvReleaseImage
+    SvCompletedFence=sysvoid_SvCompletedFence

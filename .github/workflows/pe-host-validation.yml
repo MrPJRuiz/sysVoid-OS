@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -158,7 +158,7 @@ jobs:
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/win32-dxgi-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-dxgi
       - name: Test protected software graphics reference device
         run: |
-          rustc --edition=2024 --test src/software_gpu.rs --target x86_64-unknown-linux-gnu -o target/registry-host/software-gpu-tests
+          rustc --edition=2024 --test scripts/software_gpu_host.rs --target x86_64-unknown-linux-gnu -o target/registry-host/software-gpu-tests
           target/registry-host/software-gpu-tests
       - name: Verify native software graphics resource pipeline and triangle screenshot
         run: |

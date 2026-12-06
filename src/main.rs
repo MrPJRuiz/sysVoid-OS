@@ -154,6 +154,8 @@ mod win32_gdi32;
 mod win32_dxgi;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
 mod software_gpu;
+#[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
+mod software_gpu_calls;
 #[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
 mod pe_gui_process;
 #[cfg(all(feature = "win32-desktop-self-test", not(feature = "exception-self-test")))]
