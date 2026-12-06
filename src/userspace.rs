@@ -161,6 +161,8 @@ struct Task {
     dxgi:Option<crate::win32_dxgi::Dxgi>,
     #[cfg(feature = "win32-dxgi-self-test")]
     d3d12:bool,
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    d3objects:Option<crate::win32_d3d12_objects::Objects>,
     #[cfg(feature = "win32-render-self-test")]
     software:Option<crate::software_gpu::Device>,
     #[cfg(feature = "win32-files-self-test")]
@@ -227,6 +229,8 @@ impl Task {
             dxgi:None,
             #[cfg(feature = "win32-dxgi-self-test")]
             d3d12:false,
+            #[cfg(feature="win32-d3d12-object-self-test")]
+            d3objects:None,
             #[cfg(feature = "win32-render-self-test")]
             software:None,
             #[cfg(feature = "win32-files-self-test")]
@@ -265,6 +269,8 @@ impl Task {
         if matches!(action,1|5){if let Some(d)=self.dxgi.as_mut(){d.clear();}}
         #[cfg(feature = "win32-render-self-test")]
         if matches!(action,1|5){if let Some(d)=self.software.as_mut(){d.clear();}}
+        #[cfg(feature="win32-d3d12-object-self-test")]
+        if matches!(action,1|5){if let Some(d)=self.d3objects.as_mut(){d.clear();}}
         match action {
             1 => {
                 self.log(b" exited with status=");
@@ -474,6 +480,11 @@ impl Task {
             17 => {
                 let r=&self.context.registers;let op=r.rax;let args=[r.rcx,r.rdx,r.r8,r.r9,r.r10];
                 self.context.registers.rax=self.software.as_mut().map_or(0,|d|crate::software_gpu_calls::call(d,&mut self.pages,op,args));
+            }
+            #[cfg(feature="win32-d3d12-object-self-test")]
+            18 => {
+                let r=&self.context.registers;let op=r.rax;let args=[r.rcx,r.rdx,r.r8,r.r9,r.r10];
+                self.context.registers.rax=self.d3objects.as_mut().map_or(0x80004001,|d|d.call(&mut self.pages,op,args));
             }
             4 => {
                 let r = &self.context.registers;
@@ -777,6 +788,8 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         85..=95 => 16,
         #[cfg(feature = "win32-render-self-test")]
         96..=106 => 17,
+        #[cfg(feature="win32-d3d12-object-self-test")]
+        107..=117 => 18,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -2291,7 +2304,10 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
         let mut b=Task::new(frames,&lb,first+1,first,timer.is_some(),false).ok_or(&b"DXGI task B refused"[..])?;
         let root=a.pages.root_address();
         if root==b.pages.root_address(){return Err(&b"DXGI roots overlap"[..]);}
-        for task in [&mut a,&mut b]{task.context.gs_base=TEB as u64;if library==crate::pe_binding::Library::Dxgi{task.dxgi=Some(crate::win32_dxgi::Dxgi::new(0x7f8000072000,0x7f8000073000));}else if library==crate::pe_binding::Library::D3d12{task.d3d12=true;}
+        for task in [&mut a,&mut b]{task.context.gs_base=TEB as u64;if library==crate::pe_binding::Library::Dxgi{task.dxgi=Some(crate::win32_dxgi::Dxgi::new(0x7f8000072000,0x7f8000073000));}else if library==crate::pe_binding::Library::D3d12{task.d3d12=true;
+                #[cfg(feature="win32-d3d12-object-self-test")]
+                if first==0x5701{task.d3objects=Some(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008));}
+            }
             #[cfg(feature = "win32-render-self-test")]
             if library==crate::pe_binding::Library::SvRender{task.pages.prepare_win32_heap(frames).ok_or(&b"software readback heap unavailable"[..])?;task.software=Some(crate::software_gpu::Device::new(task.id as u32).map_err(|_| &b"software device refused"[..])?);}}
         let mut service=crate::file_calls::Unavailable;
@@ -2323,6 +2339,8 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
             if a.finished&&b.finished{
                 #[cfg(feature="virtio-texture-self-test")]
                 if capture.is_some(){return Err(&b"guest texture publication missing"[..]);}
+                #[cfg(feature="win32-d3d12-object-self-test")]
+                if [&a,&b].iter().any(|t|t.d3objects.as_ref().is_some_and(|d|!d.empty())){return Err(&b"D3D12 object cleanup failed"[..]);}
                 if [&a,&b].iter().any(|t|t.dxgi.as_ref().is_some_and(|d|!d.empty())){return Err(&b"DXGI graphics cleanup failed"[..]);}
                 #[cfg(feature = "win32-render-self-test")]
                 if [&a,&b].iter().any(|t|t.software.as_ref().is_some_and(|d|!d.empty()||!t.pages.win32_heap_empty())){return Err(&b"software resource teardown failed"[..]);}
@@ -2346,6 +2364,11 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
     verify_win32_dxgi_pair(frames,timer_verified,0x5001,include_bytes!("../target/pe-fixture/win32/dxgi.exe"),include_bytes!("../target/pe-fixture/win32/dxgi.dll"),Library::Dxgi,None)?;
     verify_win32_dxgi_pair(frames,timer_verified,0x5101,include_bytes!("../target/pe-fixture/win32/d3d12.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
     serial::write(b"sysVoid: DXGI software adapter COM enumeration and honest D3D12 unsupported device capability verified; frames reclaimed\r\n");
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    {
+        verify_win32_dxgi_pair(frames,timer_verified,0x5701,include_bytes!("../target/pe-fixture/win32/d3dobjects.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
+        serial::write(b"sysVoid: two isolated PE experimental D3D12 COM device and CPU fence clients verified\r\n");
+    }
     #[cfg(feature = "win32-render-self-test")]
     {
         verify_win32_dxgi_pair(frames,timer_verified,0x5201,include_bytes!("../target/pe-fixture/win32/svrender.exe"),include_bytes!("../target/pe-fixture/win32/SysVoidRender.dll"),Library::SvRender,None)?;

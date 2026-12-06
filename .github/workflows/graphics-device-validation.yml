@@ -1,7 +1,7 @@
 name: Graphics device qualification
 on:
   push:
-    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging]
+    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging]
 permissions:
   contents: read
 concurrency:
@@ -59,3 +59,9 @@ jobs:
         run: |
           cargo build --release --locked --offline --features virtio-clipping-self-test --target-dir target/virtio-clipping-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-clipping-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-clipping
+      - name: Verify D3D12 object and CPU fence contracts
+        run: |
+          rustc --edition=2024 --test scripts/d3dobjects_host.rs --target x86_64-unknown-linux-gnu -o target/graphics-host/d3dobjects
+          target/graphics-host/d3dobjects
+          cargo build --release --locked --offline --features win32-d3d12-object-self-test --target-dir target/d3dobjects-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/d3dobjects-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-d3objects

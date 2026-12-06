@@ -1,3 +1,4 @@
 LIBRARY d3d12.dll
 EXPORTS
     D3D12CreateDevice=sysvoid_D3D12CreateDevice
+    SvCreateExperimentalD3D12Device=sysvoid_SvCreateExperimentalD3D12Device

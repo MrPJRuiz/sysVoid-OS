@@ -110,6 +110,8 @@ def main():
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_svperspective_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"svperspective.exe"}',str(win32/'svperspective.obj'),str(win32/'Kernel32.lib'),str(win32/'SysVoidRender.lib')],check=True,cwd=ROOT)
     subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_svclip.rs'),'-o',str(win32/'svclip.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_svclip_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"svclip.exe"}',str(win32/'svclip.obj'),str(win32/'Kernel32.lib'),str(win32/'SysVoidRender.lib')],check=True,cwd=ROOT)
+    subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_d3dobjects.rs'),'-o',str(win32/'d3dobjects.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_d3dobjects_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"d3dobjects.exe"}',str(win32/'d3dobjects.obj'),str(win32/'Kernel32.lib'),str(win32/'d3d12.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',

@@ -152,6 +152,8 @@ mod win32_user32;
 mod win32_gdi32;
 #[cfg(all(feature = "win32-dxgi-self-test", not(feature = "exception-self-test")))]
 mod win32_dxgi;
+#[cfg(all(feature = "win32-d3d12-object-self-test",not(feature = "exception-self-test")))]
+mod win32_d3d12_objects;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
 mod software_gpu;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
