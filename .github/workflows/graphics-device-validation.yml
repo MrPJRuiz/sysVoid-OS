@@ -1,7 +1,7 @@
 name: Graphics device qualification
 on:
   push:
-    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging]
+    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging, dev/win32-d3d12-queue-staging]
 permissions:
   contents: read
 concurrency:
@@ -65,3 +65,7 @@ jobs:
           target/graphics-host/d3dobjects
           cargo build --release --locked --offline --features win32-d3d12-object-self-test --target-dir target/d3dobjects-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/d3dobjects-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-d3objects
+      - name: Verify experimental D3D12 command lifecycle and queue fences
+        run: |
+          cargo build --release --locked --offline --features win32-d3d12-queue-self-test --target-dir target/d3queue-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/d3queue-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-d3queue

@@ -55,6 +55,59 @@ removed:
     mov eax,117
     int 0x80
     ret
+create_queue:
+    mov eax,118
+    int 0x80
+    ret
+create_allocator:
+    mov eax,119
+    int 0x80
+    ret
+create_list:
+    // RCX=this, EDX=node, R8D=type, R9=allocator; stack PSO,IID,out.
+    or edx,r8d
+    mov r8,r9
+    mov r9,[rsp+48]
+    mov r10,[rsp+56]
+    cmp qword ptr [rsp+40],0
+    je 1f
+    or edx,1
+1:
+    mov eax,120
+    int 0x80
+    ret
+reset_allocator:
+    mov eax,121
+    int 0x80
+    ret
+list_type:
+    mov eax,122
+    int 0x80
+    ret
+close_list:
+    mov eax,123
+    int 0x80
+    ret
+reset_list:
+    mov eax,124
+    int 0x80
+    ret
+execute_lists:
+    mov eax,125
+    int 0x80
+    ret
+queue_signal:
+    mov eax,126
+    int 0x80
+    ret
+queue_wait:
+    mov eax,127
+    int 0x80
+    ret
+unsupported_work:
+    mov eax,128
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -64,6 +117,12 @@ device:
     .quad device_table
 fence:
     .quad fence_table
+queue:
+    .quad queue_table
+allocator:
+    .quad allocator_table
+list:
+    .quad list_table
 device_table:
     .quad query
     .quad addref
@@ -73,11 +132,11 @@ device_table:
     .quad unsupported
     .quad unsupported
     .quad node_count
+    .quad create_queue
+    .quad create_allocator
     .quad unsupported
     .quad unsupported
-    .quad unsupported
-    .quad unsupported
-    .quad unsupported
+    .quad create_list
     .quad unsupported
     .quad unsupported
     .quad unsupported
@@ -121,4 +180,95 @@ fence_table:
     .quad completed
     .quad event
     .quad signal
+queue_table:
+    .quad query
+    .quad addref
+    .quad release
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad get_device
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad execute_lists
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad queue_signal
+    .quad queue_wait
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+allocator_table:
+    .quad query
+    .quad addref
+    .quad release
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad get_device
+    .quad reset_allocator
+list_table:
+    .quad query
+    .quad addref
+    .quad release
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad unsupported
+    .quad get_device
+    .quad list_type
+    .quad close_list
+    .quad reset_list
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
+    .quad unsupported_work
 "#);

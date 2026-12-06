@@ -12,22 +12,34 @@ const DEVICE:[u8;16]=[0xf1,0x19,0x98,0x18,0xb6,0x1d,0x57,0x4b,0xbe,0x54,0x18,0x2
 const CHILD:[u8;16]=[0x4b,0xb9,0x5d,0x90,0x0c,0xa0,0x40,0x41,0x9d,0xf5,0x2b,0x64,0xca,0x9e,0xa3,0x57];
 const PAGEABLE:[u8;16]=[0xfb,0x58,0xee,0x63,0x68,0x12,0x35,0x48,0x86,0xda,0xf0,0x08,0xce,0x62,0xf0,0xd6];
 const FENCE:[u8;16]=[0xcf,0x3d,0x75,0x0a,0xd8,0xc4,0x91,0x4b,0xad,0xf6,0xbe,0x5a,0x60,0xd9,0x5a,0x76];
-pub struct Objects{device:u64,fence:u64,refs:[u32;2],value:u64}
+const QUEUE:[u8;16]=[0xa6,0x70,0xc8,0x0e,0x7e,0x5d,0x22,0x4c,0x8c,0xfc,0x5b,0xaa,0xe0,0x76,0x16,0xed];
+const ALLOC:[u8;16]=[0xe4,0xde,0x02,0x61,0x59,0xaf,0x09,0x4b,0xb9,0x99,0xb4,0x4d,0x73,0xf0,0x9b,0x24];
+const LIST:[u8;16]=[0x0f,0x0d,0x16,0x5b,0x1b,0xac,0x85,0x41,0x8b,0xa8,0xb3,0xae,0x42,0xa5,0xa4,0x55];
+const BASE_LIST:[u8;16]=[0x1c,0xd9,0x16,0x71,0xe4,0xe7,0xce,0x47,0xb8,0xc6,0xec,0x81,0x68,0xf4,0x37,0xe5];
+const REMOVED:u64=0x887a0005;
+pub struct Objects{device:u64,fence:u64,refs:[u32;5],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;2],value:0}}
-    pub fn clear(&mut self){self.refs=[0;2];self.value=0;}
-    pub fn empty(&self)->bool{self.refs==[0;2]}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;5],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0}}
+    pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
+    pub fn empty(&self)->bool{self.refs==[0;5]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
-    fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence}}
-    fn live(&self,a:u64)->Option<usize>{(0..2).find(|&i|self.refs[i]>0&&self.address(i)==a)}
-    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||if i==0{id==DEVICE}else{id==FENCE||id==CHILD||id==PAGEABLE}}
+    fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
+    fn live(&self,a:u64)->Option<usize>{(0..5).find(|&i|self.refs[i]>0&&self.address(i)==a)}
+    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,_=>false}}
     fn add(&mut self,mem:&mut impl UserMemory,i:usize,out:u64)->u64{
         let addr=self.address(i);
         if !mem.validate(addr,8,false)||mem.validate(addr,8,true){return INVALID;}
         let Some(n)=self.refs[i].checked_add(1)else{return FAIL;};
         if !Self::output(mem,out,addr){return POINTER;}
         self.refs[i]=n;OK
+    }
+    fn create_child(&mut self,mem:&mut impl UserMemory,i:usize,id:u64,out:u64)->u64{
+        let Some(id)=Self::iid(mem,id)else{return POINTER;};
+        if !Self::output(mem,out,0){return POINTER;}
+        if !Self::accepts(i,id){return NO_INTERFACE;}
+        if self.refs[i]!=0||self.refs[0]==u32::MAX{return FAIL;}
+        let status=self.add(mem,i,out);if status==OK{self.refs[0]+=1;}status
     }
     pub fn call(&mut self,mem:&mut impl UserMemory,op:u64,args:[u64;5])->u64{
         let [a,b,c,d,e]=args;
@@ -52,9 +64,17 @@ impl Objects{
                 // Fence owns one device reference until its final release.
                 // The internal parent reference cannot be released by a stale
                 // external device pointer after all external refs are gone.
-                if i==0&&self.refs[0]==1&&self.refs[1]!=0{return 1;}
+                let internal=if i==0{self.refs[1..].iter().filter(|&&n|n!=0).count() as u32}else if i==3&&self.refs[4]!=0{1}else{0};
+                if self.refs[i]<=internal{return u64::from(self.refs[i]);}
                 self.refs[i]-=1;
-                if i==1&&self.refs[i]==0{self.refs[0]-=1;self.value=0;}
+                if i!=0&&self.refs[i]==0{
+                    self.refs[0]-=1;
+                    if i==1{self.value=0;}
+                    if i==4{
+                        self.open=false;self.poisoned=false;self.list_epoch=0;
+                        self.refs[3]-=1;if self.refs[3]==0{self.refs[0]-=1;}
+                    }
+                }
                 u64::from(self.refs[i])
             }
             111 if i==0=>1, // one software node in this experimental object
@@ -69,7 +89,7 @@ impl Objects{
                 if status==OK{self.refs[0]+=1;self.value=b;}
                 status
             }
-            113 if i==1=>{
+            113 if i!=0=>{
                 let Some(id)=Self::iid(mem,b)else{return POINTER;};
                 if !Self::output(mem,c,0){return POINTER;}
                 if !Self::accepts(0,id){return NO_INTERFACE;}
@@ -81,7 +101,66 @@ impl Objects{
                 if b==u64::MAX{return INVALID;}self.value=b;OK
             }
             116 if i==1=>if c==0&&b<=self.value{OK}else{NOT_IMPL},
-            117 if i==0=>OK, // no device-removal event in this test object
+            117 if i==0=>if self.removed{REMOVED}else{OK},
+            // Only DIRECT, normal-priority, non-shared, single-node queues.
+            118 if i==0=>{
+                let mut desc=[0;16];
+                if !Self::output(mem,d,0){return POINTER;}
+                if !mem.copy_in(b,&mut desc){return POINTER;}
+                if self.removed{return REMOVED;}
+                if desc!=[0;16]{return INVALID;}
+                self.create_child(mem,2,c,d)
+            }
+            119 if i==0=>{
+                if !Self::output(mem,d,0){return POINTER;}
+                if self.removed{return REMOVED;}
+                if b!=0{return INVALID;}
+                let result=self.create_child(mem,3,c,d);
+                if result==OK{self.epoch=1;}result
+            }
+            // CreateCommandList has six explicit arguments. The thunk checks
+            // the initial pipeline is null, then packs IID/output into r9/r10.
+            120 if i==0=>{
+                if !Self::output(mem,e,0){return POINTER;}
+                if self.removed{return REMOVED;}
+                if b!=0||c!=self.address(3)||self.refs[3]==0||self.refs[3]==u32::MAX{return INVALID;}
+                let result=self.create_child(mem,4,d,e);
+                if result==OK{self.refs[3]+=1;self.open=true;self.poisoned=false;self.list_epoch=self.epoch;}result
+            }
+            121 if i==3=>{
+                if self.removed{return REMOVED;}
+                if self.refs[4]!=0&&self.open{return FAIL;}
+                let Some(next)=self.epoch.checked_add(1)else{return FAIL;};self.epoch=next;OK
+            }
+            122 if i==4=>0, // DIRECT
+            123 if i==4=>{
+                if self.removed{return REMOVED;}
+                if !self.open||self.poisoned{return FAIL;}
+                self.open=false;OK
+            }
+            124 if i==4=>{
+                if self.removed{return REMOVED;}
+                if self.open||self.poisoned||b!=self.address(3)||self.refs[3]==0||c!=0{return INVALID;}
+                self.open=true;self.list_epoch=self.epoch;OK
+            }
+            125 if i==2=>{
+                // Empty list execution is synchronous. The real API is void;
+                // invalid submissions latch device removal, never fake success.
+                let mut pointer=[0;8];
+                if self.removed||b!=1||!mem.copy_in(c,&mut pointer)||u64::from_le_bytes(pointer)!=self.address(4)
+                    ||self.refs[4]==0||self.open||self.poisoned||self.list_epoch!=self.epoch{
+                    self.removed=true;return REMOVED;
+                }
+                let Some(next)=self.submitted.checked_add(1)else{self.removed=true;return REMOVED;};
+                self.submitted=next;OK
+            }
+            126|127 if i==2=>{
+                if self.removed{return REMOVED;}
+                if b!=self.fence||self.refs[1]==0||c==u64::MAX{return INVALID;}
+                if op==126{self.value=c;OK}else if c<=self.value{OK}else{NOT_IMPL}
+            }
+            128 if i==4=>{self.poisoned=true;NOT_IMPL}
+            128 if i==2=>{self.removed=true;REMOVED},
             _=>NOT_IMPL,
         }
     }
@@ -94,6 +173,29 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    #[test]fn queue_allocator_list_epoch_and_removal(){
+        let mut m=M([0;512]);for (offset,id) in [(16,DEVICE),(32,FENCE),(80,QUEUE),(96,ALLOC),(112,LIST)]{m.0[offset..offset+16].copy_from_slice(&id);}
+        let mut d=Objects::new(48,56);
+        assert_eq!(d.call(&mut m,107,[16,128,48,56,0]),OK);
+        assert_eq!(d.call(&mut m,118,[48,160,80,136,0]),OK);
+        assert_eq!(d.call(&mut m,119,[48,0,96,144,0]),OK);
+        assert_eq!(d.call(&mut m,120,[48,0,72,112,152]),OK);
+        assert_eq!(d.call(&mut m,121,[72,0,0,0,0]),FAIL);
+        assert_eq!(d.call(&mut m,123,[80,0,0,0,0]),OK);
+        m.0[184..192].copy_from_slice(&80u64.to_le_bytes());
+        assert_eq!(d.call(&mut m,125,[64,1,184,0,0]),OK);
+        assert_eq!(d.submitted,1);
+        assert_eq!(d.call(&mut m,121,[72,0,0,0,0]),OK);
+        assert_eq!(d.call(&mut m,124,[80,72,0,0,0]),OK);
+        assert_eq!(d.call(&mut m,123,[80,0,0,0,0]),OK);
+        assert_eq!(d.call(&mut m,125,[64,1,184,0,0]),OK);
+        assert_eq!(d.call(&mut m,121,[72,0,0,0,0]),OK);
+        assert_eq!(d.call(&mut m,125,[64,1,184,0,0]),REMOVED);
+        assert_eq!(d.submitted,2);
+        assert_eq!(d.call(&mut m,117,[48,0,0,0,0]),REMOVED);
+        for a in [80,72,64,48]{d.call(&mut m,110,[a,0,0,0,0]);}
+        assert!(d.empty());
     }
     #[test]fn lifetime_and_cpu_fence(){
         let mut m=M([0;512]);m.0[16..32].copy_from_slice(&DEVICE);m.0[32..48].copy_from_slice(&FENCE);
