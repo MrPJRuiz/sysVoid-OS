@@ -1394,6 +1394,10 @@ fn verify_file_calls(
     _display: Option<crate::framebuffer::Framebuffer>,
     #[cfg(feature = "usb-input-self-test")] input: Option<crate::usb::Controller>,
 ) -> Result<(), &'static [u8]> {
+    #[cfg(feature = "win32-disk-self-test")]
+    return verify_win32_disk(io, root, partitions, trim_limit, frames, timer);
+    #[cfg(not(feature = "win32-disk-self-test"))]
+    {
     let scratch = write_fixture_partition(partitions)?;
     check_scratch(io, scratch, &[0x69; 512])?;
     let mut device = MountedNvme {
@@ -1496,4 +1500,65 @@ fn verify_file_calls(
         check_scratch(io, scratch, &[0x69; 512])?;
         Ok(())
     }
+    }
+}
+
+#[cfg(all(feature = "win32-disk-self-test", not(feature = "exception-self-test")))]
+fn verify_win32_disk(
+    io: &mut BlockIo<'_>, root: gpt::Partition, partitions: gpt::Partitions,
+    trim_limit: Option<u32>, frames: &mut FrameAllocator, timer: bool,
+) -> Result<(), &'static [u8]> {
+    let scratch = write_fixture_partition(partitions)?;
+    check_scratch(io, scratch, &[0x69; 512])?;
+    let mut device = MountedNvme { io, partition: root, trim_limit };
+    let mut cached = crate::block_cache::Cached::new(&mut device);
+    const NOW: u32 = 1_796_342_400;
+    const DATA: &[u8] = b"sysVoid file\n";
+    let admin = crate::access::Credentials::new(0,0,&[],0)?;
+    {
+        let mut fs = ext4::write::Filesystem::open(&mut cached)?;
+        {
+            let mut mount = crate::access::Mount::new(&mut fs, false);
+            crate::storage_setup::prepare(&mut mount, NOW)?;
+            let mut system = mount.access(&admin);
+            // New disposable image only. Refuse pre-existing drive contents.
+            for path in [b"win32" as &[u8], b"win32/windows", b"win32/windows/system32",
+                b"win32/program files", b"win32/programdata", b"win32/users", b"win32/temp"] {
+                system.create(path, true, 0o755, NOW)?;
+            }
+            system.create(b"win32/readme.txt", false, 0o644, NOW)?;
+            if system.write_at(b"win32/readme.txt",0,DATA,NOW)? != DATA.len() {
+                return Err(b"Win32 disk seed short write");
+            }
+        }
+        fs.sync()?;
+    }
+    {
+        let mut fs = ext4::write::Filesystem::open_read_only(&mut cached)?;
+        let mut mount = crate::access::Mount::new(&mut fs, true);
+        crate::storage_setup::verify(&mut mount)?;
+        let identities = [
+            (0x4601, crate::access::Credentials::new(1000,1000,&[],0o077)?),
+            (0x4602, crate::access::Credentials::new(1001,1001,&[],0o077)?),
+        ];
+        // The original PE tasks are non-root and may only open the translated
+        // read-only namespace. Raw native file syscalls are refused by dispatch.
+        let mut service = crate::file_calls::Files::new(&mut mount,&identities,NOW)?;
+        crate::userspace::run_win32_files(frames,timer,&mut service)?;
+        if service.handles_remaining() != 0 || service.closed_tasks != 2
+            || service.successes[0] != 2 || service.successes[1] != 6 || service.successes[4] != 1 {
+            return Err(b"Win32 disk service counts or cleanup mismatch");
+        }
+        drop(service);
+        let mut system = mount.access(&admin);
+        let mut bytes = [0; DATA.len()];
+        if system.read(b"win32/readme.txt",0,&mut bytes)? != DATA.len() || bytes != DATA
+            || system.create(b"win32/readonly-probe",false,0o600,NOW).is_ok() {
+            return Err(b"Win32 disk remount or read-only guard failed");
+        }
+    }
+    drop(cached);
+    check_scratch(io, scratch, &[0x69; 512])?;
+    serial::write(b"sysVoid: Win32 C drive provisioned flushed remounted and read by isolated PE tasks\r\n");
+    Ok(())
 }
