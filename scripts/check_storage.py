@@ -27,7 +27,7 @@ def main() -> None:
         subprocess.run(command, cwd=ROOT, check=True)
 
     cases = {
-        "file-fault-preemption-self-test": [("file-syscalls-recovery-preemption", [])],
+        "file-fault-preemption-self-test": [("file-syscalls-recovery-preemption", []), ("file-syscalls-invalid-recovery-preemption", []), ("file-syscalls-divide-recovery-preemption", [])],
         "file-fault-recovery-self-test": [("file-syscalls-recovery", []), ("file-syscalls-recovery-groups", [])],
         "accounts-preemption-self-test": [("file-syscalls-accounts-preemption", [])],
         "accounts-self-test": [("file-syscalls-accounts", []), ("file-syscalls-accounts-abort", [])],

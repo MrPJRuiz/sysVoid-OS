@@ -1,6 +1,6 @@
 # Native file crash recovery qualification
 
-The shared opt-in `user-page-fault-recovery` exception gate is now qualified with
+The shared opt-in `user-fault-recovery` exception gate is now qualified with
 real task-owned file handles on the disposable native NVMe/ext4 fixture, in
 addition to the import-free PE memory probes. Desktop session builds now enable this gate and provide a
 [recovery notice](desktop-crash-recovery.md). This work does not add Windows file APIs.
@@ -11,7 +11,8 @@ The original native ELF probe accepts a development-only patched byte after its
 unique `SYSVOID FILE ABORT AFTER UNLINK` marker. Value zero keeps the normal
 probe, one keeps the older unexpected-exit test, and two makes task 1 read its
 supervisor-only alias immediately after renaming and unlinking an open file.
-Task 2 continues the complete normal file-call sequence with its own identity.
+Values three and four inject UD2 and divide-by-zero instead. Task 2 continues
+the complete normal file-call sequence with its own identity.
 The byte is patched only in the disposable boot volume, never in the source or
 normal compiled program. No arbitrary application is launched by this gate.
 
@@ -34,11 +35,13 @@ source .test-tools/env.sh
 uv run --no-project python scripts/check_storage.py \
   "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU" \
   --case file-syscalls-recovery --case file-syscalls-recovery-groups \
-  --case file-syscalls-recovery-preemption
+  --case file-syscalls-recovery-preemption \
+  --case file-syscalls-invalid-recovery-preemption \
+  --case file-syscalls-divide-recovery-preemption
 ```
 
 The first two cases use ordinary and multi-group ext4 layouts. The preemption
-case additionally requires the timer to interrupt task 1 before its fault.
+cases additionally require the timer to interrupt task 1 before its fault.
 Each case needs explicit recovery/cleanup markers and the healthy peer's actual
 exit event, then the host runs `e2fsck -fn` and verifies the disk guards through
 the existing storage smoke harness. Existing normal and unexpected-exit probes
@@ -47,7 +50,8 @@ closing task 1 invalidates its token while task 2's token remains usable.
 
 ## Remaining scope
 
-Only page faults from an active ring-3 context are recoverable by this gate.
+Page faults, invalid instructions and divide errors from active ring-3 contexts
+are recoverable by this gate. Non-page fault records require a zero address slot.
 Other exceptions and kernel faults remain fatal. The desktop has a basic recovery
 notice; automatic restart, persistent crash records, a general Windows runtime, SMP fault
 recovery or independent frame reclamation with long-lived peers is qualified.

@@ -55,26 +55,28 @@ it does not execute the input. Repeated fixture builds must be byte-identical.
 
 ## Remaining gates
 
-Broaden and integrate process fault recovery into desktop sessions; add bounded relocations and
+Broaden supported exception classes and process services; add bounded relocations and
 import binding, process/thread environment and a deliberately small documented
 API subset. PEB/TEB, DLL loading, registry, installers, Direct3D and anti-cheat
 compatibility are not implemented by this milestone. No proprietary Windows
 payload is included and no arbitrary downloaded EXE is executed by these tests.
 
-## Experimental page-fault containment
+## Experimental application fault containment
 
-`pe-fault-recovery-self-test` enables the shared `user-page-fault-recovery` gate,
-which recovers only CPU page faults whose
+`pe-fault-recovery-self-test` enables the shared `user-fault-recovery` gate
+(the older `user-page-fault-recovery` feature name remains an alias). It recovers
+divide errors, invalid instructions and page faults whose
 saved code selector is the exact ring-3 user selector and which have an active
 scheduler context. The exception bridge records vector, error bits, instruction
-pointer and CR2, abandons the failed user context, and restores the suspended
+pointer and CR2 (zero for non-page faults), abandons the failed user context, and restores the suspended
 kernel stack and floating-point state. Dispatch disarms the slice timer, restores
 the boot page-table root, marks the task faulted and invokes task-handle cleanup.
 Kernel faults, missing active contexts and other exception vectors remain fatal.
 Desktop session builds now enable the gate; see [desktop recovery](desktop-crash-recovery.md).
 
-Each of the NX, code-write and guard probes is paired with a healthy PE task.
-The test verifies exact page-fault metadata, runs the healthy peer to status 42,
+Each of the NX, code-write, guard, invalid-instruction and divide-by-zero probes
+is paired with a healthy PE task. The test verifies vectors/error codes and
+page-fault addresses, checks the actual UD2/DIV instruction bytes, runs the healthy peer to status 42,
 drops both page owners and checks frame reuse before repeating. The following
 native ELF tasks must also finish. Run the recovery build with
 `--expect-pe-recovery`. `pe-kernel-fault-self-test` adds a deliberate kernel UD2
@@ -85,3 +87,7 @@ recovery gate](file-crash-recovery.md) now checks real open-file/orphan cleanup.
 A basic desktop recovery notice is implemented. Other exception classes, SMP and individual frame reclamation
 while long-lived peers remain active are not yet qualified. Paired allocations
 are reclaimed only after both tasks finish.
+
+The non-page probes run after page faults, so stale CR2 values must be cleared
+rather than reported as fault addresses. Both #UD and #DE lack a CPU-pushed
+error code; these tests also cover the normalized software error-code slot.

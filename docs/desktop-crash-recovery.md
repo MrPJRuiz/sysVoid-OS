@@ -1,6 +1,6 @@
-# Desktop application page-fault recovery
+# Desktop application fault recovery
 
-Desktop session builds now enable the shared user page-fault recovery gate.
+Desktop session builds now enable the shared user-fault recovery gate.
 When a diagnostic task faults, its peer can finish, task handles are released,
 and paired user frame allocations are reclaimed. The authenticated desktop
 stays open and displays “Session check stopped unexpectedly” with a clickable
@@ -33,8 +33,10 @@ the filesystem with `e2fsck -fn`, checks for leftover session files and repeats
 after reboot under another account. Captures record the actual rendered notice.
 The ordinary desktop and unexpected-exit tests remain separate regressions.
 
-Only ring-3 page faults in active contexts are contained. Other CPU exception
-classes and kernel faults remain fatal. The supported application is still our
+Ring-3 page faults, invalid instructions and divide errors in active contexts
+are contained. The graphical test above uses a page fault; native PE and file
+service tests separately qualify the other two exception classes. Other CPU
+exception classes and kernel faults remain fatal. The supported application is still our
 original diagnostic ELF; this does not enable arbitrary EXE launching or Windows
 APIs. There is no automatic restart, saved crash history, general process manager
 or individual frame reclamation while long-lived peers remain active.

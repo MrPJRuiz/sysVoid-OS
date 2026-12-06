@@ -18,6 +18,8 @@ def main():
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_pe_user_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{user_exe}',str(user_obj)],check=True,cwd=ROOT)
     print(user_exe,user_exe.stat().st_size)
     probes = {
+        'invalid': '    ud2',
+        'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',
         'nx': '    lea rax, [rip + sysvoid_pe_state]\n    jmp rax',
         'write': '    mov byte ptr [rip + sysvoid_pe_user_entry], 144\n    ret',
         'guard': '    mov eax, dword ptr [rsp - 4096]\n    ret',

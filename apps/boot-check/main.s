@@ -244,12 +244,23 @@ file_probe:
     file_ok
     cmp byte ptr [rip + file_abort_after_unlink], 1
     je file_fail
-    cmp byte ptr [rip + file_abort_after_unlink], 2
-    jne 8f
     cmp ebp, 1000
+    jne 8f
+    cmp byte ptr [rip + file_abort_after_unlink], 3
+    je 9f
+    cmp byte ptr [rip + file_abort_after_unlink], 4
+    je 10f
+    cmp byte ptr [rip + file_abort_after_unlink], 2
     jne 8f
     // Task 1 faults with its unlinked inode still open; task 2 must survive.
     mov al, [r15]
+9:
+    ud2
+10:
+    xor edx, edx
+    mov eax, 1
+    xor ecx, ecx
+    div ecx
     ud2
 8:
     mov rdi, r12

@@ -365,9 +365,14 @@ pub fn run_session_report(
         {
             if !tasks[0].faulted
                 || tasks[1].faulted
-                || tasks[0].context.fault[0] != 14
-                || tasks[0].context.fault[1] != 5
-                || tasks[0].context.fault[3] != tasks[0].pages.supervisor_alias
+                || !match tasks[0].context.fault[0] {
+                    14 => {
+                        tasks[0].context.fault[1] == 5
+                            && tasks[0].context.fault[3] == tasks[0].pages.supervisor_alias
+                    }
+                    0 | 6 => tasks[0].context.fault[1] == 0 && tasks[0].context.fault[3] == 0,
+                    _ => false,
+                }
             {
                 return Err(b"file crash recovery metadata or peer failed");
             }
@@ -637,6 +642,18 @@ fn verify_pe_fault_recovery(
             4,
             0,
         ),
+        (
+            &include_bytes!("../assets/pe/probe-invalid.exe")[..],
+            6,
+            0,
+            0,
+        ),
+        (
+            &include_bytes!("../assets/pe/probe-divide.exe")[..],
+            0,
+            0,
+            0,
+        ),
     ] {
         let bad =
             crate::pe_process::Plan::parse(bytes).map_err(|_| &b"fault fixture refused"[..])?;
@@ -662,9 +679,30 @@ fn verify_pe_fault_recovery(
                 || f[1] != error
                 || f[2] == 0
                 || (address != 0 && f[3] != address)
-                || (address == 0 && !(0x7f80001fe000..0x7f80001ff000).contains(&f[3]))
+                || (vector == 14
+                    && address == 0
+                    && !(0x7f80001fe000..0x7f80001ff000).contains(&f[3]))
+                || (vector != 14 && f[3] != 0)
             {
                 return Err(&b"unexpected recovered fault metadata"[..]);
+            }
+            if vector != 14 {
+                let rva = f[2]
+                    .checked_sub(bad.image().preferred_base())
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(&b"CPU fault instruction outside PE image"[..])?;
+                let opcode = bad
+                    .image()
+                    .rva_bytes(rva, 2)
+                    .map_err(|_| &b"CPU fault instruction is not file backed"[..])?;
+                let expected = if vector == 6 {
+                    &b"\x0f\x0b"[..]
+                } else {
+                    &b"\xf7\xf1"[..]
+                };
+                if opcode != expected {
+                    return Err(&b"CPU fault instruction mismatch"[..]);
+                }
             }
             while !peer.finished {
                 peer.dispatch(timer.as_ref(), &mut service)?;
@@ -685,7 +723,7 @@ fn verify_pe_fault_recovery(
         }
     }
     serial::write(
-        b"sysVoid: recovered three PE user faults; healthy peers exited 42; frames reclaimed\r\n",
+        b"sysVoid: recovered five PE user faults; healthy peers exited 42; frames reclaimed\r\n",
     );
     #[cfg(feature = "pe-kernel-fault-self-test")]
     unsafe {

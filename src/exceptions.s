@@ -23,11 +23,20 @@ sysvoid_exception_entry:
         // Only synchronous application faults may return to the scheduler.
         cmp qword ptr [rsp + 24], 0x1b
         jne 2f
-        // This first recovery gate covers page faults only.
+        // Qualified synchronous user failures only: #DE, #UD and #PF.
+        cmp rcx, 0
+        je 1f
+        cmp rcx, 6
+        je 1f
         cmp rcx, 14
         jne 2f
     1:
+        // CR2 is meaningful only for page faults, never reuse an older value.
+        xor r9d, r9d
+        cmp rcx, 14
+        jne 3f
         mov r9, cr2
+    3:
         jmp sysvoid_user_fault_entry
     2:
     .endif
