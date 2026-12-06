@@ -558,6 +558,8 @@ pub fn verify_pe_execution(
     serial::write(b"sysVoid: PE32+ process frames reclaimed; experimental execution complete\r\n");
     #[cfg(feature = "pe-pair-execution-self-test")]
     verify_pe_pair(frames, timer_verified)?;
+    #[cfg(feature = "pe-pair-fault-self-test")]
+    verify_pe_pair_fault(frames, timer_verified)?;
     #[cfg(feature = "pe-relocation-self-test")]
     verify_pe_relocation(frames, timer_verified)?;
     #[cfg(feature = "pe-fault-recovery-self-test")]
@@ -903,5 +905,69 @@ fn verify_pe_pair(
         return Err(b"paired PE frames not reclaimed");
     }
     serial::write(b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified\r\n");
+    Ok(())
+}
+
+/// A fault originates in a DLL export, not in the executable or entry bridge.
+#[cfg(feature = "pe-pair-fault-self-test")]
+fn verify_pe_pair_fault(
+    frames: &mut FrameAllocator,
+    timer_verified: bool,
+) -> Result<(), &'static [u8]> {
+    const EXE: &[u8] = include_bytes!("../target/pe-fixture/paired/imports.exe");
+    const GOOD: &[u8] = include_bytes!("../target/pe-fixture/paired/SysVoidFixture.dll");
+    const BAD: &[u8] = include_bytes!("../target/pe-fixture/paired/fault/SysVoidFixture.dll");
+    const CODE: u64 = 0x7f8000021000;
+    let bad_image = crate::pe::Image::inspect_dll(BAD)
+        .map_err(|_| &b"fault DLL parse failed"[..])?;
+    if bad_image.rva_bytes(0x1000, 2).ok() != Some(&b"\x0f\x0b"[..]) {
+        return Err(b"fault DLL opcode mismatch");
+    }
+    let mut bad_exe = [0u8; 12288];
+    let mut bad_dll = [0u8; 16384];
+    let mut good_exe = [0u8; 12288];
+    let mut good_dll = [0u8; 16384];
+    let bad = crate::pe_pair_process::Plan::fixed(EXE, BAD, &mut bad_exe, &mut bad_dll)
+        .map_err(|_| &b"fault pair plan refused"[..])?;
+    let good = crate::pe_pair_process::Plan::fixed(EXE, GOOD, &mut good_exe, &mut good_dll)
+        .map_err(|_| &b"healthy pair plan refused"[..])?;
+    let bad_layout = bad.layout().map_err(|_| &b"fault pair layout refused"[..])?;
+    let good_layout = good.layout().map_err(|_| &b"healthy pair layout refused"[..])?;
+    let timer = SliceTimer::after_probe(timer_verified);
+    let checkpoint = frames.checkpoint();
+    let outcome = (|| {
+        let mut failed = Task::new(frames, &bad_layout, 0x4101, 42, timer.is_some(), false)
+            .ok_or(&b"fault pair task allocation failed"[..])?;
+        let mut peer = Task::new(frames, &good_layout, 0x4102, 42, timer.is_some(), false)
+            .ok_or(&b"healthy pair task allocation failed"[..])?;
+        let root = failed.pages.root_address();
+        if root == peer.pages.root_address() {
+            return Err(&b"fault pair roots overlap"[..]);
+        }
+        let mut service = crate::file_calls::Unavailable;
+        while !failed.finished {
+            failed.dispatch(timer.as_ref(), &mut service)?;
+        }
+        if !failed.faulted || failed.context.fault != [6, 0, CODE, 0] {
+            return Err(&b"unexpected DLL fault vector or address"[..]);
+        }
+        while !peer.finished {
+            peer.dispatch(timer.as_ref(), &mut service)?;
+        }
+        if peer.faulted {
+            return Err(&b"healthy DLL peer faulted"[..]);
+        }
+        Ok(root)
+    })();
+    // Both task owners have been dropped, and the boot root is active.
+    unsafe { frames.rewind(checkpoint) };
+    let root = outcome?;
+    let checkpoint = frames.checkpoint();
+    let reused = frames.allocate().map(|f| f.address());
+    unsafe { frames.rewind(checkpoint) };
+    if reused != Some(root) {
+        return Err(b"DLL fault pair frames not reclaimed");
+    }
+    serial::write(b"sysVoid: DLL invalid instruction contained; healthy DLL peer returned 43; frames reclaimed\r\n");
     Ok(())
 }
