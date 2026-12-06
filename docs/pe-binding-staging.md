@@ -1,6 +1,6 @@
 # Hosted IAT staging experiment
 
-**Status: paired staging and combined layout passed hosted CI. Opt-in native original-fixture execution added; VM qualification required.**
+**Status: paired staging, combined layout and original-fixture native execution passed hosted CI and supplemental QEMU 8.2.2/OVMF 2024.02 (run 47653891341). DLL fault gate added; separate qualification pending.**
 
 `src/pe_binding.rs` extends the existing read-only import/export inspection with an opt-in hosted unit-test experiment. It takes the explicitly selected original `SysVoidFixture.dll` bytes and the original EXE bytes, validates the two hypothetical nonoverlapping image ranges inside the current user aperture, resolves named and ordinal code exports, and stages both images into caller-owned data buffers with the validated 64-bit IAT slots replaced in the executable. Both destination sizes and all symbol lookups must pass before either buffer changes. The DLL is staged without modification. This module is included in the hosted test harness and opt-in paired kernel self-test only, not the ordinary inspector or desktop build.
 
@@ -44,4 +44,15 @@ cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.t
 uv run --no-project python scripts/smoke_boot.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU" --image target/pe-pair-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-pe-pair
 ```
 
-CI also attempts this smoke test using the Ubuntu runner's QEMU/OVMF packages; this is a supplemental compatibility check, not a substitute for the pinned environment. Fault recovery specific to DLL-backed tasks, relocatable dependencies and general Windows APIs remain future work. No desktop file association is enabled.
+CI also attempts this smoke test using the Ubuntu runner's QEMU/OVMF packages; this is a supplemental compatibility check, not a substitute for the pinned environment. Relocatable dependencies and general Windows APIs remain future work. No desktop file association is enabled.
+
+## DLL-origin fault containment
+
+The separate pe-pair-fault-self-test feature enables the existing ring-3 recovery mechanism. The fixture generator links a second original DLL with identical exports and base but an intentional UD2 in the imported code. The normal paired execution test runs first. A failing process and a healthy peer then use independent address spaces; the test requires #UD vector 6, zero error code, the exact DLL instruction pointer 0x7f8000021000, zero fault address, a successful peer exit of 43 and frame reuse. The smoke gate also requires later ELF completion.
+
+```sh
+cargo build --release --locked --offline --features pe-pair-fault-self-test --target-dir target/pe-pair-fault-native
+uv run --no-project python scripts/smoke_boot.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU" --image target/pe-pair-fault-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-pe-pair-fault
+```
+
+The fixture build and standalone ELF build described above must precede this command. The full pinned-toolchain smoke suite remains required before merging.
