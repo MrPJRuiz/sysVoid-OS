@@ -45,6 +45,7 @@ impl Blocks {
 
     pub fn with_command_line(mut self,command:&[u8])->Option<Self>{
         if command.is_empty() || command.len()>=256 || !command.is_ascii() || command.contains(&0){return None;}
+        self.command.fill(0);
         for (i,&b) in command.iter().enumerate(){self.command[i*2]=b;}
         self.command_len=(command.len()+1)*2;
         Some(self)
@@ -86,7 +87,9 @@ mod tests {
         let layout=launch.layout(&normal).unwrap();
         let line=layout.segments().find(|m|m.address==COMMAND_LINE).unwrap();
         assert!(!line.writable && !line.executable);
-        assert_eq!(line.file.len(),28);
+        assert_eq!(line.file.len(),(b"env.exe --test".len()+1)*2);
+        let collision=Layout::checked(COMMAND_LINE,[code(COMMAND_LINE)]).unwrap();
+        assert!(launch.layout(&collision).is_none());
         assert!(Blocks::new(41,base as u64).unwrap().with_command_line(b"bad\0").is_none());
         let collision = Layout::checked(TEB, [code(TEB)]).unwrap();
         assert!(blocks.layout(&collision).is_none());
