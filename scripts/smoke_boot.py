@@ -46,7 +46,7 @@ JOURNAL_PUBLISH_FAILURES = {
 }
 FILE_RECOVERY_MODES = ("file-syscalls-recovery", "file-syscalls-recovery-groups", "file-syscalls-recovery-preemption", "file-syscalls-invalid-recovery-preemption", "file-syscalls-divide-recovery-preemption")
 FILE_CALL_MODES = (*FILE_RECOVERY_MODES,"file-syscalls-accounts-abort", "file-syscalls-accounts-preemption", "file-syscalls-accounts", "file-syscalls-abort", "file-syscalls", "file-syscalls-groups", "file-syscalls-preemption", "file-syscalls-preemption-groups")
-MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-desktop", "win32-dxgi", *FILE_CALL_MODES)
+MUTATION_MODES = ("ext4-mutation", "ext4-mutation-groups", "win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-desktop", "win32-dxgi", "win32-render", *FILE_CALL_MODES)
 WRITE_MODES = (*MUTATION_MODES, "ext4-journal-publish-nonempty", *JOURNAL_PUBLISH, *TRIM_MODES, "ext4-trim", "nvme-write", "ext4-write", "ext4-journal-write", "ext4-journal-retire")
 WRITE_GUARD_MODES = ("ext4-journal-publish-guard", "nvme-trim-guard", *EXT4_TRIM_FAILURES, "nvme-write-guard", "ext4-write-guard")
 JOURNAL_FAILURES = {
@@ -175,6 +175,15 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
         print("PASS: independently captured moved, scaled and keyboard-responsive installed PE")
         return
 
+    if mode=="win32-render":
+        for y in range(32):
+            for x in range(32):
+                expected=(32+4*x,16+4*y,128) if x>=4 and y>=4 and x+y<=27 else (8,16,32)
+                at=((256+y)*width+256+x)*3
+                if pixels[at:at+3]!=bytes(expected):
+                    raise SystemExit(f"software reference triangle screenshot mismatch at {x},{y}")
+        print("PASS: independent screenshot verifies every software reference triangle pixel")
+        return
     # Hash the centered 1080p region so higher-resolution modes are valid too.
     left = (width - 1920) // 2
     top = (height - 1080) // 2
@@ -292,7 +301,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi", "win32-files", "win32-disk", "win32-write", "win32-registry", "win32-registry-disk", "win32-spawn", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-render"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -350,7 +359,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                     and b"task 0x0000000000004702 exited with status=0x0000000000004702" in output):
                                                     if mode == "win32-write":
                                                         return "Win32 private file creation and writing persisted on NVMe; isolation, remount and teardown passed"
-                                                    if (mode in ("win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi")
+                                                    if (mode in ("win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-render")
                                                         and b"sysVoid: original Advapi32 registry calls and isolated user hives verified; frames reclaimed" in output
                                                         and b"sysVoid: registry session checkpoint replaced existing hives; invalid update preserved old snapshot" in output
                                                         and b"sysVoid: registry snapshots persisted on NVMe; fresh cache remount and PE restoration verified" in output
@@ -382,9 +391,12 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                         and b"task 0x0000000000004d02 exited with status=0x0000000000004d02" in output):
                                                                         if mode == "win32-gdi32":
                                                                             return "Gdi32 memory surfaces passed with User32 and prior native gates"
-                                                                        if mode == "win32-dxgi" and (b"sysVoid: DXGI software adapter COM enumeration and honest D3D12 unsupported device capability verified; frames reclaimed" in output
+                                                                        if mode in ("win32-dxgi","win32-render") and (b"sysVoid: DXGI software adapter COM enumeration and honest D3D12 unsupported device capability verified; frames reclaimed" in output
                                                                             and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5001,0x5002,0x5101,0x5102))):
-                                                                            return "DXGI COM software enumeration and D3D12 capability rejection passed with previous disk gates"
+                                                                            if mode=="win32-dxgi":
+                                                                                return "DXGI COM software enumeration and D3D12 capability rejection passed with previous disk gates"
+                                                                            if b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP" in output:
+                                                                                return "protected software reference rendering pipeline and framebuffer verified"
                                                                         if (b"sysVoid: original GUI-subsystem PE rendered client pixels to physical GOP; DC lease and cleanup verified" in output
                                                                             and b"sysVoid: User32 user-mode callbacks and trusted synthetic key pointer delivery verified" in output
                                                                             and b"task 0x0000000000004e01 exited with status=0x0000000000004e01" in output):
@@ -1011,7 +1023,7 @@ def smoke(
                                 metadata=subprocess.check_output([ext4_tool("debugfs"),"-R",'stat "/win32/program files/sysvoid-gui/demo.exe"',str(partition)])
                                 if b"Mode:  0555" not in metadata or not re.search(rb"User:\s+0\b",metadata):
                                     raise SystemExit("GUI executable protection mismatch")
-                            if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi"):
+                            if mode in ("win32-disk", "win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-render"):
                                 partition = work / "ext4-after.img"
                                 extracted = work / "win32-readme.txt"
                                 subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/readme.txt {extracted}", str(partition)], check=True)
@@ -1021,7 +1033,7 @@ def smoke(
                                     metadata = subprocess.check_output([ext4_tool("debugfs"), "-R", f'stat "/win32/{name}"', str(partition)])
                                     if b"Type: directory" not in metadata or b"Mode:  0755" not in metadata:
                                         raise SystemExit(f"C drive directory missing or wrong mode: {name}")
-                            if mode in ("win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi"):
+                            if mode in ("win32-write", "win32-registry-disk", "win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-render"):
                                 for user, pid in ((1, 0x4701), (2, 0x4702)):
                                     extracted = work / f"win32-user{user}.bin"
                                     subprocess.run([ext4_tool("debugfs"), "-R", f"dump /win32/users/user{user}/app/data.bin {extracted}", str(partition)], check=True)
@@ -1043,7 +1055,7 @@ def smoke(
                                     expected += struct.pack("<HHIH", 2, 3, 4, 4) + b"pid" + struct.pack("<I",0x4801+i)
                                     if raw[24:] != expected:
                                         raise SystemExit("registry snapshot persisted wrong content")
-                            if mode in ("win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi"):
+                            if mode in ("win32-install", "win32-dynamic", "win32-user32", "win32-gdi32", "win32-present", "win32-input", "win32-mouse", "win32-compositor", "win32-dxgi", "win32-render"):
                                 for name in ("parent", "child"):
                                     extracted = work / f"installed-{name}.exe"
                                     path = f"/win32/program files/sysvoid/{name}.exe"
@@ -1110,6 +1122,7 @@ def main() -> None:
     expectation.add_argument("--expect-win32-registry", dest="mode", action="store_const", const="win32-registry")
     expectation.add_argument("--expect-win32-write", dest="mode", action="store_const", const="win32-write")
     expectation.add_argument("--expect-win32-disk", dest="mode", action="store_const", const="win32-disk")
+    expectation.add_argument("--expect-win32-render", dest="mode", action="store_const", const="win32-render")
     expectation.add_argument("--expect-win32-dxgi", dest="mode", action="store_const", const="win32-dxgi")
     expectation.add_argument("--expect-win32-desktop", dest="mode", action="store_const", const="win32-desktop")
     expectation.add_argument("--expect-win32-compositor", dest="mode", action="store_const", const="win32-compositor")

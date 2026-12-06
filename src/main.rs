@@ -152,6 +152,8 @@ mod win32_user32;
 mod win32_gdi32;
 #[cfg(all(feature = "win32-dxgi-self-test", not(feature = "exception-self-test")))]
 mod win32_dxgi;
+#[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
+mod software_gpu;
 #[cfg(all(feature = "win32-present-self-test", not(feature = "exception-self-test")))]
 mod pe_gui_process;
 #[cfg(all(feature = "win32-desktop-self-test", not(feature = "exception-self-test")))]
@@ -295,6 +297,14 @@ fn kernel_main(
     if let Err(error) = userspace::verify_pe_execution(&mut frames, timer_verified) {
         serial::write(error);
         halt();
+    }
+    #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
+    {
+        let result=software_gpu::qualification().ok().and_then(|pixels|{
+            if framebuffer.as_mut().is_some_and(|display|display.present_reference(&pixels)){Some(())}else{None}
+        });
+        if result.is_none(){serial::write(b"sysVoid: software graphics reference qualification failed\r\n");halt();}
+        serial::write(b"sysVoid: protected software graphics resources barriers triangle shader copy and fence verified on GOP\r\n");
     }
     #[cfg(all(feature = "win32-present-self-test", not(feature = "win32-desktop-self-test"), not(feature = "exception-self-test")))]
     {

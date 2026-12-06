@@ -193,6 +193,19 @@ impl Framebuffer {
         }}
         true
     }
+    #[cfg(feature = "win32-render-self-test")]
+    pub fn present_reference(&mut self,pixels:&[u32;crate::software_gpu::PIXELS])->bool{
+        use crate::software_gpu::SIDE;
+        if self.width<256+SIDE||self.height<256+SIDE{return false;}
+        for y in 0..SIDE{for x in 0..SIDE{
+            let color=pixels[y*SIDE+x];
+            let expected=self.pixel([color as u8,(color>>8)as u8,(color>>16)as u8]);
+            let p=self.base.wrapping_add((256+y)*self.stride+256+x);
+            unsafe{p.write_volatile(expected);}
+            if unsafe{p.read_volatile()}&0xffffff!=expected&0xffffff{return false;}
+        }}
+        true
+    }
     fn pixel(&self, [red, green, blue]: [u8; 3]) -> u32 {
         let bytes = if self.blue_first {
             [blue, green, red, 0]
