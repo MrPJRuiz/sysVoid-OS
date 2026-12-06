@@ -106,7 +106,7 @@ impl Device{
         // Complete preflight before any resource or fence changes.
         for &cmd in commands{
             let target=match cmd{Command::Barrier{resource,..}=>resource,Command::Clear{target,..}|Command::Copy{target,..}|Command::Triangle{target,..}|Command::ClearDepth{target,..}|Command::DepthTriangle{target,..}|Command::TexturedTriangle{target,..}=>target};
-            if self.front()==Some(target){return Err(Error::State);}
+            if self.chain.is_some_and(|c|c.images.contains(&target)&&c.images[c.back]!=target){return Err(Error::State);}
             match cmd{
                 Command::Barrier{resource,from,to}=>{
                     let i=self.index(resource)?;

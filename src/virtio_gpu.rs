@@ -105,7 +105,7 @@ fn wait_for_capture()->Result<()>{
 }
 fn run(frames:&mut FrameAllocator,t:Transport)->Result<()>{
     let mut q=Queue::new(frames,t)?;
-    let pixels=if cfg!(feature="virtio-depth-self-test"){crate::software_gpu::qualification_depth()}else{crate::software_gpu::qualification()}
+    let pixels=if cfg!(feature="virtio-pipeline-self-test"){crate::software_gpu::qualification_pipeline()}else if cfg!(feature="virtio-depth-self-test"){crate::software_gpu::qualification_depth()}else{crate::software_gpu::qualification()}
         .map_err(|_| &b"GPU software reference refused"[..])?;
     // The transport probe uses one 32x32 page. The scanout probe uses
     // four independently allocated pages, each containing 16 rows.
