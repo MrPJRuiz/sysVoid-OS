@@ -1557,6 +1557,52 @@ fn verify_win32_disk(
             return Err(b"Win32 disk remount or read-only guard failed");
         }
     }
+    #[cfg(feature = "win32-write-self-test")]
+    {
+        {
+            let mut fs = ext4::write::Filesystem::open(&mut cached)?;
+            {
+                let mut mount = crate::access::Mount::new(&mut fs, false);
+                let mut system = mount.access(&admin);
+                for (path, uid) in [(b"win32/users/user1" as &[u8],1000), (b"win32/users/user2",1001)] {
+                    system.create(path,true,0o700,NOW)?;
+                    system.chown(path,uid,uid,NOW)?;
+                }
+                let identities = [
+                    (0x4701, crate::access::Credentials::new(1000,1000,&[],0o077)?),
+                    (0x4702, crate::access::Credentials::new(1001,1001,&[],0o077)?),
+                ];
+                let mut service = crate::file_calls::Files::new(&mut mount,&identities,NOW)?;
+                crate::userspace::run_win32_write(frames,timer,&mut service)?;
+                if service.handles_remaining() != 0 || service.closed_tasks != 2
+                    || service.successes[2] != 2 || service.successes[11] != 2
+                    || service.successes[1] != 4 || service.successes[4] != 2 {
+                    return Err(b"Win32 write service counts or cleanup mismatch");
+                }
+            }
+            fs.sync()?;
+        }
+        {
+            let mut fs = ext4::write::Filesystem::open_read_only(&mut cached)?;
+            let mut mount = crate::access::Mount::new(&mut fs,true);
+            let mut system = mount.access(&admin);
+            for (path, uid, id) in [(b"win32/users/user1/app/data.bin" as &[u8],1000,0x4701u32),
+                (b"win32/users/user2/app/data.bin",1001,0x4702u32)] {
+                let m = system.metadata(path)?;
+                let mut bytes = [0;4];
+                if m.uid != uid || m.gid != uid || m.mode != 0o600 || m.size != 4
+                    || system.read(path,0,&mut bytes)? != 4 || bytes != id.to_le_bytes() {
+                    return Err(b"Win32 persisted private file mismatch");
+                }
+            }
+            for path in [b"win32/windows/denied" as &[u8], b"win32/users/user1/denied", b"win32/users/user2/denied"] {
+                if !matches!(system.metadata(path), Err(e) if e == b"ext4 path entry is missing") {
+                    return Err(b"Win32 write confinement failed");
+                }
+            }
+        }
+        serial::write(b"sysVoid: Win32 private directory creation exclusive file writes and remount readback verified\r\n");
+    }
     drop(cached);
     check_scratch(io, scratch, &[0x69; 512])?;
     serial::write(b"sysVoid: Win32 C drive provisioned flushed remounted and read by isolated PE tasks\r\n");
