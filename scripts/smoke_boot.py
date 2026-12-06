@@ -228,7 +228,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             == [b"yielded", status]
             for number, status in exits.items()
         ):
-            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env"):
+            if mode in ("pe-pair", "pe-pair-fault", "win32-process", "win32-memory", "win32-env", "win32-multi"):
                 marker = b"sysVoid: paired PE named and ordinal calls returned 43; private DLL data and frames verified"
                 if (marker in output and PE_EXECUTED in output and PE_RECLAIMED in output
                     and b"task 0x0000000000004001 exited with status=0x000000000000002b" in output
@@ -253,7 +253,12 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                 if (b"sysVoid: Win32 PEB TEB GS switching and private last-error state verified; frames reclaimed" in output
                                     and b"task 0x0000000000004401 exited with status=0x0000000000004401" in output
                                     and b"task 0x0000000000004402 exited with status=0x0000000000004402" in output):
-                                    return "Win32 environment pages, GS switching and private last-error state passed with previous PE and ELF gates"
+                                    if mode == "win32-env":
+                                        return "Win32 environment pages, GS switching and private last-error state passed with previous PE and ELF gates"
+                                    if (b"sysVoid: Win32 two-library Kernel32 NTDLL binding and coherent private TEB errors verified; frames reclaimed" in output
+                                        and b"task 0x0000000000004501 exited with status=0x0000000000004501" in output
+                                        and b"task 0x0000000000004502 exited with status=0x0000000000004502" in output):
+                                        return "Win32 dual-library binding and coherent private TEB errors passed with previous PE and ELF gates"
             elif mode == "pe-relocation":
                 marker = b"sysVoid: relocated PE code and data at two bases returned 42; private mappings and frame reuse verified"
                 if marker in output and PE_EXECUTED in output and PE_RECLAIMED in output:
@@ -850,6 +855,7 @@ def main() -> None:
     expectation.add_argument("--expect-pe-write", dest="mode", action="store_const", const="pe-write", help="Verify PE code writes are denied")
     expectation.add_argument("--expect-pe-guard", dest="mode", action="store_const", const="pe-guard", help="Verify PE stack guard faults")
     expectation.add_argument("--expect-pe-kernel-fault", dest="mode", action="store_const", const="pe-kernel-fault")
+    expectation.add_argument("--expect-win32-multi", dest="mode", action="store_const", const="win32-multi")
     expectation.add_argument("--expect-win32-env", dest="mode", action="store_const", const="win32-env")
     expectation.add_argument("--expect-win32-memory", dest="mode", action="store_const", const="win32-memory")
     expectation.add_argument("--expect-win32-process", dest="mode", action="store_const", const="win32-process")
