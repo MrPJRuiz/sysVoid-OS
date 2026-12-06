@@ -23,7 +23,11 @@ source with deliberate invalid accesses. `probe-invalid.exe` executes UD2 and
 images with healthy peers. Separate terminal diagnostic builds remain available
 for page protections. The additional `relocated.exe` is built from original `apps/pe-fixture/reloc.rs`
 with an ordinary preferred base and two DIR64 fixups. See [relocation proof](../../docs/pe-relocation.md).
-All eight images are rebuilt by the same script without a
+The additional `imports.exe` is linked against an original scratch test DLL/import
+library to request AddOne by name and ordinal 7. Its sources and definition file
+are in `apps/pe-fixture/`; only the EXE inspection fixture is checked in. See
+[import inspection](../../docs/pe-imports.md).
+All nine images are rebuilt by the same script without a
 Windows SDK, imported DLLs or proprietary payload. See [execution scope](../../docs/pe-execution.md).
 These tests do not demonstrate Windows API, installer, DirectX or anti-cheat compatibility.
 
@@ -37,3 +41,5 @@ These tests do not demonstrate Windows API, installer, DirectX or anti-cheat com
 - `return42-user.exe`: `5d77624a21ba11e763f76a3f20239e22c07e6e740535b71c21a90a405665799c`
 
 - `relocated.exe`: `1a5a54b8d52037d3c8a8269b5cd6d8de1efbc5866700c8c486d753c0ec30be21`
+
+- `imports.exe`: `bc87276ff5d39d7144fd7d0a3b9d5166534236327350d532bc4600041d5aee6c`

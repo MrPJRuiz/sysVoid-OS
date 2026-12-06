@@ -95,6 +95,8 @@ mod password_memory;
 mod pe;
 #[cfg(feature = "pe-self-test")]
 mod pe_boot;
+#[cfg(feature = "pe-imports-self-test")]
+mod pe_imports;
 #[cfg(all(
     feature = "pe-execution-self-test",
     not(feature = "exception-self-test")

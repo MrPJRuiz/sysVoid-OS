@@ -1,0 +1,4 @@
+LIBRARY SysVoidFixture.dll
+EXPORTS
+    AddOne=sysvoid_fixture_add_one @1
+    OrdinalOnly=sysvoid_fixture_add_one @7 NONAME

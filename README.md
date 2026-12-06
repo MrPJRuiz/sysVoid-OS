@@ -22,7 +22,7 @@ sysVoid OS is a from-scratch, open-source desktop operating system project for m
 
 ## Status
 
-The [Windows-format foundation](docs/pe-foundation.md) validates and stages a bounded subset of x64 PE32+ images. An opt-in [execution proof](docs/pe-execution.md) runs two original import-free PE console probes at user privilege with private memory and normal-exit cleanup. A separate [bounded relocation proof](docs/pe-relocation.md) now runs an original PE image at two chosen addresses with code/data fixups and private state. General Windows applications, DLLs and Direct3D are not supported yet.
+The [Windows-format foundation](docs/pe-foundation.md) validates and stages a bounded subset of x64 PE32+ images. An opt-in [execution proof](docs/pe-execution.md) runs two original import-free PE console probes at user privilege with private memory and normal-exit cleanup. A separate [bounded relocation proof](docs/pe-relocation.md) now runs an original PE image at two chosen addresses with code/data fixups and private state. The [read-only import inspector](docs/pe-imports.md) also validates named and ordinal DLL requests; execution plans continue to refuse importing images. General Windows applications, DLL loading and Direct3D are not supported yet.
 
 Recovery tests contain user page faults, invalid instructions and divide errors, let healthy peers finish, and reclaim paired user allocations. The [native file crash tests](docs/file-crash-recovery.md) also qualify real ext4 open-file/orphan cleanup. Desktop session builds now contain these application faults and show a clickable [recovery notice](docs/desktop-crash-recovery.md); cleanup and storage failures retain fail-closed handling.
 

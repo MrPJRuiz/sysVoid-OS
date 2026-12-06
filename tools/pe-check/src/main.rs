@@ -2,6 +2,8 @@
 mod load_layout;
 #[path = "../../../src/pe.rs"]
 mod pe;
+#[path = "../../../src/pe_imports.rs"]
+mod pe_imports;
 #[path = "../../../src/pe_process.rs"]
 mod pe_process;
 #[path = "../../../src/pe_reloc.rs"]
@@ -63,10 +65,31 @@ fn run() -> Result<(), String> {
             section.executable()
         );
     }
-    println!(
-        "import_directory_present={}",
-        image.directory(1).is_some_and(|d| d.size != 0)
-    );
+    let imports = pe_imports::Plan::parse(&image).map_err(|e| format!("imports: {e:?}"))?;
+    for module in imports.modules() {
+        println!(
+            "DLL={:?} first={} imports={}",
+            core::str::from_utf8(module.name).unwrap(),
+            module.first,
+            module.count
+        );
+    }
+    for request in imports.imports() {
+        match request.symbol {
+            pe_imports::Symbol::Name { hint, name } => println!(
+                "import module={} iat_rva={:#x} name={:?} hint={}",
+                request.module,
+                request.iat_rva,
+                core::str::from_utf8(name).unwrap(),
+                hint
+            ),
+            pe_imports::Symbol::Ordinal(ordinal) => println!(
+                "import module={} iat_rva={:#x} symbol=Ordinal({})",
+                request.module, request.iat_rva, ordinal
+            ),
+        }
+    }
+    println!("Import inspection only; DLL binding is unavailable.");
     if planning {
         let plan = match relocation {
             Some(base) => pe_process::Plan::relocated(&data, base, &mut staged),

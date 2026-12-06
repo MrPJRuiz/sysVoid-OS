@@ -36,6 +36,11 @@ def main():
     run(str(binary), '--plan', str(relocated), ok=1)
     run(str(binary), '--relocate', '0x7f8000010001', str(relocated), ok=1)
     run(str(binary), '--relocate', '0x7f8000010000', str(fixture), ok=1)
+    imports = ROOT / 'assets/pe/imports.exe'
+    result = run(str(binary), str(imports))
+    assert 'SysVoidFixture.dll' in result and 'name="AddOne"' in result and 'Ordinal(7)' in result and 'DLL binding is unavailable' in result
+    run(str(binary), '--plan', str(imports), ok=1)
+    run(str(binary), '--relocate', '0x7f8000010000', str(imports), ok=1)
     pe = int.from_bytes(original[0x3c:0x40], 'little')
     opt = pe + 24
     with tempfile.TemporaryDirectory(prefix='sysvoid-pe-') as directory:

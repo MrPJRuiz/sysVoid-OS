@@ -95,3 +95,6 @@ The separate [restricted PE execution proof](pe-execution.md) now maps and runs
 our original import-free fixture under an explicit entry/exit contract. The
 inspection and staging APIs described above still only handle data. The [bounded relocation gate](pe-relocation.md) and qualified user-fault recovery
 now extend that proof. Windows runtime services remain subsequent work.
+
+The shared [import inspection gate](pe-imports.md) now validates named and ordinal
+requests as data. It does not enable DLL loading or execution of importing apps.

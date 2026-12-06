@@ -296,11 +296,11 @@ impl<'a> Image<'a> {
     pub fn sections(&self) -> impl Iterator<Item = Section> + '_ {
         self.sections[..self.count].iter().copied()
     }
-    /// Index 4 (security) is a file offset; other addresses are RVAs.
-    /// Presence does not imply usable imports, valid inner structures or signature trust.
     pub fn relocations_stripped(&self) -> bool {
         self.relocations_stripped
     }
+    /// Index 4 (security) is a file offset; other addresses are RVAs.
+    /// Presence does not imply usable imports, valid inner structures or signature trust.
     pub fn directory(&self, index: usize) -> Option<Directory> {
         (index < self.directory_count).then(|| self.directories[index])
     }
