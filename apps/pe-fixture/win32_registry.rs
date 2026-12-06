@@ -7,7 +7,7 @@ sysvoid_win32_registry_entry:
     push rbx
     push rsi
     push r12
-    sub rsp, 128
+    sub rsp, 192
     call qword ptr [rip+__imp_GetCurrentProcessId]
     mov esi,eax
     // Create HKCU\\Software\\SysVoid with QUERY|SET|CREATE.
@@ -126,6 +126,84 @@ sysvoid_win32_registry_entry:
     jnz 9f
     cmp [rsp+120],esi
     jne 9f
+    // Add a temporary value to exercise enumeration and deletion.
+    mov rcx,rbx
+    lea rdx,[rip+temp_name]
+    xor r8d,r8d
+    mov r9d,4
+    lea rax,[rsp+96]
+    mov [rsp+32],rax
+    mov qword ptr [rsp+40],4
+    call qword ptr [rip+__imp_RegSetValueExW]
+    test eax,eax
+    jnz 9f
+    mov rcx,r12
+    lea rdx,[rip+temp_name]
+    call qword ptr [rip+__imp_RegDeleteValueW]
+    cmp eax,5
+    jne 9f
+    // Enumerate second value with insufficient name capacity.
+    mov dword ptr [rsp+128],1
+    mov dword ptr [rsp+132],4
+    mov dword ptr [rsp+136],0xa5a5a5a5
+    mov dword ptr [rsp+160],0xa5a5a5a5
+    mov rcx,r12
+    mov edx,1
+    lea r8,[rsp+136]
+    lea r9,[rsp+128]
+    mov qword ptr [rsp+32],0
+    lea rax,[rsp+104]
+    mov [rsp+40],rax
+    lea rax,[rsp+160]
+    mov [rsp+48],rax
+    lea rax,[rsp+132]
+    mov [rsp+56],rax
+    call qword ptr [rip+__imp_RegEnumValueW]
+    cmp eax,234
+    jne 9f
+    cmp dword ptr [rsp+128],4
+    jne 9f
+    cmp dword ptr [rsp+136],0xa5a5a5a5
+    jne 9f
+    cmp dword ptr [rsp+160],0xa5a5a5a5
+    jne 9f
+    mov dword ptr [rsp+128],8
+    mov rcx,r12
+    mov edx,1
+    lea r8,[rsp+136]
+    lea r9,[rsp+128]
+    call qword ptr [rip+__imp_RegEnumValueW]
+    test eax,eax
+    jnz 9f
+    cmp dword ptr [rsp+136],0x00650074
+    jne 9f
+    cmp dword ptr [rsp+140],0x0070006d
+    jne 9f
+    cmp word ptr [rsp+144],0
+    jne 9f
+    cmp dword ptr [rsp+104],4
+    jne 9f
+    cmp dword ptr [rsp+132],4
+    jne 9f
+    cmp [rsp+160],esi
+    jne 9f
+    mov rcx,rbx
+    lea rdx,[rip+temp_name]
+    call qword ptr [rip+__imp_RegDeleteValueW]
+    test eax,eax
+    jnz 9f
+    mov rcx,rbx
+    lea rdx,[rip+temp_name]
+    call qword ptr [rip+__imp_RegDeleteValueW]
+    cmp eax,2
+    jne 9f
+    mov rcx,r12
+    mov edx,1
+    lea r8,[rsp+136]
+    lea r9,[rsp+128]
+    call qword ptr [rip+__imp_RegEnumValueW]
+    cmp eax,259
+    jne 9f
     mov rcx,rbx
     call qword ptr [rip+__imp_RegCloseKey]
     test eax,eax
@@ -152,4 +230,6 @@ value_name:
     .short 80,105,100,0
 value_lower:
     .short 112,105,100,0
+temp_name:
+    .short 84,101,109,112,0
 "#);

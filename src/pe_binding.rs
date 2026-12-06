@@ -24,7 +24,7 @@ impl Library {
             Self::Fixture => true,
             Self::Advapi32 => match symbol {
                 pe_imports::Symbol::Name { name, .. } =>
-                    [b"RegCreateKeyExW".as_slice(), b"RegOpenKeyExW", b"RegSetValueExW", b"RegQueryValueExW", b"RegCloseKey"].contains(&name),
+                    [b"RegCreateKeyExW".as_slice(), b"RegOpenKeyExW", b"RegSetValueExW", b"RegQueryValueExW", b"RegCloseKey", b"RegDeleteValueW", b"RegEnumValueW"].contains(&name),
                 _ => false,
             },
             Self::Ntdll => match symbol {

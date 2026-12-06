@@ -31,4 +31,16 @@ sysvoid_RegCloseKey:
     mov eax, 41
     int 0x80
     ret
+
+.globl sysvoid_RegDeleteValueW
+sysvoid_RegDeleteValueW:
+    mov eax, 42
+    int 0x80
+    ret
+.globl sysvoid_RegEnumValueW
+sysvoid_RegEnumValueW:
+    lea r10, [rsp + 40]
+    mov eax, 43
+    int 0x80
+    ret
 "#);

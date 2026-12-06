@@ -36,10 +36,53 @@ fn copy(mem: &mut impl UserMemory, ptr:u64, bytes:&[u8]) -> Result<()> {
 fn dispatch(hive:&mut Hive,p:Principal,memory:&mut impl UserMemory,op:u64,args:[u64;5]) -> Result<()> {
     let [key,ptr,a,b,stack] = args;
     if op == 41 { return hive.close(p,key).map_err(Error::win32); }
+    if op == 43 {
+        // RegEnumValueW: index, name buffer, character count, reserved,
+        // optional type, optional data, optional byte count.
+        let [reserved,kind_ptr,data_ptr,size_ptr] = tail::<4>(memory,stack)?;
+        if reserved != 0 || (data_ptr != 0 && size_ptr == 0) { return Err(87); }
+        let (label,kind,data) = hive.enum_value(p,key,ptr as u32 as usize).map_err(Error::win32)?;
+        let name_bytes=(label.len()+1)*2;
+        output(memory,b,4)?;
+        let mut cap=[0;4];
+        if !memory.copy_in(b,&mut cap) { return Err(998); }
+        let name_cap=u32::from_le_bytes(cap) as usize;
+        if size_ptr!=0 {
+            output(memory,size_ptr,4)?;
+            if !memory.copy_in(size_ptr,&mut cap) { return Err(998); }
+        }
+        let data_cap=u32::from_le_bytes(cap) as usize;
+        if kind_ptr!=0 { output(memory,kind_ptr,4)?; }
+        let enough_name=name_cap>label.len();
+        let enough_data=data_ptr==0 || data_cap>=data.len();
+        // Validate every output range that can be written before changing any.
+        let ranges=[(b,4),(kind_ptr,if kind_ptr!=0 {4}else{0}),
+            (size_ptr,if size_ptr!=0 {4}else{0}),
+            (a,if enough_name && enough_data {name_bytes}else{0}),
+            (data_ptr,if enough_name && enough_data && data_ptr!=0 {data.len()}else{0})];
+        if a==0 { return Err(998); }
+        for (i,&(address,n)) in ranges.iter().enumerate() {
+            if n==0 {continue;}
+            output(memory,address,n)?;
+            if ranges[..i].iter().any(|&(other,m)|overlap(address,n,other,m)) {return Err(998);}
+        }
+        if enough_name && enough_data {
+            let mut encoded=[0u8;194];
+            for (i,&ch) in label.iter().enumerate() { encoded[2*i]=ch; }
+            copy(memory,a,&encoded[..name_bytes])?;
+            if data_ptr!=0 && !data.is_empty() {copy(memory,data_ptr,data)?;}
+        }
+        // On short buffers report lengths and leave name and data untouched.
+        copy(memory,b,&(label.len() as u32).to_le_bytes())?;
+        if kind_ptr!=0 {copy(memory,kind_ptr,&kind.to_le_bytes())?;}
+        if size_ptr!=0 {copy(memory,size_ptr,&(data.len() as u32).to_le_bytes())?;}
+        return if enough_name && enough_data {Ok(())}else{Err(234)};
+    }
     let mut units = [0;97];
     let n = name(memory,ptr,&mut units)?;
     let label = &units[..n];
     match op {
+        42 => hive.delete_value(p,key,label).map_err(Error::win32),
         37 | 38 => {
             let (rights,handle,disp) = if op == 37 {
                 let [options,sam,security,result,disposition] = tail::<5>(memory,stack)?;

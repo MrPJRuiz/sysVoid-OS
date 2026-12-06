@@ -17,14 +17,14 @@ const TAG: u64 = 0x5356_0000_0000_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    Denied, Invalid, Missing, InvalidHandle, Limit,
+    Denied, Invalid, Missing, InvalidHandle, Limit, NoMoreItems,
     MoreData { kind: u32, required: usize },
 }
 impl Error {
     pub fn win32(self) -> u32 {
         match self {
             Self::Denied => 5, Self::Invalid => 87, Self::Missing => 2,
-            Self::InvalidHandle => 6, Self::Limit => 8, Self::MoreData { .. } => 234,
+            Self::InvalidHandle => 6, Self::Limit => 8, Self::NoMoreItems => 259, Self::MoreData { .. } => 234,
         }
     }
 }
@@ -203,6 +203,27 @@ impl Hive {
         Ok((v.kind,v.len))
     }
 
+    pub fn delete_value(&mut self, p: Principal, handle: u64, name: &[u16]) -> Result<()> {
+        let h = self.resolve(p, handle)?;
+        if h.rights & SET == 0 { return Err(Error::Denied); }
+        let name = Name::value(name)?;
+        let index = self.values.iter().position(|v| v.is_some_and(|v| v.key == h.key && v.name == name))
+            .ok_or(Error::Missing)?;
+        self.values[index] = None;
+        Ok(())
+    }
+
+    /// Enumerate the current key's values by occupied slot order, which is
+    /// deliberately not a stable index across mutations.
+    pub fn enum_value(&self, p: Principal, handle: u64, index: usize)
+        -> Result<(&[u8], u32, &[u8])> {
+        let h = self.resolve(p, handle)?;
+        if h.rights & QUERY == 0 { return Err(Error::Denied); }
+        let v = self.values.iter().flatten().filter(|v| v.key == h.key)
+            .nth(index).ok_or(Error::NoMoreItems)?;
+        Ok((v.name.text(), v.kind, &v.bytes[..v.len]))
+    }
+
     pub fn close(&mut self, p: Principal, handle: u64) -> Result<()> {
         self.resolve(p, handle)?;
         if handle == HKCU || handle == 0x8000_0001 { return Ok(()); }
@@ -232,6 +253,28 @@ mod tests {
     const A: Principal = Principal { uid: 1000, task: 41 };
     const B: Principal = Principal { uid: 1000, task: 42 };
     const C: Principal = Principal { uid: 1001, task: 43 };
+
+    #[test]
+    fn enumeration_and_deletion_enforce_rights_and_compact_indices() {
+        let mut h = Hive::new(A.uid).unwrap();
+        let (rw,_) = h.open(A,HKCU,&w("Software"),ALL,false).unwrap();
+        let (ro,_) = h.open(B,HKCU,&w("Software"),QUERY,false).unwrap();
+        let (wo,_) = h.open(A,HKCU,&w("Software"),SET,false).unwrap();
+        h.set(A,rw,&w("One"),REG_DWORD,&[1,0,0,0]).unwrap();
+        h.set(A,rw,&[],REG_BINARY,&[2]).unwrap();
+        assert_eq!(h.enum_value(B,ro,0),Ok((&b"one"[..],REG_DWORD,&[1,0,0,0][..])));
+        assert_eq!(h.enum_value(B,ro,1),Ok((&b""[..],REG_BINARY,&[2][..])));
+        assert_eq!(h.enum_value(B,ro,2),Err(Error::NoMoreItems));
+        assert_eq!(h.enum_value(A,wo,0),Err(Error::Denied));
+        assert_eq!(h.enum_value(A,ro,0),Err(Error::InvalidHandle));
+        assert_eq!(h.delete_value(B,ro,&w("ONE")),Err(Error::Denied));
+        h.delete_value(A,rw,&w("ONE")).unwrap();
+        assert_eq!(h.delete_value(A,rw,&w("one")),Err(Error::Missing));
+        assert_eq!(h.enum_value(B,ro,0),Ok((&b""[..],REG_BINARY,&[2][..])));
+        assert_eq!(h.enum_value(B,ro,1),Err(Error::NoMoreItems));
+        h.delete_value(A,rw,&[]).unwrap();
+        assert_eq!(h.enum_value(A,rw,0),Err(Error::NoMoreItems));
+    }
 
     #[test]
     fn shared_user_values_private_handles_and_distinct_hives() {
