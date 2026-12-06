@@ -7,3 +7,5 @@ EXPORTS
     RegCloseKey=sysvoid_RegCloseKey
     RegDeleteValueW=sysvoid_RegDeleteValueW
     RegEnumValueW=sysvoid_RegEnumValueW
+    RegEnumKeyExW=sysvoid_RegEnumKeyExW
+    RegDeleteKeyW=sysvoid_RegDeleteKeyW

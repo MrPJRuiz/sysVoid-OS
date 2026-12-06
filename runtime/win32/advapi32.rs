@@ -43,4 +43,16 @@ sysvoid_RegEnumValueW:
     mov eax, 43
     int 0x80
     ret
+
+.globl sysvoid_RegEnumKeyExW
+sysvoid_RegEnumKeyExW:
+    lea r10, [rsp + 40]
+    mov eax, 44
+    int 0x80
+    ret
+.globl sysvoid_RegDeleteKeyW
+sysvoid_RegDeleteKeyW:
+    mov eax, 45
+    int 0x80
+    ret
 "#);

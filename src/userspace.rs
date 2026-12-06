@@ -598,7 +598,7 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         #[cfg(feature = "win32-write-self-test")]
         31..=36 => 8,
         #[cfg(feature = "win32-registry-self-test")]
-        37..=43 => 9,
+        37..=45 => 9,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;

@@ -58,7 +58,7 @@ impl Hive{
         put(out,&mut at,&(values as u16).to_le_bytes());
         put(out,&mut at,&((size-HEADER) as u32).to_le_bytes());
         put(out,&mut at,&[0;4]);
-        // No key deletion yet: populated key slots are contiguous.
+        // Key deletion compacts populated slots and remaps all value indices.
         for k in self.keys.iter().flatten(){
             put(out,&mut at,&(k.name.len as u16).to_le_bytes());
             put(out,&mut at,k.name.text());

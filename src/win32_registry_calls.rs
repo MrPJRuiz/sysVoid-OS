@@ -36,6 +36,28 @@ fn copy(mem: &mut impl UserMemory, ptr:u64, bytes:&[u8]) -> Result<()> {
 fn dispatch(hive:&mut Hive,p:Principal,memory:&mut impl UserMemory,op:u64,args:[u64;5]) -> Result<()> {
     let [key,ptr,a,b,stack] = args;
     if op == 41 { return hive.close(p,key).map_err(Error::win32); }
+    if op == 44 {
+        // RegEnumKeyExW: only the name output is supported; class and timestamp
+        // are not implemented and their pointers must be null.
+        let [reserved,class,class_len,mtime]=tail::<4>(memory,stack)?;
+        if reserved!=0 || class!=0 || class_len!=0 || mtime!=0 {return Err(87);}
+        let label=hive.enum_key(p,key,ptr as u32 as usize).map_err(Error::win32)?;
+        output(memory,b,4)?;
+        let mut cap=[0;4];
+        if !memory.copy_in(b,&mut cap) {return Err(998);}
+        if a==0 {return Err(998);}
+        if u32::from_le_bytes(cap) as usize<=label.len() {
+            return Err(234);
+        }
+        let bytes=(label.len()+1)*2;
+        output(memory,a,bytes)?;
+        if overlap(a,bytes,b,4) {return Err(998);}
+        let mut encoded=[0;194];
+        for (i,&ch) in label.iter().enumerate(){encoded[i*2]=ch;}
+        copy(memory,a,&encoded[..bytes])?;
+        copy(memory,b,&(label.len() as u32).to_le_bytes())?;
+        return Ok(());
+    }
     if op == 43 {
         // RegEnumValueW: index, name buffer, character count, reserved,
         // optional type, optional data, optional byte count.
@@ -82,6 +104,7 @@ fn dispatch(hive:&mut Hive,p:Principal,memory:&mut impl UserMemory,op:u64,args:[
     let n = name(memory,ptr,&mut units)?;
     let label = &units[..n];
     match op {
+        45 => hive.delete_key(p,key,label).map_err(Error::win32),
         42 => hive.delete_value(p,key,label).map_err(Error::win32),
         37 | 38 => {
             let (rights,handle,disp) = if op == 37 {

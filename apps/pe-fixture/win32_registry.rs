@@ -7,7 +7,7 @@ sysvoid_win32_registry_entry:
     push rbx
     push rsi
     push r12
-    sub rsp, 192
+    sub rsp, 224
     call qword ptr [rip+__imp_GetCurrentProcessId]
     mov esi,eax
     // Create HKCU\\Software\\SysVoid with QUERY|SET|CREATE.
@@ -16,7 +16,7 @@ sysvoid_win32_registry_entry:
     xor r8d,r8d
     xor r9d,r9d
     mov qword ptr [rsp+32],0
-    mov qword ptr [rsp+40],7
+    mov qword ptr [rsp+40],15
     mov qword ptr [rsp+48],0
     lea rax,[rsp+80]
     mov [rsp+56],rax
@@ -212,6 +212,111 @@ sysvoid_win32_registry_entry:
     call qword ptr [rip+__imp_RegCloseKey]
     cmp eax,6
     jne 9f
+    // Browse the immediate children of HKCU using the root pseudo-handle.
+    mov dword ptr [rsp+176],1
+    mov dword ptr [rsp+184],0xa5a5a5a5
+    mov rcx,0xffffffff80000001
+    xor edx,edx
+    lea r8,[rsp+184]
+    lea r9,[rsp+176]
+    mov qword ptr [rsp+32],0
+    mov qword ptr [rsp+40],0
+    mov qword ptr [rsp+48],0
+    mov qword ptr [rsp+56],0
+    call qword ptr [rip+__imp_RegEnumKeyExW]
+    cmp eax,234
+    jne 9f
+    cmp dword ptr [rsp+184],0xa5a5a5a5
+    jne 9f
+    mov dword ptr [rsp+176],12
+    mov rcx,0xffffffff80000001
+    xor edx,edx
+    lea r8,[rsp+184]
+    lea r9,[rsp+176]
+    call qword ptr [rip+__imp_RegEnumKeyExW]
+    test eax,eax
+    jnz 9f
+    cmp dword ptr [rsp+176],8
+    jne 9f
+    cmp dword ptr [rsp+184],0x006f0073
+    jne 9f
+    cmp word ptr [rsp+200],0
+    jne 9f
+    // Reopen SysVoid for create/delete and enumerate.
+    mov rcx,0xffffffff80000001
+    lea rdx,[rip+key_name]
+    xor r8d,r8d
+    mov r9d,15
+    lea rax,[rsp+80]
+    mov [rsp+32],rax
+    call qword ptr [rip+__imp_RegOpenKeyExW]
+    test eax,eax
+    jnz 9f
+    mov rbx,[rsp+80]
+    mov rcx,rbx
+    lea rdx,[rip+child_name]
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov qword ptr [rsp+40],15
+    mov qword ptr [rsp+48],0
+    lea rax,[rsp+168]
+    mov [rsp+56],rax
+    mov qword ptr [rsp+64],0
+    call qword ptr [rip+__imp_RegCreateKeyExW]
+    test eax,eax
+    jnz 9f
+    mov rcx,rbx
+    lea rdx,[rip+child_name]
+    call qword ptr [rip+__imp_RegDeleteKeyW]
+    cmp eax,170
+    jne 9f
+    mov rcx,[rsp+168]
+    call qword ptr [rip+__imp_RegCloseKey]
+    test eax,eax
+    jnz 9f
+    mov rcx,r12
+    lea rdx,[rip+child_name]
+    call qword ptr [rip+__imp_RegDeleteKeyW]
+    cmp eax,5
+    jne 9f
+    mov rcx,rbx
+    mov edx,0
+    lea r8,[rsp+184]
+    lea r9,[rsp+176]
+    mov dword ptr [rsp+176],12
+    mov qword ptr [rsp+32],0
+    mov qword ptr [rsp+40],0
+    mov qword ptr [rsp+48],0
+    mov qword ptr [rsp+56],0
+    call qword ptr [rip+__imp_RegEnumKeyExW]
+    test eax,eax
+    jnz 9f
+    cmp dword ptr [rsp+176],5
+    jne 9f
+    cmp dword ptr [rsp+184],0x00680063
+    jne 9f
+    mov rcx,rbx
+    lea rdx,[rip+child_name]
+    call qword ptr [rip+__imp_RegDeleteKeyW]
+    test eax,eax
+    jnz 9f
+    mov rcx,rbx
+    lea rdx,[rip+child_name]
+    call qword ptr [rip+__imp_RegDeleteKeyW]
+    cmp eax,2
+    jne 9f
+    mov rcx,rbx
+    xor edx,edx
+    lea r8,[rsp+184]
+    lea r9,[rsp+176]
+    call qword ptr [rip+__imp_RegEnumKeyExW]
+    cmp eax,259
+    jne 9f
+    mov rcx,rbx
+    call qword ptr [rip+__imp_RegCloseKey]
+    test eax,eax
+    jnz 9f
     // The query handle is left open for task teardown.
     mov ecx,esi
     call qword ptr [rip+__imp_ExitProcess]
@@ -232,4 +337,6 @@ value_lower:
     .short 112,105,100,0
 temp_name:
     .short 84,101,109,112,0
+child_name:
+    .short 67,104,105,108,100,0
 "#);

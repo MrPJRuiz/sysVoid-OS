@@ -4,7 +4,8 @@ pub const HKCU: u64 = 0xffff_ffff_8000_0001;
 pub const QUERY: u32 = 1;
 pub const SET: u32 = 2;
 pub const CREATE: u32 = 4;
-const ALL: u32 = QUERY | SET | CREATE;
+pub const ENUM: u32 = 8;
+const ALL: u32 = QUERY | SET | CREATE | ENUM;
 pub const REG_SZ: u32 = 1;
 pub const REG_BINARY: u32 = 3;
 pub const REG_DWORD: u32 = 4;
@@ -17,14 +18,14 @@ const TAG: u64 = 0x5356_0000_0000_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    Denied, Invalid, Missing, InvalidHandle, Limit, NoMoreItems,
+    Denied, Invalid, Missing, InvalidHandle, Limit, NoMoreItems, KeyHasChildren, Busy,
     MoreData { kind: u32, required: usize },
 }
 impl Error {
     pub fn win32(self) -> u32 {
         match self {
             Self::Denied => 5, Self::Invalid => 87, Self::Missing => 2,
-            Self::InvalidHandle => 6, Self::Limit => 8, Self::NoMoreItems => 259, Self::MoreData { .. } => 234,
+            Self::InvalidHandle => 6, Self::Limit => 8, Self::NoMoreItems => 259, Self::KeyHasChildren => 1020, Self::Busy => 170, Self::MoreData { .. } => 234,
         }
     }
 }
@@ -203,6 +204,50 @@ impl Hive {
         Ok((v.kind,v.len))
     }
 
+    /// Enumerate immediate children only, using canonical component names.
+    pub fn enum_key(&self,p:Principal,handle:u64,index:usize)->Result<&[u8]> {
+        let h=self.resolve(p,handle)?;
+        if h.rights & ENUM == 0 {return Err(Error::Denied);}
+        let parent=self.keys[h.key].ok_or(Error::InvalidHandle)?.name;
+        let child=self.keys.iter().flatten()
+            .filter(|k| k.name.len!=0 && k.name.parent()==parent.text())
+            .nth(index).ok_or(Error::NoMoreItems)?;
+        let start=if parent.len==0 {0}else{parent.len+1};
+        Ok(&child.name.text()[start..])
+    }
+
+    /// Restricted leaf deletion: no built-in keys, children, or open handles.
+    /// Compact the key array and remap every live reference. This preserves
+    /// parent-before-child snapshot ordering and keeps unrelated handles valid.
+    pub fn delete_key(&mut self,p:Principal,handle:u64,suffix:&[u16])->Result<()> {
+        let h=self.resolve(p,handle)?;
+        if h.rights & CREATE == 0 {return Err(Error::Denied);}
+        if suffix.is_empty() {return Err(Error::Invalid);}
+        let name=self.keys[h.key].ok_or(Error::InvalidHandle)?.name.path(suffix)?;
+        let key=self.find_key(name.text()).ok_or(Error::Missing)?;
+        if key<2 {return Err(Error::Denied);}
+        if self.keys.iter().flatten().any(|k| k.name.parent()==name.text()) {
+            return Err(Error::KeyHasChildren);
+        }
+        if self.handles.iter().any(|s|s.open.is_some_and(|h|h.key==key)) {
+            return Err(Error::Busy);
+        }
+        for value in &mut self.values {
+            if let Some(v)=value {
+                if v.key==key {*value=None;}
+                else if v.key>key {v.key-=1;}
+            }
+        }
+        for s in &mut self.handles {
+            if let Some(h)=&mut s.open {
+                if h.key>key {h.key-=1;}
+            }
+        }
+        for i in key..KEYS-1 {self.keys[i]=self.keys[i+1];}
+        self.keys[KEYS-1]=None;
+        Ok(())
+    }
+
     pub fn delete_value(&mut self, p: Principal, handle: u64, name: &[u16]) -> Result<()> {
         let h = self.resolve(p, handle)?;
         if h.rights & SET == 0 { return Err(Error::Denied); }
@@ -253,6 +298,46 @@ mod tests {
     const A: Principal = Principal { uid: 1000, task: 41 };
     const B: Principal = Principal { uid: 1000, task: 42 };
     const C: Principal = Principal { uid: 1001, task: 43 };
+
+    #[test]
+    fn key_tree_deletion_keeps_sibling_handles_and_snapshot_indices() {
+        let mut h=Hive::new(A.uid).unwrap();
+        let (parent,_)=h.open(A,HKCU,&w("Software"),ALL,false).unwrap();
+        let (ro,_)=h.open(B,HKCU,&w("Software"),ENUM,false).unwrap();
+        let (a,_)=h.open(A,parent,&w("Alpha"),ALL,true).unwrap();
+        let (b,_)=h.open(B,HKCU,&w("Software\\Beta"),ALL,true).unwrap();
+        let (leaf,_)=h.open(A,a,&w("Leaf"),ALL,true).unwrap();
+        h.set(B,b,&w("Keep"),REG_DWORD,&[7,0,0,0]).unwrap();
+        h.set(A,leaf,&w("Gone"),REG_BINARY,&[9]).unwrap();
+        assert_eq!(h.enum_key(B,ro,0),Ok(&b"alpha"[..]));
+        assert_eq!(h.enum_key(B,ro,1),Ok(&b"beta"[..]));
+        assert_eq!(h.enum_key(B,ro,2),Err(Error::NoMoreItems));
+        assert_eq!(h.enum_key(A,ro,0),Err(Error::InvalidHandle));
+        assert_eq!(h.delete_key(B,ro,&w("Beta")),Err(Error::Denied));
+        assert_eq!(h.delete_key(A,HKCU,&w("Software")),Err(Error::Denied));
+        assert_eq!(h.delete_key(A,parent,&w("Alpha")),Err(Error::KeyHasChildren));
+        assert_eq!(h.delete_key(A,a,&w("Leaf")),Err(Error::Busy));
+        h.close(A,leaf).unwrap();
+        h.delete_key(A,a,&w("Leaf")).unwrap();
+        h.close(A,a).unwrap();
+        h.delete_key(A,parent,&w("ALPHA")).unwrap();
+        assert_eq!(h.enum_key(B,ro,0),Ok(&b"beta"[..]));
+        assert_eq!(h.enum_key(B,ro,1),Err(Error::NoMoreItems));
+        assert_eq!(h.delete_key(A,parent,&w("Alpha")),Err(Error::Missing));
+        let mut data=[0;4];
+        h.query(B,b,&w("Keep"),Some(&mut data)).unwrap();
+        assert_eq!(data,[7,0,0,0]);
+        let (c,_)=h.open(A,parent,&w("Gamma"),ALL,true).unwrap();
+        assert_eq!(h.query(A,leaf,&w("Gone"),None),Err(Error::InvalidHandle));
+        assert_eq!(h.query(A,c,&w("Gone"),None),Err(Error::Missing));
+        let mut raw=vec![0;MAX_SNAPSHOT];
+        let n=h.encode_snapshot(&mut raw).unwrap();
+        let mut restored=Hive::decode_snapshot(A.uid,&raw[..n]).unwrap();
+        let (fresh,_)=restored.open(B,HKCU,&w("Software\\Beta"),QUERY,false).unwrap();
+        assert_eq!(restored.query(B,fresh,&w("Keep"),Some(&mut data)),Ok((REG_DWORD,4)));
+        assert_eq!(data,[7,0,0,0]);
+        assert_eq!(restored.open(B,HKCU,&w("Software\\Alpha"),QUERY,false),Err(Error::Missing));
+    }
 
     #[test]
     fn enumeration_and_deletion_enforce_rights_and_compact_indices() {
