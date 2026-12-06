@@ -104,6 +104,10 @@ mod pe_imports;
     not(feature = "exception-self-test")
 ))]
 mod pe_process;
+#[cfg(feature = "pe-pair-execution-self-test")]
+mod pe_binding;
+#[cfg(feature = "pe-pair-execution-self-test")]
+mod pe_pair_process;
 #[cfg(all(
     feature = "pe-execution-self-test",
     not(feature = "exception-self-test")
