@@ -1,4 +1,6 @@
 //! Original bounded software reference backend, not a D3D12 device or GPU driver.
+#[path="software_3d.rs"]
+pub mod depth;
 pub const SIDE:usize=32;
 pub const PIXELS:usize=SIDE*SIDE;
 const SLOTS:usize=4;
@@ -12,8 +14,8 @@ pub enum State{CopyDest,CopySource,RenderTarget,Present}
 pub struct Handle(u64);
 impl Handle{pub const fn from_raw(value:u64)->Self{Self(value)}pub const fn raw(self)->u64{self.0}}
 #[derive(Clone,Copy)]
-struct Resource{generation:u32,state:Option<State>,pixels:[u32;PIXELS]}
-impl Resource{const EMPTY:Self=Self{generation:0,state:None,pixels:[0;PIXELS]};}
+struct Resource{generation:u32,state:Option<State>,pixels:[u32;PIXELS],depth:[u16;PIXELS]}
+impl Resource{const EMPTY:Self=Self{generation:0,state:None,pixels:[0;PIXELS],depth:[u16::MAX;PIXELS]};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Vertex{pub x:u8,pub y:u8}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -30,6 +32,8 @@ pub enum Command{
     Clear{target:Handle,color:u32},
     Copy{source:Handle,target:Handle},
     Triangle{target:Handle,vertices:[Vertex;3],shader:Shader},
+    ClearDepth{target:Handle,value:u16},
+    DepthTriangle{target:Handle,vertices:[depth::Vertex;3],program:depth::Program},
 }
 pub struct Device{owner:u32,resources:[Resource;SLOTS],completed:u64}
 impl Device{
@@ -47,14 +51,14 @@ impl Device{
     }
     pub fn allocate(&mut self,initial:State)->Result<Handle>{
         let i=self.resources.iter().position(|r|r.state.is_none()&&r.generation<0xffffff).ok_or(Error::Capacity)?;
-        let r=&mut self.resources[i];r.generation+=1;r.state=Some(initial);r.pixels.fill(0);
+        let r=&mut self.resources[i];r.generation+=1;r.state=Some(initial);r.pixels.fill(0);r.depth.fill(u16::MAX);
         Ok(self.token(i))
     }
     pub fn release(&mut self,h:Handle)->Result<()>{
-        let i=self.index(h)?;self.resources[i].pixels.fill(0);self.resources[i].state=None;Ok(())
+        let i=self.index(h)?;self.resources[i].pixels.fill(0);self.resources[i].depth.fill(u16::MAX);self.resources[i].state=None;Ok(())
     }
     pub fn completed(&self)->u64{self.completed}
-    pub fn clear(&mut self){for r in &mut self.resources{r.pixels.fill(0);r.state=None;}}
+    pub fn clear(&mut self){for r in &mut self.resources{r.pixels.fill(0);r.depth.fill(u16::MAX);r.state=None;}}
     pub fn empty(&self)->bool{self.resources.iter().all(|r|r.state.is_none())}
     pub fn present(&self,h:Handle)->Result<&[u32;PIXELS]>{
         let i=self.index(h)?;
@@ -81,6 +85,11 @@ impl Device{
                     let s=self.index(source)?;let t=self.index(target)?;
                     if s==t||states[s]!=Some(State::CopySource)||states[t]!=Some(State::CopyDest){return Err(Error::State);}
                 }
+                Command::ClearDepth{target,..}=>{if states[self.index(target)?]!=Some(State::RenderTarget){return Err(Error::State);}}
+                Command::DepthTriangle{target,vertices,..}=>{
+                    if states[self.index(target)?]!=Some(State::RenderTarget){return Err(Error::State);}
+                    if !depth::valid(vertices){return Err(Error::Invalid);}
+                }
                 Command::Triangle{target,vertices,shader:_}=>{
                     if states[self.index(target)?]!=Some(State::RenderTarget){return Err(Error::State);}
                     if vertices.iter().any(|v|usize::from(v.x)>SIDE||usize::from(v.y)>SIDE)||area(vertices)==0{return Err(Error::Invalid);}
@@ -95,6 +104,8 @@ impl Device{
                     let s=self.index(source).unwrap();let t=self.index(target).unwrap();
                     let pixels=self.resources[s].pixels;self.resources[t].pixels=pixels;
                 }
+                Command::ClearDepth{target,value}=>{let i=self.index(target).unwrap();self.resources[i].depth.fill(value);}
+                Command::DepthTriangle{target,vertices,program}=>{let i=self.index(target).unwrap();let r=&mut self.resources[i];depth::raster(&mut r.pixels,&mut r.depth,vertices,program);}
                 Command::Triangle{target,vertices,shader}=>{
                     let i=self.index(target).unwrap();raster(&mut self.resources[i].pixels,vertices,shader);
                 }
@@ -142,9 +153,27 @@ pub fn qualification()->Result<[u32;PIXELS]>{
     a.release(fresh)?;
     Ok(pixels)
 }
+pub fn qualification_depth()->Result<[u32;PIXELS]>{
+    let mut d=Device::new(3)?;
+    let h=d.allocate(State::RenderTarget)?;
+    let cmds=depth::commands(h);
+    let mut bad=cmds;
+    let v=depth::Vertex{x:4,y:4,z:0};
+    bad[4]=Command::DepthTriangle{target:h,vertices:[v;3],program:depth::Program::new([0x01000000,0x02000000,0x03000000,0]).unwrap()};
+    if d.submit(1,&bad)!=Err(Error::Invalid)||d.completed()!=0||d.resources[0].pixels.iter().any(|&p|p!=0)||d.resources[0].depth.iter().any(|&z|z!=u16::MAX){return Err(Error::Invalid);}
+    d.submit(1,&cmds)?;
+    d.submit(2,&[Command::Barrier{resource:h,from:State::RenderTarget,to:State::Present}])?;
+    let pixels=*d.present(h)?;
+    for y in 0..SIDE{for x in 0..SIDE{if pixels[y*SIDE+x]!=depth::expected(x,y){return Err(Error::Invalid);}}}
+    d.release(h)?;
+    let fresh=d.allocate(State::RenderTarget)?;
+    if fresh==h||d.resources[0].depth.iter().any(|&z|z!=u16::MAX){return Err(Error::Invalid);}
+    Ok(pixels)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn depth_pipeline(){assert!(qualification_depth().is_ok());}
     #[test]fn full_reference_pipeline(){assert!(qualification().is_ok());}
     #[test]fn bounds_and_transactional_validation(){
         let mut d=Device::new(7).unwrap();

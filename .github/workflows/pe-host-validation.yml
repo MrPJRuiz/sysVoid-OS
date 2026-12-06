@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -178,3 +178,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features virtio-scanout-self-test --target-dir target/virtio-scanout-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-scanout-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-scanout
+      - name: Verify depth-tested private rendering and virtual GPU output
+        run: |
+          cargo build --release --locked --offline --features virtio-depth-self-test --target-dir target/virtio-depth-native
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-depth-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-depth

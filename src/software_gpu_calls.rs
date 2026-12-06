@@ -14,6 +14,13 @@ fn command(bytes:&[u8])->Option<Command>{
             Some(Command::Triangle{target,vertices:core::array::from_fn(|i|Vertex{x:v[2*i],y:v[2*i+1]}),
                 shader:Shader{base:[s[0],s[1],s[2]],x:[s[3],s[4],s[5]],y:[s[6],s[7],q(4)as u8]}})
         }
+        4 if q(2)<=65535&&q(3)==0&&q(4)==0&&q(5)==0=>Some(Command::ClearDepth{target,value:q(2)as u16}),
+        5 if bytes[44..48]==[0;4]=>{
+            use crate::software_gpu::depth::{Vertex,Program};
+            let vertices=core::array::from_fn(|i|{let b=16+4*i;Vertex{x:bytes[b],y:bytes[b+1],z:u16::from_le_bytes([bytes[b+2],bytes[b+3]])}});
+            let words=core::array::from_fn(|i|u32::from_le_bytes(bytes[28+4*i..32+4*i].try_into().unwrap()));
+            Some(Command::DepthTriangle{target,vertices,program:Program::new(words)?})
+        }
         _=>None
     }
 }

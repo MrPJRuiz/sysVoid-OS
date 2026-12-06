@@ -1,7 +1,7 @@
 name: Graphics device qualification
 on:
   push:
-    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging]
+    branches: [dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging]
 permissions:
   contents: read
 concurrency:
@@ -33,6 +33,7 @@ jobs:
           cargo build --release --locked --offline --features win32-render-self-test --target-dir target/win32-render-native
           cargo build --release --locked --offline --features virtio-gpu-self-test --target-dir target/virtio-gpu-native
           cargo build --release --locked --offline --features virtio-scanout-self-test --target-dir target/virtio-scanout-native
+          cargo build --release --locked --offline --features virtio-depth-self-test --target-dir target/virtio-depth-native
           cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
       - name: Install QEMU and OVMF
         run: |
@@ -44,3 +45,5 @@ jobs:
         run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-gpu-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-gpu
       - name: Verify native virtual GPU scanout and device-specific screenshot
         run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-scanout-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-scanout
+      - name: Verify depth-tested triangles, private shader ABI and device scanout
+        run: python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-depth-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-depth
