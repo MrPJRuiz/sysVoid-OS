@@ -1082,6 +1082,9 @@ fn verify_win32_memory(
             for task in [&mut first, &mut second] {
                 if !task.finished {
                     task.dispatch(timer.as_ref(), &mut service)?;
+                    if !task.pages.verify_win32_heap_mapping() {
+                        return Err(&b"Win32 heap permissions differ from state"[..]);
+                    }
                     if task.faulted {
                         return Err(&b"Win32 memory test faulted"[..]);
                     }
