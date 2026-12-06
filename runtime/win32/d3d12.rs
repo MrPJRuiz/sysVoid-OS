@@ -155,6 +155,15 @@ sysvoid_SvExperimentalDescriptorCount:
     mov eax,135
     int 0x80
     ret
+resource_barrier:
+    mov eax,136
+    int 0x80
+    ret
+copy_buffer_region:
+    lea r10,[rsp+40]
+    mov eax,137
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -174,6 +183,8 @@ buffer:
     .quad buffer_table
 heap:
     .quad heap_table
+buffer2:
+    .quad buffer_table
 device_table:
     .quad query
     .quad addref
@@ -277,6 +288,7 @@ list_table:
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
+    .quad copy_buffer_region
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
@@ -287,8 +299,7 @@ list_table:
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work
-    .quad unsupported_work
-    .quad unsupported_work
+    .quad resource_barrier
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work

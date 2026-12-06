@@ -19,16 +19,27 @@ const BASE_LIST:[u8;16]=[0x1c,0xd9,0x16,0x71,0xe4,0xe7,0xce,0x47,0xb8,0xc6,0xec,
 const RESOURCE:[u8;16]=[0xbe,0x42,0x64,0x69,0x2e,0xa7,0x59,0x40,0xbc,0x79,0x5b,0x5c,0x98,0x04,0x0f,0xad];
 const HEAP:[u8;16]=[0x1d,0x47,0xfb,0x8e,0x6c,0x61,0x49,0x4f,0x90,0xf7,0x12,0x7b,0xb7,0x63,0xfa,0x51];
 const REMOVED:u64=0x887a0005;
-pub struct Objects{device:u64,fence:u64,refs:[u32;7],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffer:[u8;4096],size:usize,descriptors:u32}
+const COMMON:u32=0;
+const COPY_DEST:u32=0x400;
+const COPY_SOURCE:u32=0x800;
+const COMMANDS:usize=16;
+#[derive(Clone,Copy)]
+struct Buffer{bytes:[u8;4096],size:usize,generation:u64}
+impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0};}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct Resource{slot:usize,generation:u64}
+#[derive(Clone,Copy)]
+enum Work{None,Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+pub struct Objects{device:u64,fence:u64,refs:[u32;8],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;7],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffer:[0;4096],size:0,descriptors:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;8],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,work:[Work::None;COMMANDS],count:0}}
     pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
-    pub fn empty(&self)->bool{self.refs==[0;7]}
+    pub fn empty(&self)->bool{self.refs==[0;8]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
     fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
-    fn live(&self,a:u64)->Option<usize>{(0..7).find(|&i|self.refs[i]>0&&self.address(i)==a)}
-    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
+    fn live(&self,a:u64)->Option<usize>{(0..8).find(|&i|self.refs[i]>0&&self.address(i)==a)}
+    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
     fn add(&mut self,mem:&mut impl UserMemory,i:usize,out:u64)->u64{
         let addr=self.address(i);
         if !mem.validate(addr,8,false)||mem.validate(addr,8,true){return INVALID;}
@@ -42,6 +53,47 @@ impl Objects{
         if !Self::accepts(i,id){return NO_INTERFACE;}
         if self.refs[i]!=0||self.refs[0]==u32::MAX{return FAIL;}
         let status=self.add(mem,i,out);if status==OK{self.refs[0]+=1;}status
+    }
+    fn slot(i:usize)->Option<usize>{match i{5=>Some(0),7=>Some(1),_=>None}}
+    fn resource(&self,address:u64)->Option<Resource>{
+        let slot=Self::slot(self.live(address)?)?;
+        Some(Resource{slot,generation:self.buffers[slot].generation})
+    }
+    fn current(&self,r:Resource)->bool{
+        self.refs[if r.slot==0{5}else{7}]!=0&&self.buffers[r.slot].generation==r.generation
+    }
+    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;}
+    fn record(&mut self,w:Work)->u64{
+        if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
+        self.work[self.count]=w;self.count+=1;OK
+    }
+    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE)}
+    fn execute_work(&mut self)->bool{
+        // Buffer states decay to COMMON at each synchronous submission boundary.
+        // Preflight the complete list, including live generations, before writing bytes.
+        let mut states=[COMMON;2];
+        for &w in &self.work[..self.count]{match w{
+            Work::None=>return false,
+            Work::Barrier{resource:r,before,after}=>{
+                if !self.current(r)||states[r.slot]!=before{return false;}
+                states[r.slot]=after;
+            }
+            Work::Copy{dst,src,dst_offset,src_offset,len}=>{
+                if !self.current(dst)||!self.current(src)||dst.slot==src.slot||len==0
+                    ||dst_offset.checked_add(len).is_none_or(|n|n>self.buffers[dst.slot].size)
+                    ||src_offset.checked_add(len).is_none_or(|n|n>self.buffers[src.slot].size)
+                    ||!matches!(states[dst.slot],COMMON|COPY_DEST)||!matches!(states[src.slot],COMMON|COPY_SOURCE){return false;}
+                states[dst.slot]=COPY_DEST;states[src.slot]=COPY_SOURCE;
+            }
+        }}
+        for &w in &self.work[..self.count]{
+            if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
+                let (a,b)=self.buffers.split_at_mut(1);
+                let (target,source)=if dst.slot==0{(&mut a[0],&b[0])}else{(&mut b[0],&a[0])};
+                target.bytes[dst_offset..dst_offset+len].copy_from_slice(&source.bytes[src_offset..src_offset+len]);
+            }
+        }
+        true
     }
     pub fn call(&mut self,mem:&mut impl UserMemory,op:u64,args:[u64;5])->u64{
         let [a,b,c,d,e]=args;
@@ -72,10 +124,10 @@ impl Objects{
                 if i!=0&&self.refs[i]==0{
                     self.refs[0]-=1;
                     if i==1{self.value=0;}
-                    if i==5{self.buffer.fill(0);self.size=0;}
+                    if let Some(slot)=Self::slot(i){self.buffers[slot].bytes.fill(0);self.buffers[slot].size=0;}
                     if i==6{self.descriptors=0;}
                     if i==4{
-                        self.open=false;self.poisoned=false;self.list_epoch=0;
+                        self.open=false;self.poisoned=false;self.list_epoch=0;self.reset_work();
                         self.refs[3]-=1;if self.refs[3]==0{self.refs[0]-=1;}
                     }
                 }
@@ -129,7 +181,7 @@ impl Objects{
                 if self.removed{return REMOVED;}
                 if b!=0||c!=self.address(3)||self.refs[3]==0||self.refs[3]==u32::MAX{return INVALID;}
                 let result=self.create_child(mem,4,d,e);
-                if result==OK{self.refs[3]+=1;self.open=true;self.poisoned=false;self.list_epoch=self.epoch;}result
+                if result==OK{self.refs[3]+=1;self.open=true;self.poisoned=false;self.list_epoch=self.epoch;self.reset_work();}result
             }
             121 if i==3=>{
                 if self.removed{return REMOVED;}
@@ -145,10 +197,10 @@ impl Objects{
             124 if i==4=>{
                 if self.removed{return REMOVED;}
                 if self.open||self.poisoned||b!=self.address(3)||self.refs[3]==0||c!=0{return INVALID;}
-                self.open=true;self.list_epoch=self.epoch;OK
+                self.open=true;self.list_epoch=self.epoch;self.reset_work();OK
             }
             125 if i==2=>{
-                // Empty list execution is synchronous. The real API is void;
+                // Execution is synchronous. The real API is void;
                 // invalid submissions latch device removal, never fake success.
                 let mut pointer=[0;8];
                 if self.removed||b!=1||!mem.copy_in(c,&mut pointer)||u64::from_le_bytes(pointer)!=self.address(4)
@@ -156,6 +208,7 @@ impl Objects{
                     self.removed=true;return REMOVED;
                 }
                 let Some(next)=self.submitted.checked_add(1)else{self.removed=true;return REMOVED;};
+                if !self.execute_work(){self.removed=true;return REMOVED;}
                 self.submitted=next;OK
             }
             126|127 if i==2=>{
@@ -178,8 +231,11 @@ impl Objects{
                 if h!=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0]
                     ||word(0)!=1||!matches!(wide(8),0|65536)||!(1..=4096).contains(&n)
                     ||word(24)!=1||word(28)!=0x10001||word(32)!=0||word(36)!=1||word(40)!=0||word(44)!=1||word(48)!=0{return INVALID;}
-                let status=self.create_child(mem,5,d,e);
-                if status==OK{self.size=n as usize;self.buffer.fill(0);}status
+                let Some(index)=[5,7].into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
+                let slot=Self::slot(index).unwrap();
+                let Some(generation)=self.buffers[slot].generation.checked_add(1)else{return FAIL;};
+                let status=self.create_child(mem,index,d,e);
+                if status==OK{self.buffers[slot]=Buffer{bytes:[0;4096],size:n as usize,generation};}status
             }
             130 if i==0=>{
                 let mut desc=[0;16];
@@ -192,27 +248,61 @@ impl Objects{
                 if status==OK{self.descriptors=count;}status
             }
             131 if i==0=>if b==0{32}else{0},
-            132 if i==5=>{
+            132 if Self::slot(i).is_some()=>{
                 let heap=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0];
                 if (b!=0&&!mem.validate(b,20,true))||(c!=0&&!mem.validate(c,4,true)){return POINTER;}
                 if b!=0&&!mem.copy_out(b,&heap){return POINTER;}
                 if c!=0&&!mem.copy_out(c,&[0;4]){return POINTER;}OK
             }
             // Private diagnostic access, never a standard Map implementation.
-            133|134 if i==5=>{
+            133|134 if Self::slot(i).is_some()=>{
+                let buffer=&mut self.buffers[Self::slot(i).unwrap()];
                 let Ok(offset)=usize::try_from(b)else{return INVALID;};
                 let Ok(n)=usize::try_from(d)else{return INVALID;};
                 let Some(end)=offset.checked_add(n)else{return INVALID;};
-                if n==0||end>self.size{return INVALID;}
+                if n==0||end>buffer.size{return INVALID;}
                 if op==133{
                     let mut tmp=[0;4096];
                     if !mem.copy_in(c,&mut tmp[..n]){return POINTER;}
-                    self.buffer[offset..end].copy_from_slice(&tmp[..n]);
-                }else if !mem.copy_out(c,&self.buffer[offset..end]){return POINTER;}
+                    buffer.bytes[offset..end].copy_from_slice(&tmp[..n]);
+                }else if !mem.copy_out(c,&buffer.bytes[offset..end]){return POINTER;}
                 OK
             }
             // Diagnostic descriptor count; no CPU/GPU handles or views yet.
             135 if i==6=>u64::from(self.descriptors),
+            136 if i==4=>{
+                // Copy the entire bounded transition array before recording it.
+                // Only legacy transition barriers for the whole buffer are supported.
+                if !self.open||self.poisoned||b==0||b>COMMANDS as u64||b as usize>COMMANDS-self.count{self.poisoned=true;return FAIL;}
+                let mut raw=[0;32*COMMANDS];let n=b as usize;
+                if !mem.copy_in(c,&mut raw[..32*n]){self.poisoned=true;return POINTER;}
+                let mut pending=[Work::None;COMMANDS];
+                for (j,rec) in raw[..32*n].chunks_exact(32).enumerate(){
+                    let word=|p:usize|u32::from_le_bytes(rec[p..p+4].try_into().unwrap());
+                    let addr=u64::from_le_bytes(rec[8..16].try_into().unwrap());
+                    let Some(resource)=self.resource(addr)else{self.poisoned=true;return INVALID;};
+                    let before=word(20);let after=word(24);
+                    if word(0)!=0||word(4)!=0||!matches!(word(16),0|u32::MAX)||before==after||!Self::valid_state(before)||!Self::valid_state(after){
+                        self.poisoned=true;return INVALID;
+                    }
+                    pending[j]=Work::Barrier{resource,before,after};
+                }
+                for &w in &pending[..n]{let status=self.record(w);if status!=OK{return status;}}OK
+            }
+            137 if i==4=>{
+                // CopyBufferRegion: r10 addresses the two original stack arguments.
+                let mut tail=[0;16];
+                if !mem.copy_in(e,&mut tail){self.poisoned=true;return POINTER;}
+                let src_offset=u64::from_le_bytes(tail[..8].try_into().unwrap());
+                let len=u64::from_le_bytes(tail[8..].try_into().unwrap());
+                let Some(dst)=self.resource(b)else{self.poisoned=true;return INVALID;};
+                let Some(src)=self.resource(d)else{self.poisoned=true;return INVALID;};
+                if dst.slot==src.slot||len==0||c.checked_add(len).is_none_or(|n|n>self.buffers[dst.slot].size as u64)
+                    ||src_offset.checked_add(len).is_none_or(|n|n>self.buffers[src.slot].size as u64){
+                    self.poisoned=true;return INVALID;
+                }
+                self.record(Work::Copy{dst,src,dst_offset:c as usize,src_offset:src_offset as usize,len:len as usize})
+            }
             _=>NOT_IMPL,
         }
     }
@@ -225,6 +315,24 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    #[test]fn command_transactions_and_stale_generations(){
+        let mut d=Objects::new(48,56);
+        d.refs=[1,0,1,1,1,1,0,1];d.open=true;d.list_epoch=1;
+        d.buffers[0]=Buffer{size:64,generation:1,..Buffer::EMPTY};d.buffers[1]=Buffer{size:64,generation:1,..Buffer::EMPTY};
+        d.buffers[0].bytes[..4].copy_from_slice(b"test");
+        let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();
+        let w=Work::Copy{dst,src,dst_offset:4,src_offset:0,len:4};
+        assert_eq!(d.record(Work::Barrier{resource:src,before:COMMON,after:COPY_SOURCE}),OK);
+        assert_eq!(d.record(Work::Barrier{resource:dst,before:COMMON,after:COPY_DEST}),OK);
+        assert_eq!(d.record(w),OK);assert_eq!(&d.buffers[1].bytes[..8],&[0;8]);
+        assert_eq!(d.record(Work::Barrier{resource:dst,before:COMMON,after:COPY_SOURCE}),OK);
+        assert!(!d.execute_work());assert_eq!(&d.buffers[1].bytes[..8],&[0;8]);
+        d.count-=1;assert!(d.execute_work());assert_eq!(&d.buffers[1].bytes[4..8],b"test");
+        assert!(d.execute_work()); // decay permits resubmission
+        d.buffers[1].bytes.fill(0);d.buffers[1].generation+=1;
+        assert!(!d.execute_work());assert_eq!(&d.buffers[1].bytes[..8],&[0;8]);
+        d.reset_work();assert_eq!(d.count,0);
     }
     #[test]fn buffer_and_descriptor_bounds(){
         let mut m=M([0;512]);m.0[16..32].copy_from_slice(&DEVICE);m.0[32..48].copy_from_slice(&RESOURCE);m.0[96..112].copy_from_slice(&HEAP);

@@ -116,6 +116,8 @@ def main():
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_d3dqueue_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"d3dqueue.exe"}',str(win32/'d3dqueue.obj'),str(win32/'Kernel32.lib'),str(win32/'d3d12.lib')],check=True,cwd=ROOT)
     subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_d3dresource.rs'),'-o',str(win32/'d3dresource.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_d3dresource_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"d3dresource.exe"}',str(win32/'d3dresource.obj'),str(win32/'Kernel32.lib'),str(win32/'d3d12.lib')],check=True,cwd=ROOT)
+    subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_d3dcopy.rs'),'-o',str(win32/'d3dcopy.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_d3dcopy_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"d3dcopy.exe"}',str(win32/'d3dcopy.obj'),str(win32/'Kernel32.lib'),str(win32/'d3d12.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',
