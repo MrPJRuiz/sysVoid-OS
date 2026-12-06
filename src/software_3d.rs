@@ -50,7 +50,7 @@ pub fn expected(x:usize,y:usize)->u32{
 pub fn commands(target:super::Handle)->[super::Command;5]{
     use super::Command;
     let v=|x,y,z|Vertex{x,y,z};
-    let solid=|rgb|Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
+    let solid=|rgb:u32|Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
     [
         Command::Clear{target,color:0x201008},
         Command::ClearDepth{target,value:u16::MAX},
