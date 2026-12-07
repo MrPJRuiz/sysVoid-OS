@@ -120,7 +120,8 @@ fn run()->Result<(),String>{
     if metadata{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for metadata inventory".into());}
         inspect_dxil_metadata(program.payload)?;
-        return inspect_dxil_module_values(program.payload);
+        inspect_dxil_module_values(program.payload)?;
+        return inspect_dxil_body(program.payload);
     }
     if signatures{
         let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
@@ -211,6 +212,30 @@ fn inspect_dxil_module_values(bytes:&[u8])->Result<(),String>{
     }).map_err(|e|format!("DXIL module value bitstream: {e:?}"))?;
     if over_budget{return Err("DXIL module value inventory exceeds diagnostic budget".into());}
     println!("module_value_records={}",records.len());
+    for record in records{println!("{record}");}
+    Ok(())
+}
+
+// Capture bounded function-body records, including local constant records.
+fn inspect_dxil_body(bytes:&[u8])->Result<(),String>{
+    use shader_bitstream::Event;
+    let mut body=false;
+    let mut local=false;
+    let mut records=Vec::new();
+    let mut over_budget=false;
+    shader_bitstream::inspect_events(bytes,|e|match e{
+        Event::Enter{block:12,parent:Some(8)}=>body=true,
+        Event::Exit{block:12}=>body=false,
+        Event::Enter{block:11,parent:Some(12)} if body=>local=true,
+        Event::Exit{block:11} if local=>local=false,
+        Event::Record(r) if body&&(r.block==12||local&&r.block==11)=>{
+            if records.len()>=512||r.operands.len()>256{over_budget=true;}
+            else if !over_budget{records.push(format!("body block={} code={} operands={:?} blob_bytes={}",r.block,r.code,r.operands,r.blob.map_or(0,|b|b.len())));}
+        }
+        _=>{}
+    }).map_err(|e|format!("DXIL body bitstream: {e:?}"))?;
+    if over_budget||records.is_empty(){return Err("DXIL body inventory absent or exceeds budget".into());}
+    println!("body_records={}",records.len());
     for record in records{println!("{record}");}
     Ok(())
 }
