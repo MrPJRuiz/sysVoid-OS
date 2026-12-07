@@ -23,7 +23,9 @@ const HEAP_PAGES: usize = 4;
 const HEAP_STRIDE: u64 = 65536;
 
 #[cfg(feature="win32-d3d12-object-self-test")]
-const GRAPHICS_PAGES:usize=crate::win32_d3d12_objects::BUFFER_CAPACITY/PAGE_SIZE;
+const GRAPHICS_PAGES:usize=crate::win32_d3d12_objects::GRAPHICS_MAPPING_PAGES;
+#[cfg(feature="win32-d3d12-object-self-test")]
+const GRAPHICS_POOL_PAGES:usize=crate::win32_d3d12_objects::GRAPHICS_POOL_PAGES;
 
 pub struct UserPages {
     root: u64,
@@ -40,9 +42,9 @@ pub struct UserPages {
     #[cfg(feature = "win32-dynamic-self-test")]
     dynamic_mapped:bool,
     #[cfg(feature="win32-d3d12-object-self-test")]
-    graphics_frames:[[u64;GRAPHICS_PAGES];crate::win32_d3d12_objects::RESOURCE_SLOTS],
+    graphics_frames:[u64;GRAPHICS_POOL_PAGES],
     #[cfg(feature="win32-d3d12-object-self-test")]
-    graphics_mapped:[usize;crate::win32_d3d12_objects::RESOURCE_SLOTS],
+    graphics_pool:crate::win32_d3d12_objects::GraphicsPagePool,
     previous_root: u64,
     pub entry: u64,
     pub stack_top: u64,
@@ -186,9 +188,9 @@ impl UserPages {
             #[cfg(feature = "win32-dynamic-self-test")]
             dynamic_mapped:false,
             #[cfg(feature="win32-d3d12-object-self-test")]
-            graphics_frames:[[0;GRAPHICS_PAGES];crate::win32_d3d12_objects::RESOURCE_SLOTS],
+            graphics_frames:[0;GRAPHICS_POOL_PAGES],
             #[cfg(feature="win32-d3d12-object-self-test")]
-            graphics_mapped:[0;crate::win32_d3d12_objects::RESOURCE_SLOTS],
+            graphics_pool:crate::win32_d3d12_objects::GraphicsPagePool::new(),
             previous_root: old_root,
             entry: program.entry() as u64,
             stack_top: (BASE + APERTURE_PAGES * PAGE_SIZE) as u64,
@@ -387,8 +389,8 @@ impl UserPages {
     }
     #[cfg(feature="win32-d3d12-object-self-test")]
     pub fn prepare_graphics_buffers(&mut self,frames:&mut FrameAllocator)->Option<()>{
-        if self.graphics_frames!=[[0;GRAPHICS_PAGES];crate::win32_d3d12_objects::RESOURCE_SLOTS]||!self.graphics_buffers_empty(){return None;}
-        for slot in &mut self.graphics_frames{for address in slot{let mut frame=frames.allocate()?;frame.clear();*address=frame.address();}}
+        if self.graphics_frames!=[0;GRAPHICS_POOL_PAGES]||!self.graphics_buffers_empty(){return None;}
+        for address in &mut self.graphics_frames{let mut frame=frames.allocate()?;frame.clear();*address=frame.address();}
         Some(())
     }
     #[cfg(feature="win32-d3d12-object-self-test")]
@@ -400,7 +402,7 @@ impl UserPages {
     }
     #[cfg(feature="win32-d3d12-object-self-test")]
     pub fn graphics_buffers_empty(&self)->bool{
-        (0..crate::win32_d3d12_objects::RESOURCE_SLOTS).all(|slot|self.graphics_mapped[slot]==0&&(0..GRAPHICS_PAGES).all(|page|unsafe{self.graphics_entry(slot,page).read_volatile()}==0
+        self.graphics_pool.empty()&&(0..crate::win32_d3d12_objects::RESOURCE_SLOTS).all(|slot|(0..GRAPHICS_PAGES).all(|page|unsafe{self.graphics_entry(slot,page).read_volatile()}==0
             &&self.buffer_plan(Self::graphics_address(slot)+(page*PAGE_SIZE)as u64,1,false).is_none()))
     }
     pub fn activate(&self) {
@@ -456,32 +458,35 @@ impl crate::file_calls::UserMemory for UserPages {
 impl crate::win32_d3d12_objects::ResourceMemory for UserPages{
     fn map_resource(&mut self,slot:usize,initial:&[u8])->Option<u64>{
         if slot>=crate::win32_d3d12_objects::RESOURCE_SLOTS||initial.is_empty()
-            ||initial.len()>GRAPHICS_PAGES*PAGE_SIZE||self.graphics_mapped[slot]!=0{return None;}
+            ||initial.len()>GRAPHICS_PAGES*PAGE_SIZE||self.graphics_pool.lease(slot).is_some(){return None;}
         let pages=initial.len().div_ceil(PAGE_SIZE);
-        // Validate the complete reserved span, including the unused second
-        // page of a small resource, before exposing any PTE.
-        if (0..GRAPHICS_PAGES).any(|p|self.graphics_frames[slot][p]==0||unsafe{self.graphics_entry(slot,p).read_volatile()}!=0){return None;}
+        // Check the entire slot before obtaining a lease. Reserved frames
+        // are never exposed until the allocation can be completed.
+        if self.graphics_frames.iter().any(|&p|p==0)||(0..GRAPHICS_PAGES).any(|p|unsafe{self.graphics_entry(slot,p).read_volatile()}!=0){return None;}
+        let lease=self.graphics_pool.reserve(slot,pages)?;
         for (page,chunk) in initial.chunks(PAGE_SIZE).enumerate(){
-            let address=self.graphics_frames[slot][page];
+            let address=self.graphics_frames[lease.indices[page]];
             let frame=core::ptr::without_provenance_mut::<u8>(address as usize);
             unsafe{core::ptr::write_bytes(frame,0,PAGE_SIZE);core::ptr::copy_nonoverlapping(chunk.as_ptr(),frame,chunk.len());
                 self.graphics_entry(slot,page).write_volatile(address|PRESENT|USER|WRITABLE|NX);}
         }
-        self.graphics_mapped[slot]=pages;Some(Self::graphics_address(slot))
+        Some(Self::graphics_address(slot))
     }
     fn unmap_resource(&mut self,address:u64)->bool{
-        let Some(slot)=(0..crate::win32_d3d12_objects::RESOURCE_SLOTS).find(|&s|Self::graphics_address(s)==address&&self.graphics_mapped[s]!=0)else{return false;};
-        let pages=self.graphics_mapped[slot];
-        if pages>GRAPHICS_PAGES{return false;}
+        let Some(slot)=(0..crate::win32_d3d12_objects::RESOURCE_SLOTS).find(|&s|Self::graphics_address(s)==address&&self.graphics_pool.lease(s).is_some())else{return false;};
+        let Some(lease)=self.graphics_pool.lease(slot)else{return false;};
+        if lease.pages>GRAPHICS_PAGES{return false;}
+        // Verify every entry before revoking any mapping. Only the leased
+        // frames belong to this slot; never touch another resource's pages.
         for page in 0..GRAPHICS_PAGES{
             let entry=unsafe{self.graphics_entry(slot,page).read_volatile()};
-            let expected=if page<pages{self.graphics_frames[slot][page]|PRESENT|USER|WRITABLE|NX}else{0};
+            let expected=if page<lease.pages{self.graphics_frames[lease.indices[page]]|PRESENT|USER|WRITABLE|NX}else{0};
             if (entry & !((1<<5)|(1<<6)))!=expected{return false;}
         }
-        for page in 0..GRAPHICS_PAGES{
+        for page in 0..lease.pages{
             unsafe{self.graphics_entry(slot,page).write_volatile(0);
-                core::ptr::write_bytes(core::ptr::without_provenance_mut::<u8>(self.graphics_frames[slot][page]as usize),0,PAGE_SIZE);}
+                core::ptr::write_bytes(core::ptr::without_provenance_mut::<u8>(self.graphics_frames[lease.indices[page]]as usize),0,PAGE_SIZE);}
         }
-        self.graphics_mapped[slot]=0;true
+        self.graphics_pool.release(slot)
     }
 }
