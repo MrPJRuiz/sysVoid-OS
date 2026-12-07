@@ -7,6 +7,7 @@ No downloading, driver execution, or claim of executable shader validation.
 import argparse
 from pathlib import Path
 import subprocess
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -132,6 +133,20 @@ def main():
                 print(f"{name} metadata records:")
                 print(inventory.strip())
                 print(invoke([inspector, "--dxil-entry", str(binary)], marker=f"entry_stage={stage} entry_name=main").strip())
+                print(invoke([inspector, "--dxil-binding", str(binary)], marker=f"bound_entry=main shader_model=6.0 stage={stage}").strip())
+                # Change only the advertised shader-model minor version in the
+                # container program header. Metadata and LLVM values stay intact.
+                altered = bytearray(binary.read_bytes())
+                count = struct.unpack_from("<I", altered, 28)[0]
+                offsets = struct.unpack_from(f"<{count}I", altered, 32)
+                dxil, = (offset for offset in offsets if altered[offset:offset+4] == b"DXIL")
+                version = struct.unpack_from("<I", altered, dxil + 8)[0]
+                if version & 15:
+                    raise RuntimeError("fixture is not SM6.0")
+                struct.pack_into("<I", altered, dxil + 8, version | 1)
+                mismatch = root / f"{name}-version-mismatch.dxil"
+                mismatch.write_bytes(altered)
+                invoke([inspector, "--dxil-binding", str(mismatch)], expected_error="DXIL module binding: Version")
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
