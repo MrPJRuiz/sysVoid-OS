@@ -14,7 +14,7 @@ pub const MAX_LANES:usize=4;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Unsupported,Shape,Reference,Budget,Arguments}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Op{Add,Sub,Mul,And,Or,Xor,Extract,Insert(usize),Shuffle([u8;MAX_LANES]),Compare(u8),Select(usize)}
+enum Op{Add,Sub,Mul,And,Or,Xor,Extract,Insert(usize),Shuffle([u8;MAX_LANES]),Compare(u8),Select(usize),Phi([u16;BLOCKS])}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Shape{pub width:u32,pub float:bool,pub lanes:usize}
 impl Shape{fn signed(self,v:u64)->i64{let shift=64-self.width;((v<<shift)as i64)>>shift}fn scalar(self)->Self{Self{lanes:1,..self}}fn mask(self)->u64{if self.width==64{u64::MAX}else{(1u64<<self.width)-1}}fn valid(self,v:u64)->bool{v&!self.mask()==0&&(!self.float||f32::from_bits(v as u32).is_finite())}}
@@ -56,7 +56,7 @@ impl Program{
         for i in 0..self.constant_count{
             values[1+self.args+i]=self.constants[i];
         }
-        let mut current=0;
+        let mut current=0;let mut previous=None;
         for _ in 0..self.block_count{
             let block=*self.blocks.get(current).filter(|_|current<self.block_count).ok_or(Error::Shape)?;
             for i in block.start..block.end{
@@ -64,6 +64,11 @@ impl Program{
             let shape=self.shape(base+i).ok_or(Error::Shape)?;
             let a=values[inst.left];let b=values[inst.right];let mut result=[0;MAX_LANES];
             match inst.op{
+                Op::Phi(incoming)=>{
+                    let pred:usize=previous.ok_or(Error::Shape)?;
+                    let id=usize::from(incoming[pred]);if id==0{return Err(Error::Reference);}
+                    result=values[id];
+                },
                 Op::Extract=>{
                     let n=usize::try_from(b[0]).map_err(|_|Error::Arguments)?;
                     if n>=self.shape(inst.left).ok_or(Error::Shape)?.lanes{return Err(Error::Arguments);}
@@ -116,6 +121,7 @@ impl Program{
             }
             values[base+i]=result;
             }
+            previous=Some(current);
             current=match block.term{
                 Term::Return(id)=>return Ok(values[id]),
                 Term::Jump(to)=>to,
@@ -126,9 +132,9 @@ impl Program{
         Err(Error::Budget)
     }
 }
-struct State{p:Program,version:Option<u64>,function:bool,body:bool,entered:bool,blocks:bool,returned:bool,type_id:u16,const_active:bool,const_typed:bool,const_seen:bool,types:[Option<Shape>;512],constant_shape:Option<Shape>,current:usize,owners:[usize;VALUES],reachable:[bool;BLOCKS]}
+struct State{p:Program,version:Option<u64>,function:bool,body:bool,entered:bool,blocks:bool,returned:bool,type_id:u16,const_active:bool,const_typed:bool,const_seen:bool,types:[Option<Shape>;512],constant_shape:Option<Shape>,current:usize,owners:[usize;VALUES],reachable:[bool;BLOCKS],predecessors:[u16;BLOCKS],dominators:[u16;BLOCKS],phi_end:usize}
 impl State{
-    fn new(width:u32,args:usize)->Self{Self{p:Program{width,float:false,lanes:1,args,constants:[[0;MAX_LANES];VALUES],constant_count:0,shapes:[None;VALUES],ops:[EMPTY;OPS],count:0,block_count:0,blocks:[EMPTY_BLOCK;BLOCKS]},version:None,function:false,body:false,entered:false,blocks:false,returned:false,type_id:0,const_active:false,const_typed:false,const_seen:false,types:[None;512],constant_shape:None,current:0,owners:[0;VALUES],reachable:[false;BLOCKS]}}
+    fn new(width:u32,args:usize)->Self{Self{p:Program{width,float:false,lanes:1,args,constants:[[0;MAX_LANES];VALUES],constant_count:0,shapes:[None;VALUES],ops:[EMPTY;OPS],count:0,block_count:0,blocks:[EMPTY_BLOCK;BLOCKS]},version:None,function:false,body:false,entered:false,blocks:false,returned:false,type_id:0,const_active:false,const_typed:false,const_seen:false,types:[None;512],constant_shape:None,current:0,owners:[0;VALUES],reachable:[false;BLOCKS],predecessors:[0;BLOCKS],dominators:[0;BLOCKS],phi_end:0}}
     fn emit(&mut self,inst:Instruction,shape:Shape)->Result<(),Error>{
         let next=1+self.p.args+self.p.constant_count+self.p.count;
         if self.p.count==OPS||next>=VALUES{return Err(Error::Budget);}
@@ -138,9 +144,32 @@ impl State{
         let next=1+self.p.args+self.p.constant_count+self.p.count;
         let id=next.checked_sub(usize::try_from(delta).map_err(|_|Error::Reference)?).ok_or(Error::Reference)?;
         if id==0||id>=next{return Err(Error::Reference);}
-        // Arguments, constants and entry definitions dominate every reachable block.
-        // Other definitions may only be used within their own block for now.
-        if id>=1+self.p.args+self.p.constant_count&&self.owners[id]!=0&&self.owners[id]!=self.current{return Err(Error::Reference);}Ok(id)
+        if !self.available(id,self.current){return Err(Error::Reference);}Ok(id)
+    }
+    fn available(&self,id:usize,block:usize)->bool{
+        id<1+self.p.args+self.p.constant_count||self.dominators[block]&(1u16<<self.owners[id])!=0
+    }
+    fn edge(&mut self,to:usize){self.reachable[to]=true;self.predecessors[to]|=1u16<<self.current;}
+    fn phi(&mut self,operands:&[u64])->Result<(),Error>{
+        if self.current==0||self.p.count!=self.phi_end{return Err(Error::Shape);}
+        let (&type_id,pairs)=operands.split_first().ok_or(Error::Shape)?;
+        if pairs.is_empty()||pairs.len()%2!=0||pairs.len()>2*BLOCKS{return Err(Error::Shape);}
+        let shape=self.types.get(usize::try_from(type_id).map_err(|_|Error::Reference)?).copied().flatten().ok_or(Error::Unsupported)?;
+        let next=1+self.p.args+self.p.constant_count+self.p.count;
+        let mut incoming=[0u16;BLOCKS];let mut seen=0u16;
+        for pair in pairs.chunks_exact(2){
+            let pred=usize::try_from(pair[1]).map_err(|_|Error::Reference)?;
+            if pred>=self.current||self.predecessors[self.current]&(1u16<<pred)==0||seen&(1u16<<pred)!=0{return Err(Error::Reference);}
+            // LLVM relative phi operands use sign-rotated deltas. Forward
+            // references and self references require loop support and are refused.
+            if pair[0]&1!=0{return Err(Error::Unsupported);}
+            let delta=usize::try_from(pair[0]>>1).map_err(|_|Error::Reference)?;
+            let id=next.checked_sub(delta).filter(|&id|id>0&&id<next).ok_or(Error::Reference)?;
+            if !self.available(id,pred)||self.p.shape(id)!=Some(shape){return Err(Error::Reference);}
+            incoming[pred]=id as u16;seen|=1u16<<pred;
+        }
+        if seen!=self.predecessors[self.current]{return Err(Error::Shape);}
+        self.emit(Instruction{op:Op::Phi(incoming),left:0,right:0},shape)?;self.phi_end=self.p.count;Ok(())
     }
     fn target(&self,id:u64)->Result<usize,Error>{
         let to=usize::try_from(id).map_err(|_|Error::Reference)?;
@@ -149,9 +178,14 @@ impl State{
     fn terminate(&mut self,term:Term)->Result<(),Error>{
         if self.current>=self.p.block_count||!self.reachable[self.current]{return Err(Error::Shape);}
         self.p.blocks[self.current].end=self.p.count;self.p.blocks[self.current].term=term;
-        match term{Term::Jump(to)=>self.reachable[to]=true,Term::Branch{yes,no,..}=>{self.reachable[yes]=true;self.reachable[no]=true;},_=>{}}
+        match term{Term::Jump(to)=>self.edge(to),Term::Branch{yes,no,..}=>{if yes==no{return Err(Error::Unsupported);}self.edge(yes);self.edge(no);},_=>{}}
         self.current+=1;
-        if self.current==self.p.block_count{self.returned=true;}else{self.p.blocks[self.current].start=self.p.count;}
+        if self.current==self.p.block_count{self.returned=true;}else{
+            self.p.blocks[self.current].start=self.p.count;self.phi_end=self.p.count;
+            let pred=self.predecessors[self.current];let mut dom=u16::MAX;
+            for i in 0..self.current{if pred&(1u16<<i)!=0{dom&=self.dominators[i];}}
+            self.dominators[self.current]=if pred==0{0}else{dom|(1u16<<self.current)};
+        }
         Ok(())
     }
     fn event(&mut self,event:Event<'_>)->Result<(),Error>{
@@ -218,8 +252,9 @@ impl State{
                     match (r.code,r.operands){
                         (1,[n]) if !self.blocks=>{
                             if !(1..=BLOCKS as u64).contains(n){return Err(Error::Budget);}
-                            self.blocks=true;self.p.block_count=*n as usize;self.reachable[0]=true;
+                            self.blocks=true;self.p.block_count=*n as usize;self.reachable[0]=true;self.dominators[0]=1;
                         },
+                        (16,operands) if self.blocks=>self.phi(operands)?,
                         (2,[a,b,op]) if self.blocks=>{
                             if self.p.count==OPS||1+self.p.args+self.p.constant_count+self.p.count>=VALUES{return Err(Error::Budget);}
                             let op=match op{0=>Op::Add,1=>Op::Sub,2=>Op::Mul,10=>Op::And,11=>Op::Or,12=>Op::Xor,_=>return Err(Error::Unsupported)};
@@ -404,6 +439,23 @@ mod tests{
         let mut s=State::new(32,1);
         for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[3]),rec(12,11,&[2])]{s.event(e).unwrap();}
         assert_eq!(s.event(rec(12,10,&[1])),Err(Error::Shape));
+    }
+    fn diamond()->State{
+        let mut s=State::new(32,3);s.p.shapes[1]=Some(Shape{width:1,float:false,lanes:1});
+        s.types[0]=Some(Shape{width:32,float:false,lanes:1});
+        for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[4]),
+            rec(12,11,&[1,2,3]),rec(12,2,&[2,1,0]),rec(12,11,&[3]),rec(12,2,&[3,2,1]),rec(12,11,&[3])]{s.event(e).unwrap();}
+        s
+    }
+    #[test]fn phi_selects_actual_predecessor_and_checks_exact_coverage(){
+        let mut s=diamond();s.event(rec(12,16,&[0,4,1,2,2])).unwrap();
+        s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();
+        let p=s.finish().unwrap();assert_eq!(p.run(&[1,8,3]),Ok(11));assert_eq!(p.run(&[0,8,3]),Ok(5));
+        for bad in [&[0,4,1][..],&[0,4,1,2,1],&[0,2,1,4,2],&[0,4,0,2,2],&[0,1,1,2,2]]{
+            assert!(diamond().event(rec(12,16,bad)).is_err());
+        }
+        let mut s=diamond();s.event(rec(12,2,&[4,3,0])).unwrap();
+        assert!(s.event(rec(12,16,&[0,6,1,4,2])).is_err());
     }
     #[test]fn refuses_unsafe_or_unknown_instruction_shapes(){
         for a in [&[2,1,0,1][..],&[2,1,3],&[2,1,7],&[0,1,0],&[3,1,0]]{
