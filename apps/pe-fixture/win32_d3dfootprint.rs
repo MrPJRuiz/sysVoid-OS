@@ -67,6 +67,7 @@ mapped_texture_case:
     mov dword ptr [rsp+616],32
     mov dword ptr [rsp+608],128
     mov dword ptr [rsp+600],6144
+    mov dword ptr [rsp+596],256
     mov eax,[rsp+620]
     test eax,eax
     je mapped_texture_create
@@ -104,6 +105,30 @@ mapped_texture_case:
     je mapped_texture_create
     mov dword ptr [rsp+608],64
     lea r9,[rip+large_r_texture_desc]
+    cmp eax,8
+    je mapped_texture_create
+    mov dword ptr [rsp+600],0
+    mov dword ptr [rsp+612],128
+    mov dword ptr [rsp+616],64
+    mov dword ptr [rsp+608],512
+    mov dword ptr [rsp+596],512
+    lea r9,[rip+wide_rgba_texture_desc]
+    cmp eax,9
+    je mapped_texture_create
+    mov dword ptr [rsp+612],65
+    mov dword ptr [rsp+608],260
+    lea r9,[rip+wide_bgra_texture_desc]
+    cmp eax,10
+    je mapped_texture_create
+    mov dword ptr [rsp+612],128
+    mov dword ptr [rsp+616],128
+    mov dword ptr [rsp+608],256
+    mov dword ptr [rsp+596],256
+    lea r9,[rip+wide_rg_texture_desc]
+    cmp eax,11
+    je mapped_texture_create
+    mov dword ptr [rsp+608],128
+    lea r9,[rip+wide_r_texture_desc]
 mapped_texture_create:
     mov eax,[r9+32]
     mov [rsp+604],eax
@@ -210,7 +235,8 @@ mapped_footprint:
     mov eax,[rsp+616]
     mov [rdx+32],eax
     mov dword ptr [rdx+36],1
-    mov dword ptr [rdx+40],256
+    mov eax,[rsp+596]
+    mov [rdx+40],eax
     mov rcx,r13
     lea rdx,[rsp+160]
     mov qword ptr [rsp+32],0
@@ -257,13 +283,21 @@ mapped_check:
     cmp ecx,[rsp+600]
     jb mapped_check_word
     mov r8d,ecx
-    and r8d,63
+    sub r8d,[rsp+600]
+    mov r9d,[rsp+596]
+    shr r9d,2
+    dec r9d
+    and r8d,r9d
     shl r8d,2
     cmp r8d,[rsp+608]
     jae mapped_check_word
     mov r8d,ecx
     sub r8d,[rsp+600]
     shr r8d,6
+    cmp dword ptr [rsp+596],512
+    jne mapped_row_check
+    shr r8d,1
+mapped_row_check:
     cmp r8d,[rsp+616]
     jae mapped_check_word
     mov eax,0x8a000000
@@ -403,7 +437,7 @@ mapped_reset:
     test eax,eax
     jnz fail
     inc dword ptr [rsp+620]
-    cmp dword ptr [rsp+620],9
+    cmp dword ptr [rsp+620],13
     jb mapped_texture_case
     mov dword ptr [rsp+624],0
     // Existing default-heap footprint/rollback tests follow unchanged.
@@ -1248,6 +1282,30 @@ alloc_iid:
     .byte 0xe4,0xde,0x02,0x61,0x59,0xaf,0x09,0x4b,0xb9,0x99,0xb4,0x4d,0x73,0xf0,0x9b,0x24
 list_iid:
     .byte 0x0f,0x0d,0x16,0x5b,0x1b,0xac,0x85,0x41,0x8b,0xa8,0xb3,0xae,0x42,0xa5,0xa4,0x55
+wide_rgba_texture_desc:
+    .long 3,0
+    .quad 0,128
+    .long 64
+    .short 1,1
+    .long 28,1,0,0,0,0
+wide_bgra_texture_desc:
+    .long 3,0
+    .quad 0,65
+    .long 64
+    .short 1,1
+    .long 87,1,0,0,0,0
+wide_rg_texture_desc:
+    .long 3,0
+    .quad 0,128
+    .long 128
+    .short 1,1
+    .long 49,1,0,0,0,0
+wide_r_texture_desc:
+    .long 3,0
+    .quad 0,128
+    .long 128
+    .short 1,1
+    .long 61,1,0,0,0,0
 large_rgba_texture_desc:
     .long 3,0
     .quad 0,64
