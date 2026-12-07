@@ -22,7 +22,7 @@ fn run()->Result<(),String>{
     let evaluate=first=="--eval-integer"||float;
     let path=if raw||evaluate||records{args.next().ok_or("missing bitcode file")?}else{first};
     let mut inputs=Vec::new();
-    if evaluate{for arg in args.by_ref(){if inputs.len()==16{return Err("too many arguments".into());}let value=arg.to_str().ok_or("non-UTF8 input")?;inputs.push(if float{u64::from(value.parse::<f32>().map_err(|_|"invalid f32")?.to_bits())}else{value.parse::<u64>().map_err(|_|"invalid unsigned integer")?});}}
+    if evaluate{for arg in args.by_ref(){if inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}let value=arg.to_str().ok_or("non-UTF8 input")?;inputs.push(if float{u64::from(value.parse::<f32>().map_err(|_|"invalid f32")?.to_bits())}else{value.parse::<u64>().map_err(|_|"invalid unsigned integer")?});}}
     if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32] FILE [arguments]".into());}
     let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
     if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Err("regular file required".into());}
@@ -31,6 +31,16 @@ fn run()->Result<(),String>{
     if evaluate{
         let p=shader_arithmetic::compile(&bytes).map_err(|e|format!("restricted arithmetic: {e:?}"))?;
         if p.is_float()!=float{return Err("arithmetic mode does not match function type".into());}
+        if p.lanes()>1{
+            let result=p.run_vector(&inputs).map_err(|e|format!("vector arguments: {e:?}"))?;
+            println!("width={} lanes={} arguments={} instructions={}",p.width(),p.lanes(),p.arguments(),p.instructions());
+            print!("result=");
+            for (i,&value) in result[..p.lanes()].iter().enumerate(){
+                if i!=0{print!(",");}
+                if float{print!("{}",f32::from_bits(value as u32));}else{print!("{value}");}
+            }
+            println!();return Ok(());
+        }
         let result=p.run(&inputs).map_err(|e|format!("arithmetic arguments: {e:?}"))?;
         println!("width={} arguments={} constants={} instructions={}",p.width(),p.arguments(),p.constants(),p.instructions());
         if float{println!("result={}",f32::from_bits(result as u32));}else{println!("result={result}");}return Ok(());
