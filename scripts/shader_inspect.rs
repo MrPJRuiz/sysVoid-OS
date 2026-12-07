@@ -109,7 +109,8 @@ fn run()->Result<(),String>{
     }
     if metadata{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for metadata inventory".into());}
-        return inspect_dxil_metadata(program.payload);
+        inspect_dxil_metadata(program.payload)?;
+        return inspect_dxil_module_values(program.payload);
     }
     if signatures{
         let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
@@ -179,5 +180,27 @@ fn inspect_dxil_metadata(bytes:&[u8])->Result<(),String>{
     println!("module_metadata_records={}",records.len());
     for record in records{println!("{record}");}
     println!("Metadata record inventory only; references and semantics remain unverified.");
+    Ok(())
+}
+
+// Diagnostic inventory for value-ID binding. Record module-level constants
+// and symbols separately from function-local ones, without assigning IDs.
+fn inspect_dxil_module_values(bytes:&[u8])->Result<(),String>{
+    use shader_bitstream::Event;
+    let mut active=None;
+    let mut records=Vec::new();
+    let mut over_budget=false;
+    shader_bitstream::inspect_events(bytes,|e|match e{
+        Event::Enter{block,parent:Some(8)} if matches!(block,11|14|17)=>active=Some(block),
+        Event::Exit{block} if active==Some(block)=>active=None,
+        Event::Record(r) if r.block==8||active==Some(r.block)=>{
+            if records.len()>=512||r.operands.len()>256{over_budget=true;}
+            else if !over_budget{records.push(format!("module block={} code={} operands={:?} blob_bytes={}",r.block,r.code,r.operands,r.blob.map_or(0,|b|b.len())));}
+        }
+        _=>{}
+    }).map_err(|e|format!("DXIL module value bitstream: {e:?}"))?;
+    if over_budget{return Err("DXIL module value inventory exceeds diagnostic budget".into());}
+    println!("module_value_records={}",records.len());
+    for record in records{println!("{record}");}
     Ok(())
 }
