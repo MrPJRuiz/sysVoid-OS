@@ -70,15 +70,15 @@ sysvoid_d3dshader_entry:
     // Copy original shader into writable user stack, then create private PSO.
     lea rsi,[rip+shader_bytes]
     lea rdi,[rsp+384]
-    mov ecx,shader_end-shader_bytes
+    mov ecx,68
     rep movsb
     mov rax,0x3130524448535653
     mov [rsp+136],rax
     lea rax,[rsp+384]
     mov [rsp+144],rax
-    mov qword ptr [rsp+152],shader_end-shader_bytes
+    mov qword ptr [rsp+152],68
     mov [rsp+160],rax
-    mov qword ptr [rsp+168],shader_end-shader_bytes
+    mov qword ptr [rsp+168],68
     mov rcx,rbx
     lea rdx,[rsp+136]
     lea r8,[rip+pso_iid]
