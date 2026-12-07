@@ -8,10 +8,10 @@ pub const MAX_LANES:usize=4;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Unsupported,Shape,Reference,Budget,Arguments}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Op{Add,Sub,Mul,And,Or,Xor,Extract,Insert(usize),Shuffle([u8;MAX_LANES])}
+enum Op{Add,Sub,Mul,And,Or,Xor,Extract,Insert(usize),Shuffle([u8;MAX_LANES]),Compare(u8),Select(usize)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Shape{pub width:u32,pub float:bool,pub lanes:usize}
-impl Shape{fn scalar(self)->Self{Self{lanes:1,..self}}fn mask(self)->u64{if self.width==64{u64::MAX}else{(1u64<<self.width)-1}}fn valid(self,v:u64)->bool{v&!self.mask()==0&&(!self.float||f32::from_bits(v as u32).is_finite())}}
+impl Shape{fn signed(self,v:u64)->i64{let shift=64-self.width;((v<<shift)as i64)>>shift}fn scalar(self)->Self{Self{lanes:1,..self}}fn mask(self)->u64{if self.width==64{u64::MAX}else{(1u64<<self.width)-1}}fn valid(self,v:u64)->bool{v&!self.mask()==0&&(!self.float||f32::from_bits(v as u32).is_finite())}}
 #[derive(Clone,Copy)]
 struct Instruction{op:Op,left:usize,right:usize}
 const EMPTY:Instruction=Instruction{op:Op::Add,left:0,right:0};
@@ -62,6 +62,29 @@ impl Program{
                     let n=usize::try_from(values[index][0]).map_err(|_|Error::Arguments)?;
                     if n>=shape.lanes{return Err(Error::Arguments);}
                     result=a;result[n]=b[0];
+                },
+                Op::Compare(pred)=>{
+                    let input=self.shape(inst.left).ok_or(Error::Shape)?;
+                    for lane in 0..shape.lanes{
+                        let x=a[lane];let y=b[lane];
+                        let yes=if input.float{
+                            let x=f32::from_bits(x as u32);let y=f32::from_bits(y as u32);
+                            match pred{0|8=>false,1|9=>x==y,2|10=>x>y,3|11=>x>=y,4|12=>x<y,5|13=>x<=y,6|14=>x!=y,7|15=>true,_=>return Err(Error::Unsupported)}
+                        }else{match pred{
+                            32=>x==y,33=>x!=y,34=>x>y,35=>x>=y,36=>x<y,37=>x<=y,
+                            38=>input.signed(x)>input.signed(y),39=>input.signed(x)>=input.signed(y),
+                            40=>input.signed(x)<input.signed(y),41=>input.signed(x)<=input.signed(y),
+                            _=>return Err(Error::Unsupported)
+                        }};
+                        result[lane]=u64::from(yes);
+                    }
+                },
+                Op::Select(condition)=>{
+                    let cond=self.shape(condition).ok_or(Error::Shape)?;
+                    for lane in 0..shape.lanes{
+                        let flag=values[condition][if cond.lanes==1{0}else{lane}];
+                        result[lane]=match flag{0=>b[lane],1=>a[lane],_=>return Err(Error::Shape)};
+                    }
                 },
                 Op::Shuffle(mask)=>{
                     let n=self.shape(inst.left).ok_or(Error::Shape)?.lanes;
@@ -138,7 +161,7 @@ impl State{
                         (2,[],_)=>{},
                         (4,[v],false) if shape.lanes==1=>{
                             let n=if *v==1{i64::MIN}else if v&1!=0{-((*v>>1)as i64)}else{(*v>>1)as i64};
-                            if shape.width<64{let bound=1i64<<(shape.width-1);if n< -bound||n>=bound{return Err(Error::Unsupported);}}
+                            if shape.width<64{let bound=1i64<<(shape.width-1);if n< -bound||n>=bound&&!(shape.width==1&&n==1){return Err(Error::Unsupported);}}
                             value[0]=(n as u64)&shape.mask();
                         },
                         (6,[v],true) if shape.lanes==1&&shape.valid(*v)=>value[0]=*v,
@@ -180,6 +203,18 @@ impl State{
                             let shape=self.p.shape(left).ok_or(Error::Shape)?;let index=self.p.shape(idx).ok_or(Error::Shape)?;
                             if shape.lanes<2||self.p.shape(right)!=Some(shape.scalar())||index.float||index.lanes!=1{return Err(Error::Unsupported);}
                             self.emit(Instruction{op:Op::Insert(idx),left,right},shape)?;
+                        },
+                        (28,[a,b,pred]) if self.blocks=>{
+                            let left=self.value(*a)?;let right=self.value(*b)?;
+                            let input=self.p.shape(left).ok_or(Error::Shape)?;
+                            if self.p.shape(right)!=Some(input)||!(if input.float{*pred<=15}else{(32..=41).contains(pred)}){return Err(Error::Unsupported);}
+                            self.emit(Instruction{op:Op::Compare(*pred as u8),left,right},Shape{width:1,float:false,lanes:input.lanes})?;
+                        },
+                        (29,[a,b,c]) if self.blocks=>{
+                            let left=self.value(*a)?;let right=self.value(*b)?;let condition=self.value(*c)?;
+                            let shape=self.p.shape(left).ok_or(Error::Shape)?;let cond=self.p.shape(condition).ok_or(Error::Shape)?;
+                            if self.p.shape(right)!=Some(shape)||cond.float||cond.width!=1||cond.lanes!=1&&cond.lanes!=shape.lanes{return Err(Error::Unsupported);}
+                            self.emit(Instruction{op:Op::Select(condition),left,right},shape)?;
                         },
                         (8,[a,b,c]) if self.blocks=>{
                             let left=self.value(*a)?;let right=self.value(*b)?;let mask=self.value(*c)?;
@@ -226,7 +261,7 @@ pub fn compile(bytes:&[u8])->Result<Program,Error>{
             },
             kind=>(kind,1)
         };
-        let (width,float)=match kind{Kind::Integer(w) if matches!(w,8|16|32|64)=>(w,false),Kind::Float(32)=>(32,true),_=>return None};
+        let (width,float)=match kind{Kind::Integer(w) if matches!(w,1|8|16|32|64)=>(w,false),Kind::Float(32)=>(32,true),_=>return None};
         Some(Shape{width,float,lanes})
     };
     let result=shape_for(ret).ok_or(Error::Unsupported)?;
@@ -295,6 +330,20 @@ mod tests{
         let p=s.finish().unwrap();
         let input=[1.0f32,2.0,10.0,20.0].map(|v|u64::from(v.to_bits()));
         assert_eq!(p.run_vector(&input),Ok([2.0f32,10.0,1.0,20.0].map(|v|u64::from(v.to_bits()))));
+    }
+    #[test]fn signed_unsigned_and_float_compare_select(){
+        for (pred,expected) in [(38,2),(34,255)]{
+            let mut s=start();s.p.width=8;
+            s.event(rec(12,28,&[2,1,pred])).unwrap();
+            s.event(rec(12,29,&[3,2,1])).unwrap();s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();
+            assert_eq!(s.finish().unwrap().run(&[255,2]),Ok(expected));
+        }
+        let mut s=start();s.p.float=true;s.p.lanes=2;
+        s.event(rec(12,28,&[2,1,4])).unwrap();s.event(rec(12,29,&[3,2,1])).unwrap();
+        s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();
+        assert_eq!(s.finish().unwrap().run_vector(&[1.0f32,4.0,3.0,2.0].map(|x|u64::from(x.to_bits()))),Ok([u64::from(1.0f32.to_bits()),u64::from(2.0f32.to_bits()),0,0]));
+        assert!(start().event(rec(12,28,&[2,1,1])).is_err());
+        assert!(start().event(rec(12,29,&[2,1,1])).is_err());
     }
     #[test]fn refuses_unsafe_or_unknown_instruction_shapes(){
         for a in [&[2,1,0,1][..],&[2,1,3],&[2,1,7],&[0,1,0],&[3,1,0]]{
