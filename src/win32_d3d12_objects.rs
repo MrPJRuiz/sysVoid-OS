@@ -33,11 +33,11 @@ const VA_BASE:u64=0x100000000000;
 const CPU_BASE:u64=0x200000000000;
 const MAX_GENERATION:u64=0xffff_ffff;
 pub const RESOURCE_SLOTS:usize=3;
-pub const BUFFER_CAPACITY:usize=16384;
+pub const BUFFER_CAPACITY:usize=32768;
 const COPY_TEXTURE_LIMIT:u32=64;
 const COPY_CHUNK:usize=4096;
 pub const GRAPHICS_MAPPING_PAGES:usize=BUFFER_CAPACITY/COPY_CHUNK;
-pub const GRAPHICS_POOL_PAGES:usize=8;
+pub const GRAPHICS_POOL_PAGES:usize=16;
 // The per-task pool allocates independent physical frames to a contiguous
 // virtual lease. Capacity is bounded; no allocation after task preparation.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -73,7 +73,7 @@ const BACKING_PAGES:usize=RESOURCE_SLOTS*GRAPHICS_MAPPING_PAGES;
 struct BackingSpan{first:usize,pages:usize}
 impl BackingSpan{
     fn range(self)->core::ops::Range<usize>{self.first*COPY_CHUNK..(self.first+self.pages)*COPY_CHUNK}
-    fn mask(self)->u16{((1u16<<self.pages)-1)<<self.first}
+    fn mask(self)->u32{((1u32<<self.pages)-1)<<self.first}
 }
 struct BackingStore{bytes:[u8;BACKING_PAGES*COPY_CHUNK],slots:[Option<BackingSpan>;RESOURCE_SLOTS]}
 impl BackingStore{
@@ -82,7 +82,7 @@ impl BackingStore{
         if slot>=RESOURCE_SLOTS||size==0||size>BUFFER_CAPACITY{return None;}
         let pages=size.div_ceil(COPY_CHUNK);
         let used=self.slots.iter().enumerate().filter(|(i,_)|*i!=slot)
-            .filter_map(|(_,s)|*s).fold(0u16,|mask,s|mask|s.mask());
+            .filter_map(|(_,s)|*s).fold(0u32,|mask,s|mask|s.mask());
         (0..=BACKING_PAGES-pages).map(|first|BackingSpan{first,pages}).find(|s|s.mask()&used==0)
     }
     fn install(&mut self,slot:usize,span:BackingSpan){
@@ -389,7 +389,7 @@ impl Objects{
     }
     // These are task-local synthetic tokens, not CPU pointers or GPU mappings.
     fn va(&self,slot:usize)->u64{
-        VA_BASE+self.buffers[slot].generation*0x10000+slot as u64*0x4000
+        VA_BASE+self.buffers[slot].generation*0x20000+slot as u64*0x8000
     }
     fn resolve_va(&self,address:u64,len:usize)->Option<View>{
         if address%256!=0||len==0||len%256!=0{return None;}
@@ -1239,7 +1239,7 @@ mod tests{
     impl MappedMemory{
         fn new()->Self{Self{base:M([0;512]),pages:[[0;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS],mapped_len:[0;RESOURCE_SLOTS],pool:GraphicsPagePool::new()}}
         fn span(&self,a:u64,n:usize)->Option<(usize,usize)>{
-            (0..RESOURCE_SLOTS).find_map(|slot|{let base=4096+slot as u64*32768;
+            (0..RESOURCE_SLOTS).find_map(|slot|{let base=4096+slot as u64*65536;
                 (self.active[slot]&&a>=base&&a.checked_add(n as u64).is_some_and(|e|e<=base+self.mapped_len[slot] as u64)).then_some((slot,a.wrapping_sub(base)as usize))})
         }
     }
@@ -1256,10 +1256,10 @@ mod tests{
         fn map_resource(&mut self,s:usize,initial:&[u8])->Option<u64>{
             if s>=RESOURCE_SLOTS||self.active[s]||initial.is_empty()||initial.len()>BUFFER_CAPACITY{return None;}
             self.pool.reserve(s,initial.len().div_ceil(COPY_CHUNK))?;
-            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;self.mapped_len[s]=initial.len().div_ceil(COPY_CHUNK)*COPY_CHUNK;Some(4096+s as u64*32768)
+            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;self.mapped_len[s]=initial.len().div_ceil(COPY_CHUNK)*COPY_CHUNK;Some(4096+s as u64*65536)
         }
         fn unmap_resource(&mut self,a:u64)->bool{
-            let Some(s)=(0..RESOURCE_SLOTS).find(|&s|a==4096+s as u64*32768&&self.active[s])else{return false;};
+            let Some(s)=(0..RESOURCE_SLOTS).find(|&s|a==4096+s as u64*65536&&self.active[s])else{return false;};
             if !self.pool.release(s){return false;}
             self.active[s]=false;self.mapped_len[s]=0;self.pages[s].fill(0);true
         }
@@ -1500,23 +1500,23 @@ mod tests{
     #[test]fn graphics_pool_fragmentation_exhaustion_and_reuse(){
         let mut pool=GraphicsPagePool::new();
         assert!(pool.empty());assert!(pool.reserve(3,1).is_none());
-        assert!(pool.reserve(0,0).is_none());assert!(pool.reserve(0,5).is_none());
-        let a=pool.reserve(0,3).unwrap();
-        let b=pool.reserve(1,4).unwrap();
+        assert!(pool.reserve(0,0).is_none());assert!(pool.reserve(0,9).is_none());
+        let a=pool.reserve(0,7).unwrap();
+        let b=pool.reserve(1,8).unwrap();
         assert!(pool.reserve(0,1).is_none());
         assert!(pool.reserve(2,2).is_none());
         assert_eq!(pool.lease(0),Some(a));assert_eq!(pool.lease(1),Some(b));
         assert!(pool.reserve(2,1).is_some());assert!(pool.release(0));
         assert!(!pool.release(0));assert!(pool.release(2));
-        let c=pool.reserve(2,4).unwrap();
-        assert_eq!(&c.indices[..4],&[0,1,2,7]);
+        let c=pool.reserve(2,8).unwrap();
+        assert_eq!(&c.indices[..8],&[0,1,2,3,4,5,6,15]);
         for i in &c.indices[..c.pages]{assert!(!b.indices[..b.pages].contains(i));}
         assert!(pool.release(1));assert!(pool.release(2));assert!(pool.empty());
     }
-    #[test]fn four_page_resources_exhaust_pool_and_reuse_without_disclosure(){
+    #[test]fn eight_page_resources_exhaust_pool_and_reuse_without_disclosure(){
         let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
-        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,16384),OK);
-        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,3,COPY_DEST,16384),OK);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,32768),OK);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,3,COPY_DEST,32768),OK);
         assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,8192),OK);
         let a=d.address(5);let b=d.address(7);let c=d.address(12);
         assert_eq!(d.call(&mut m,168,[a,0,0,128,0]),OK);
@@ -1525,22 +1525,22 @@ mod tests{
         assert_eq!(d.buffers[2].maps,0);
         let src=u64::from_le_bytes(m.base.0[128..136].try_into().unwrap());
         let dst=u64::from_le_bytes(m.base.0[136..144].try_into().unwrap());
-        assert!(m.validate(src+16383,1,true));assert!(!m.validate(src+16384,1,false));
-        let mut payload=[0u8;16384];
+        assert!(m.validate(src+32767,1,true));assert!(!m.validate(src+32768,1,false));
+        let mut payload=[0u8;32768];
         for (i,v) in payload.iter_mut().enumerate(){*v=(i^(i>>8)^0x79)as u8;}
         assert!(m.write_mapping(src,&payload));
         let ar=d.resource(a).unwrap();let br=d.resource(b).unwrap();
         let av=d.va(0);let bv=d.va(1);
-        assert_eq!(d.resolve_range(av+16383,1).unwrap().resource,ar);
-        assert_eq!(d.resolve_range(bv+16383,1).unwrap().resource,br);
-        assert!(d.resolve_range(av+16383,2).is_none());
+        assert_eq!(d.resolve_range(av+32767,1).unwrap().resource,ar);
+        assert_eq!(d.resolve_range(bv+32767,1).unwrap().resource,br);
+        assert!(d.resolve_range(av+32767,2).is_none());
         d.refs[2]=1;d.refs[3]=2;d.refs[4]=1;d.open=true;d.list_epoch=d.epoch;
-        assert_eq!(d.record(Work::Copy{dst:br,src:ar,dst_offset:0,src_offset:0,len:16384}),OK);
+        assert_eq!(d.record(Work::Copy{dst:br,src:ar,dst_offset:0,src_offset:0,len:32768}),OK);
         d.open=false;m.base.0[400..408].copy_from_slice(&d.address(4).to_le_bytes());
         let q=d.address(2);assert_eq!(d.call(&mut m,125,[q,1,400,0,0]),OK);
         assert_eq!(&m.pages[1][..],&payload[..]);
         assert_eq!(d.call(&mut m,169,[a,0,0,0,0]),OK);
-        assert!(!m.validate(src+12288,1,false));
+        assert!(!m.validate(src+28672,1,false));
         assert_eq!(d.call(&mut m,168,[c,0,0,144,0]),OK);
         let new=u64::from_le_bytes(m.base.0[144..152].try_into().unwrap());
         assert!(m.validate(new+8191,1,true));assert!(!m.validate(new+8192,1,false));
@@ -1550,7 +1550,7 @@ mod tests{
     }
     #[test]fn full_texture_two_page_upload_and_readback(){
         let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
-        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,16385),INVALID);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,32769),INVALID);
         assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,8192),OK);
         assert_eq!(create_sized_heap_buffer(&mut d,&mut m,3,COPY_DEST,8064),OK);
         let u=d.address(5);let r=d.address(7);let t=d.address(12);
