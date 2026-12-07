@@ -251,7 +251,7 @@ impl IoProgram{
         for (i,&op) in self.ops[..self.count].iter().enumerate(){
             let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
             let v=match op{
-                FloatOp::CBuffer(lane)=>cbv.ok_or(Error::Unsupported)?[lane as usize],
+                FloatOp::CBuffer(lane)=>*cbv.as_ref().ok_or(Error::Unsupported)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Constant(bits)=>f32::from_bits(bits),
                 FloatOp::Add(a,b)=>get(a)?+get(b)?,
                 FloatOp::Sub(a,b)=>get(a)?-get(b)?,
@@ -451,6 +451,14 @@ fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&cra
 #[cfg(test)]
 mod io_tests{
     use super::*;
+    #[test]fn cbv_values_are_explicit_bounded_and_finite(){
+        let mut ops=[FloatOp::Constant(0);32];
+        for i in 0..4{ops[i]=FloatOp::CBuffer(i as u8);ops[4+i]=FloatOp::Mul(i as u8,4+i as u8);}
+        let p=IoProgram{outputs:[8,9,10,11],ops,count:8};
+        assert_eq!(p.run([2.0,3.0,4.0,1.0]),Err(Error::Unsupported));
+        assert_eq!(p.run_with_cbv([2.0,3.0,4.0,1.0],Some([0.5,2.0,3.0,1.0])),Ok([1.0,6.0,12.0,1.0]));
+        assert_eq!(p.run_with_cbv([2.0,3.0,4.0,1.0],Some([f32::NAN,2.0,3.0,1.0])),Err(Error::Unsupported));
+    }
     #[test]fn arithmetic_is_ordered_and_finite(){
         let mut ops=[FloatOp::Constant(0);32];
         ops[0]=FloatOp::Add(0,1);ops[1]=FloatOp::Mul(4,2);ops[2]=FloatOp::Sub(5,3);
