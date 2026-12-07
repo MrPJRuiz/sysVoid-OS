@@ -66,7 +66,7 @@ mapped_texture_case:
     mov dword ptr [rsp+612],32
     mov dword ptr [rsp+616],32
     mov dword ptr [rsp+608],128
-    mov dword ptr [rsp+600],2048
+    mov dword ptr [rsp+600],6144
     mov eax,[rsp+620]
     test eax,eax
     je mapped_texture_create
@@ -88,7 +88,7 @@ mapped_texture_case:
     mov dword ptr [rsp+608],12
     cmp eax,4
     je mapped_texture_create
-    mov dword ptr [rsp+600],0
+    mov dword ptr [rsp+600],4096
     mov dword ptr [rsp+612],64
     mov dword ptr [rsp+616],64
     mov dword ptr [rsp+608],256
@@ -156,7 +156,7 @@ mapped_zero:
     cmp dword ptr [rdx+rcx*4],0
     jne fail
     inc ecx
-    cmp ecx,4096
+    cmp ecx,8192
     jb mapped_zero
     mov qword ptr [rsp+288],0
     mov [rsp+296],r15
@@ -234,7 +234,7 @@ mapped_fill:
     xor eax,ecx
     mov [rdx+rcx*4],eax
     inc ecx
-    cmp ecx,4096
+    cmp ecx,8192
     jb mapped_fill
 mapped_execute:
     mov rcx,rsi
@@ -249,7 +249,7 @@ mapped_execute:
     jnz fail
     cmp dword ptr [rsp+140],0
     je mapped_release
-    // Check all 16384 bytes through the live readback pointer, no private reads.
+    // Check all 32768 bytes through the live readback pointer, no private reads.
     mov rdx,[rsp+128]
     xor ecx,ecx
 mapped_check:
@@ -273,7 +273,7 @@ mapped_check_word:
     cmp [rdx+rcx*4],eax
     jne fail
     inc ecx
-    cmp ecx,4096
+    cmp ecx,8192
     jb mapped_check
 mapped_release:
     cmp dword ptr [rsp+140],0
@@ -291,7 +291,7 @@ mapped_release_readback:
     je fail
     cmp dword ptr [rsp+620],0
     jne mapped_release_readback_only
-    // Both four-page leases occupy the entire task pool. Replace the
+    // Both eight-page leases occupy the entire task pool. Replace the
     // completed texture with a small upload resource and require Map to
     // fail without publishing a pointer. Release the older lease, retry,
     // and verify that the newly borrowed physical page was scrubbed.
@@ -348,9 +348,9 @@ mapped_reuse_zero:
     cmp ecx,1024
     jb mapped_reuse_zero
     mov rdx,[rsp+128]
-    mov eax,0x8a000800
+    mov eax,0x8a001800
     xor eax,[rsp+136]
-    cmp [rdx+8192],eax
+    cmp [rdx+24576],eax
     jne fail
     mov rcx,r15
     xor edx,edx
@@ -1226,7 +1226,7 @@ properties:
 .p2align 3
 large_description:
     .long 1,0
-    .quad 0,16384
+    .quad 0,32768
     .long 1
     .short 1,1
     .long 0,1,0,1,0,0
