@@ -1132,7 +1132,69 @@ mod tests{
         for (at,v) in [(192,1u32),(216,1),(220,0x10001),(228,1),(236,1)]{m.base.0[at..at+4].copy_from_slice(&v.to_le_bytes());}
         m.base.0[208..216].copy_from_slice(&256u64.to_le_bytes());m.base.0[256..288].fill(0);
         m.base.0[256..260].copy_from_slice(&state.to_le_bytes());m.base.0[272..280].copy_from_slice(&32u64.to_le_bytes());m.base.0[280..288].copy_from_slice(&128u64.to_le_bytes());
-        d.call(m,170,[48,160,192,256,0])
+        d.call(m,170,[d.device,160,192,256,0])
+    }
+    #[test]fn three_live_resources_mapped_texture_chain_and_stale_rollback(){
+        // All immutable mock COM identities lie in the read-only address range.
+        let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+        assert_eq!(create_heap_buffer(&mut d,&mut m,2,GENERIC_READ),OK);
+        let upload=d.resource(d.address(5)).unwrap();
+        // Allocate a DEFAULT texture through the public constructor.
+        assert_eq!(create_heap_buffer(&mut d,&mut m,1,COMMON),OK);
+        let placeholder=d.address(7);
+        assert_eq!(d.call(&mut m,110,[placeholder,0,0,0,0]),0);
+        m.base.0[192..248].fill(0);
+        for (at,v) in [(192,3u32),(216,32),(220,0x10001),(224,28),(228,1),(240,1)]{m.base.0[at..at+4].copy_from_slice(&v.to_le_bytes());}
+        m.base.0[208..216].copy_from_slice(&32u64.to_le_bytes());
+        assert_eq!(d.call(&mut m,170,[16,160,192,256,0]),OK);
+        let texture=d.resource(placeholder).unwrap();
+        assert_eq!(create_heap_buffer(&mut d,&mut m,3,COPY_DEST),OK);
+        let readback=d.resource(d.address(12)).unwrap();
+        assert_eq!(readback.slot,2);
+        assert_eq!(create_heap_buffer(&mut d,&mut m,1,COMMON),FAIL);
+        assert_eq!(&m.base.0[128..136],&[0;8]);
+        let u=d.address(5);let r=d.address(12);
+        assert_eq!(d.call(&mut m,168,[u,0,0,128,0]),OK);
+        assert_eq!(d.call(&mut m,168,[r,0,0,136,0]),OK);
+        let uptr=u64::from_le_bytes(m.base.0[128..136].try_into().unwrap());
+        let rptr=u64::from_le_bytes(m.base.0[136..144].try_into().unwrap());
+        assert_ne!(uptr,rptr);
+        let pixels=[1u8,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];
+        let src=CopyLocation{resource:upload,offset:0,pitch:256,width:4,height:1,buffer:true};
+        let dst=CopyLocation{resource:readback,..src};
+        let tex=CopyLocation::texture(texture);
+        let region=Region::checked(0,0,4,1).unwrap();
+        let crop=Region::checked(2,3,6,4).unwrap();
+        d.refs[2]=1;d.refs[3]=2;d.refs[4]=1;d.open=true;d.list_epoch=d.epoch;
+        assert_eq!(d.record(Work::Barrier{resource:texture,before:COMMON,after:COPY_DEST}),OK);
+        assert_eq!(d.record(Work::BufferTextureCopy{dst:tex,src,region,x:2,y:3}),OK);
+        assert_eq!(d.record(Work::Barrier{resource:texture,before:COPY_DEST,after:COPY_SOURCE}),OK);
+        assert_eq!(d.record(Work::BufferTextureCopy{dst,src:tex,region:crop,x:0,y:0}),OK);
+        d.open=false;
+        assert!(m.copy_out(uptr,&pixels));
+        assert!(m.pages[2].iter().all(|&v|v==0));
+        m.base.0[400..408].copy_from_slice(&d.address(4).to_le_bytes());
+        let q=d.address(2);
+        assert_eq!(d.call(&mut m,125,[q,1,400,0,0]),OK);
+        assert_eq!(&m.pages[2][..16],&pixels);
+        assert!(m.pages[2][16..].iter().all(|&v|v==0));
+        let old=d.va(2);
+        assert_eq!(d.call(&mut m,110,[r,0,0,0,0]),0);
+        assert!(!m.validate(rptr,1,false));
+        assert_eq!(create_heap_buffer(&mut d,&mut m,3,COPY_DEST),OK);
+        assert!(d.resolve_range(old,1).is_none());
+        assert_ne!(d.resource(r).unwrap().generation,readback.generation);
+        // A valid first write followed by a stale destination must not commit.
+        d.reset_work();d.open=true;
+        let before=d.buffers[1].bytes;
+        assert_eq!(d.record(Work::Barrier{resource:texture,before:COPY_SOURCE,after:COPY_DEST}),OK);
+        assert_eq!(d.record(Work::BufferTextureCopy{dst:tex,src,region,x:0,y:0}),OK);
+        assert_eq!(d.record(Work::Barrier{resource:texture,before:COPY_DEST,after:COPY_SOURCE}),OK);
+        assert_eq!(d.record(Work::BufferTextureCopy{dst,src:tex,region:crop,x:0,y:0}),OK);
+        assert!(!d.execute_work());
+        assert_eq!(d.buffers[1].bytes,before);
+        assert_eq!(d.buffers[1].state,COPY_SOURCE);
+        assert!(d.clear(&mut m));assert!(m.active.iter().all(|&v|!v));
     }
     #[test]fn cpu_heap_creation_properties_and_fixed_state_rejection(){
         for (heap,state) in [(1,COMMON),(2,GENERIC_READ),(3,COPY_DEST)]{
