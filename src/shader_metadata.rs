@@ -35,6 +35,11 @@ struct Graph{
     pending:Option<Entry>,active:bool,blocks:usize,kinds:[bool;256],precise_kind:Option<u64>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct TypedValue{pub ty:u64,pub value:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct SignatureRow{pub name:[u8;MAX_STRING],pub len:usize,pub fields:[TypedValue;9],pub extension:Option<[TypedValue;2]>}
+impl SignatureRow{pub fn name(&self)->&str{core::str::from_utf8(&self.name[..self.len]).unwrap_or("")}}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Precise{pub kind:u64,pub node:u64,pub ty:u64,pub value:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Summary{
@@ -114,6 +119,37 @@ impl Graph{
         if n.len!=1{return Err(Error::Structure);}
         self.item(n.refs[0],Item::Node)
     }
+    fn typed(&self,id:u64)->Result<TypedValue,Error>{
+        let v=self.operand(id,Item::Value)?;
+        Ok(TypedValue{ty:v.fields[0],value:v.fields[1]})
+    }
+    fn signature_row(&self,id:u64)->Result<SignatureRow,Error>{
+        let list=self.operand(id,Item::Node)?;
+        let [row]=list.fields()else{return Err(Error::Structure);};
+        let row=self.operand(*row,Item::Node)?;
+        let [element,name,component,semantic,indices,interp,rows,cols,start,col,extension]=row.fields()else{return Err(Error::Structure);};
+        let name=self.operand(*name,Item::String)?;
+        let mut bytes=[0;MAX_STRING];
+        for (out,&c) in bytes.iter_mut().zip(name.fields()){*out=c as u8;}
+        let indices=self.operand(*indices,Item::Node)?;
+        let [index]=indices.fields()else{return Err(Error::Structure);};
+        let fields=[*element,*component,*semantic,*index,*interp,*rows,*cols,*start,*col].map(|id|self.typed(id));
+        let [a,b,c,d,e,f,g,h,i]=fields;
+        let extension=if *extension==0{None}else{
+            let ext=self.operand(*extension,Item::Node)?;
+            let [tag,value]=ext.fields()else{return Err(Error::Structure);};
+            Some([self.typed(*tag)?,self.typed(*value)?])
+        };
+        Ok(SignatureRow{name:bytes,len:name.len,fields:[a?,b?,c?,d?,e?,f?,g?,h?,i?],extension})
+    }
+    fn signatures(&self)->Result<[SignatureRow;2],Error>{
+        let entry=self.named(b"dx.entryPoints")?;
+        let [_,_,sig,resources,properties]=entry.fields()else{return Err(Error::Structure);};
+        if *resources!=0||*properties!=0{return Err(Error::Structure);}
+        let signatures=self.operand(*sig,Item::Node)?;
+        let [input,output,0]=signatures.fields()else{return Err(Error::Structure);};
+        Ok([self.signature_row(*input)?,self.signature_row(*output)?])
+    }
     fn finish(&self,stage:u16)->Result<Summary,Error>{
         if self.active||self.pending.is_some()||self.blocks==0{return Err(Error::Structure);}
         for e in &self.items[..self.count]{
@@ -160,13 +196,17 @@ impl Graph{
             model_major_type_id:major.fields[0],model_minor_type_id:minor.fields[0],precise})
     }
 }
-pub fn inspect(bytes:&[u8],stage:u16)->Result<Summary,Error>{
+fn read_graph(bytes:&[u8])->Result<Graph,Error>{
     let mut graph=Graph::new();let mut failure=None;
     shader_bitstream::inspect_events(bytes,|e|{
         if failure.is_none(){if let Err(err)=graph.event(e){failure=Some(err);}}
     }).map_err(Error::Bitstream)?;
     if let Some(e)=failure{return Err(e);}
-    graph.finish(stage)
+    Ok(graph)
+}
+pub fn inspect(bytes:&[u8],stage:u16)->Result<Summary,Error>{read_graph(bytes)?.finish(stage)}
+pub fn inspect_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
+    let graph=read_graph(bytes)?;graph.finish(stage)?;graph.signatures()
 }
 #[cfg(test)]
 mod tests{
