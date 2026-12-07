@@ -1114,12 +1114,12 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
-    struct MappedMemory{base:M,pages:[[u8;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[bool;RESOURCE_SLOTS]}
+    struct MappedMemory{base:M,pages:[[u8;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[bool;RESOURCE_SLOTS],mapped_len:[usize;RESOURCE_SLOTS]}
     impl MappedMemory{
-        fn new()->Self{Self{base:M([0;512]),pages:[[0;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS]}}
+        fn new()->Self{Self{base:M([0;512]),pages:[[0;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS],mapped_len:[0;RESOURCE_SLOTS]}}
         fn span(&self,a:u64,n:usize)->Option<(usize,usize)>{
             (0..RESOURCE_SLOTS).find_map(|slot|{let base=4096+slot as u64*16384;
-                (self.active[slot]&&a>=base&&a.checked_add(n as u64).is_some_and(|e|e<=base+BUFFER_CAPACITY as u64)).then_some((slot,a.wrapping_sub(base)as usize))})
+                (self.active[slot]&&a>=base&&a.checked_add(n as u64).is_some_and(|e|e<=base+self.mapped_len[slot] as u64)).then_some((slot,a.wrapping_sub(base)as usize))})
         }
     }
     impl UserMemory for MappedMemory{
@@ -1134,21 +1134,57 @@ mod tests{
     impl ResourceMemory for MappedMemory{
         fn map_resource(&mut self,s:usize,initial:&[u8])->Option<u64>{
             if s>=RESOURCE_SLOTS||self.active[s]||initial.len()>BUFFER_CAPACITY{return None;}
-            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;Some(4096+s as u64*16384)
+            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;self.mapped_len[s]=initial.len().div_ceil(COPY_CHUNK)*COPY_CHUNK;Some(4096+s as u64*16384)
         }
         fn unmap_resource(&mut self,a:u64)->bool{
             let Some(s)=(0..RESOURCE_SLOTS).find(|&s|a==4096+s as u64*16384&&self.active[s])else{return false;};
-            self.active[s]=false;self.pages[s].fill(0);true
+            self.active[s]=false;self.mapped_len[s]=0;self.pages[s].fill(0);true
         }
     }
     fn create_heap_buffer(d:&mut Objects,m:&mut MappedMemory,heap:u32,state:u32)->u64{
+        create_sized_heap_buffer(d,m,heap,state,256)
+    }
+    fn create_sized_heap_buffer(d:&mut Objects,m:&mut MappedMemory,heap:u32,state:u32,size:u64)->u64{
         m.base.0[32..48].copy_from_slice(&RESOURCE);m.base.0[160..180].fill(0);
         for (at,v) in [(160,heap),(172,1),(176,1)]{m.base.0[at..at+4].copy_from_slice(&v.to_le_bytes());}
         m.base.0[192..248].fill(0);
         for (at,v) in [(192,1u32),(216,1),(220,0x10001),(228,1),(236,1)]{m.base.0[at..at+4].copy_from_slice(&v.to_le_bytes());}
-        m.base.0[208..216].copy_from_slice(&256u64.to_le_bytes());m.base.0[256..288].fill(0);
+        m.base.0[208..216].copy_from_slice(&size.to_le_bytes());m.base.0[256..288].fill(0);
         m.base.0[256..260].copy_from_slice(&state.to_le_bytes());m.base.0[272..280].copy_from_slice(&32u64.to_le_bytes());m.base.0[280..288].copy_from_slice(&128u64.to_le_bytes());
         d.call(m,170,[d.device,160,192,256,0])
+    }
+    #[test]fn full_texture_two_page_upload_and_readback(){
+        let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,8193),INVALID);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,8192),OK);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,3,COPY_DEST,8064),OK);
+        let u=d.address(5);let r=d.address(7);let t=d.address(12);
+        assert_eq!(create_heap_buffer(&mut d,&mut m,1,COMMON),OK);
+        let texture=d.resource(t).unwrap();
+        d.buffers[2].texture=true;d.buffers[2].size=4096;
+        assert_eq!(d.call(&mut m,168,[u,0,0,128,0]),OK);
+        assert_eq!(d.call(&mut m,168,[r,0,0,136,0]),OK);
+        let up=u64::from_le_bytes(m.base.0[128..136].try_into().unwrap());
+        let down=u64::from_le_bytes(m.base.0[136..144].try_into().unwrap());
+        assert!(m.validate(up+8191,1,true));assert!(!m.validate(up+8192,1,false));
+        let mut payload=[0u8;8192];
+        for (i,b) in payload.iter_mut().enumerate(){*b=(i^(i>>8)) as u8;}
+        assert!(m.write_mapping(up,&payload));
+        let src=CopyLocation{resource:d.resource(u).unwrap(),offset:0,pitch:256,width:32,height:32,buffer:true};
+        let dst=CopyLocation{resource:d.resource(r).unwrap(),..src};
+        let tex=CopyLocation::texture(texture);
+        let region=Region::checked(0,0,32,32).unwrap();
+        d.refs[2]=1;d.refs[3]=2;d.refs[4]=1;d.open=true;d.list_epoch=d.epoch;
+        assert_eq!(d.record(Work::Barrier{resource:texture,before:COMMON,after:COPY_DEST}),OK);
+        assert_eq!(d.record(Work::BufferTextureCopy{dst:tex,src,region,x:0,y:0}),OK);
+        assert_eq!(d.record(Work::Barrier{resource:texture,before:COPY_DEST,after:COPY_SOURCE}),OK);
+        assert_eq!(d.record(Work::BufferTextureCopy{dst,src:tex,region,x:0,y:0}),OK);
+        d.open=false;m.base.0[400..408].copy_from_slice(&d.address(4).to_le_bytes());
+        let q=d.address(2);assert_eq!(d.call(&mut m,125,[q,1,400,0,0]),OK);
+        let mut out=[0u8;8192];assert!(m.read_mapping(down,&mut out[..8064]));
+        for y in 0..32{assert_eq!(&out[y*256..y*256+128],&payload[y*256..y*256+128]);assert!(out[y*256+128..(y+1)*256].iter().all(|&v|v==0));}
+        assert!(d.clear(&mut m));assert!(!m.validate(up+4096,1,false));assert!(!m.validate(down+4096,1,false));
+        assert!(m.pages.iter().flatten().all(|&v|v==0));
     }
     #[test]fn three_live_resources_mapped_texture_chain_and_stale_rollback(){
         // All immutable mock COM identities lie in the read-only address range.
