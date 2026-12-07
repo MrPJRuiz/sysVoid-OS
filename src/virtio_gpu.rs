@@ -105,6 +105,7 @@ fn wait_for_capture()->Result<()>{
 }
 fn run(frames:&mut FrameAllocator,t:Transport,
     #[cfg(feature="virtio-texture-self-test")] guest_frame:&[[u32;1024];2],
+    #[cfg(feature="virtio-d3d12-present-self-test")] programmed_frame:&[u32;1024],
 )->Result<()>{
     let mut q=Queue::new(frames,t)?;
     #[cfg(not(feature="virtio-texture-self-test"))]
@@ -195,12 +196,39 @@ fn run(frames:&mut FrameAllocator,t:Transport,
             crate::serial::write(b"sysVoid: second captured D3D12 frame transferred without scanout reset\r\n");
             wait_for_capture()?;
         }
+        #[cfg(feature="virtio-d3d12-present-self-test")]
+        {
+            // Compare the captured output, including alpha, before transferring
+            // it to the already-attached, independently verified scanout.
+            for y in 0..32{for x in 0..32{
+                let expected=if x>=4&&y>=4&&x+y<=27{
+                    let r=((x+8)*255+16)/32;let g=((y+4)*255+16)/32;
+                    r.min(255)as u32|((g.min(255)as u32)<<8)|(128<<16)|(64<<24)
+                }else{0x40201008};
+                if programmed_frame[y*32+x]!=expected{return Err(b"programmed frame differs from reference");}
+            }}
+            for (n,p) in backing[..PAGES].iter_mut().enumerate(){
+                let mut raw=[0;4096];
+                for i in 0..1024{
+                    let index=n*1024+i;let x=index%SIDE;let y=index/SIDE;
+                    let c=programmed_frame[(y*32/SIDE)*32+x*32/SIDE];
+                    raw[i*4..i*4+4].copy_from_slice(&[(c>>16)as u8,(c>>8)as u8,c as u8,255]);
+                }
+                p.as_mut().unwrap().copy_bytes(&raw);
+            }
+            let mut b=command(0x105,9);word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);word(&mut b,48,1);
+            q.submit(&b,24,0x1100,9)?;
+            let mut b=command(0x104,10);word(&mut b,32,SIDE as u32);word(&mut b,36,SIDE as u32);word(&mut b,40,1);
+            q.submit(&b[..48],24,0x1100,10)?;
+            crate::serial::write(b"sysVoid: captured programmable shader frame transferred without scanout reset\r\n");
+            wait_for_capture()?;
+        }
         // Disable the scanout before backing detachment.
-        q.submit(&command(0x103,9)[..48],24,0x1100,9)?;
+        q.submit(&command(0x103,11)[..48],24,0x1100,11)?;
         crate::serial::write(b"sysVoid: virtio GPU scanout capture acknowledged and output disabled\r\n");
     }
-    let mut b=command(0x107,10);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,10)?;
-    let mut b=command(0x102,11);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,11)?;
+    let mut b=command(0x107,12);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,12)?;
+    let mut b=command(0x102,13);word(&mut b,24,1);q.submit(&b[..32],24,0x1100,13)?;
     // Do not recycle DMA memory until the device reset is observed.
     if !reset(t.common.base){return Err(b"virtio GPU quiescence failed");}
     Ok(())
@@ -227,6 +255,7 @@ fn bus_master(address:u32,enabled:bool)->bool{
 }
 pub fn qualify(frames:&mut FrameAllocator,endpoint:Endpoint,
     #[cfg(feature="virtio-texture-self-test")] guest_frame:&[[u32;1024];2],
+    #[cfg(feature="virtio-d3d12-present-self-test")] programmed_frame:&[u32;1024],
 )->Result<()>{
     let t=endpoint.transport;let address=endpoint.config_address;
     if !bus_master(address,false)||!reset(t.common.base){return Err(b"virtio GPU initial isolation/reset refused");}
@@ -235,6 +264,8 @@ pub fn qualify(frames:&mut FrameAllocator,endpoint:Endpoint,
     let result=run(frames,t,
         #[cfg(feature="virtio-texture-self-test")]
         guest_frame,
+        #[cfg(feature="virtio-d3d12-present-self-test")]
+        programmed_frame,
     );
     // Attempt both independently; never recycle DMA pages unless the device
     // confirmed reset and PCI bus-master enable was cleared and read back.
