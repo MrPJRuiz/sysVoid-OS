@@ -1,0 +1,84 @@
+//! Restricted standard DXIL CPU draw path; not a public D3D12 pipeline.
+use super::{Device,Handle,State,Vertex,Error,Result,SIDE,PIXELS,area,edge,Command};
+use crate::{shader_container::Container,shader_signature::StageSignatures,shader_metadata,shader_module_values::{self,IoProgram}};
+
+pub struct Pipeline{vertex:IoProgram,pixel:IoProgram}
+impl Pipeline{
+    pub fn compile(vs:&[u8],ps:&[u8])->Result<Self>{
+        let vc=Container::parse(vs).map_err(|_|Error::Invalid)?;
+        let pc=Container::parse(ps).map_err(|_|Error::Invalid)?;
+        let v=StageSignatures::inspect(&vc).map_err(|_|Error::Invalid)?;
+        let p=StageSignatures::inspect(&pc).map_err(|_|Error::Invalid)?;
+        StageSignatures::link_simple(&v,&p).map_err(|_|Error::Invalid)?;
+        let [input]=p.input.elements()else{return Err(Error::Invalid);};
+        if input.system!=1||!input.name.eq_ignore_ascii_case("SV_Position"){return Err(Error::Invalid);}
+        let compile=|c:&Container<'_>,s:&StageSignatures<'_>|{
+            let program=c.program().map_err(|_|Error::Invalid)?;
+            let m=shader_metadata::inspect(program.payload,program.stage).map_err(|_|Error::Invalid)?;
+            shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s).map_err(|_|Error::Invalid)
+        };
+        Ok(Self{vertex:compile(&vc,&v)?,pixel:compile(&pc,&p)?})
+    }
+}
+impl Device{
+    /// Atomic reference draw: no clipping or varying interpolation. Only
+    /// grid-aligned, constant-depth clip vertices with w=1 are admitted.
+    pub fn submit_dxil_triangle(&mut self,fence:u64,target:Handle,pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
+        if fence<=self.completed{return Err(Error::Fence);}
+        let i=self.index(target)?;
+        if self.front()==Some(target)||self.resources[i].state!=Some(State::RenderTarget){return Err(Error::State);}
+        let mut scratch=self.resources[i].pixels;
+        raster(&mut scratch,pipeline,positions)?;
+        self.resources[i].pixels=scratch;self.completed=fence;Ok(())
+    }
+}
+fn raster(scratch:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
+    let mut vertices=[Vertex{x:0,y:0};3];
+    let mut depth=None;
+    for (out,input) in vertices.iter_mut().zip(positions){
+        let [x,y,z,w]=pipeline.vertex.run(input).map_err(|_|Error::Invalid)?;
+        if w!=1.0||!(-1.0..=1.0).contains(&x)||!(-1.0..=1.0).contains(&y)||!(0.0..=1.0).contains(&z)||depth.is_some_and(|d|d!=z){return Err(Error::Invalid);}
+        depth=Some(z);
+        let sx=(x+1.0)*16.0;let sy=(1.0-y)*16.0;
+        if sx!=f32::from(sx as u8)||sy!=f32::from(sy as u8){return Err(Error::Invalid);}
+        *out=Vertex{x:sx as u8,y:sy as u8};
+    }
+    let z=depth.ok_or(Error::Invalid)?;
+    let a=area(vertices);if a==0{return Err(Error::Invalid);}
+    for y in 0..SIDE{for x in 0..SIDE{
+        let (px,py)=(2*x as i32+1,2*y as i32+1);
+        if [(vertices[0],vertices[1]),(vertices[1],vertices[2]),(vertices[2],vertices[0])].iter().all(|&(v,w)|{
+            let e=edge(v,w,px,py);if a>0{e>=0}else{e<=0}
+        }){
+            let rgba=pipeline.pixel.run([x as f32+0.5,y as f32+0.5,z,1.0]).map_err(|_|Error::Invalid)?
+                .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
+            scratch[y*SIDE+x]=u32::from_le_bytes(rgba);
+        }
+    }}
+    Ok(())
+}
+/// Original identity VS / xy-swizzle PS fixture oracle. Checks every pixel
+/// and verifies invalid geometry cannot update the target or fence.
+pub fn qualification(vs:&[u8],ps:&[u8])->Result<()>{
+    let p=Pipeline::compile(vs,ps)?;
+    if Pipeline::compile(ps,vs).is_ok(){return Err(Error::Invalid);}
+    let mut d=Device::new(23)?;let target=d.allocate(State::RenderTarget)?;
+    let positions=[[-1.0,1.0,0.25,1.0],[0.0,1.0,0.25,1.0],[-1.0,0.0,0.25,1.0]];
+    let clear=0xff201008;
+    d.submit(1,&[Command::Clear{target,color:clear}])?;
+    let before=d.resources[d.index(target)?].pixels;
+    let mut invalid=positions;invalid[1][3]=2.0;
+    if d.submit_dxil_triangle(2,target,&p,invalid)!=Err(Error::Invalid)||d.completed()!=1||d.resources[d.index(target)?].pixels!=before{return Err(Error::Invalid);}
+    d.submit_dxil_triangle(2,target,&p,positions)?;
+    if d.submit_dxil_triangle(2,target,&p,positions)!=Err(Error::Fence){return Err(Error::Invalid);}
+    d.submit(3,&[Command::Barrier{resource:target,from:State::RenderTarget,to:State::Present}])?;
+    let image=d.present(target)?;
+    for y in 0..SIDE{for x in 0..SIDE{
+        let expected=if x+y<=15{
+            u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},64,255])
+        }else{clear};
+        if image[y*SIDE+x]!=expected{return Err(Error::Invalid);}
+    }}
+    if d.completed()!=3||d.submit_dxil_triangle(4,target,&p,positions)!=Err(Error::State){return Err(Error::Invalid);}
+    d.release(target)?;Ok(())
+}
