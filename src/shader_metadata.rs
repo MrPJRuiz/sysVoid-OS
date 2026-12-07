@@ -168,6 +168,14 @@ impl Graph{
         Ok(CBufferRow{symbol:self.typed(*symbol)?,name:bytes,len:name.len,
             fields:[self.typed(*id)?,self.typed(*space)?,self.typed(*first)?,self.typed(*count)?,self.typed(*size)?]})
     }
+    fn cbuffer_signatures(&self)->Result<[SignatureRow;2],Error>{
+        self.single_cbuffer()?;
+        let entry=self.named(b"dx.entryPoints")?;
+        let [_,_,sig,_,0]=entry.fields()else{return Err(Error::Structure);};
+        let signatures=self.operand(*sig,Item::Node)?;
+        let [input,output,0]=signatures.fields()else{return Err(Error::Structure);};
+        Ok([self.signature_row(*input)?,self.signature_row(*output)?])
+    }
     fn signatures(&self)->Result<[SignatureRow;2],Error>{
         let entry=self.named(b"dx.entryPoints")?;
         let [_,_,sig,resources,properties]=entry.fields()else{return Err(Error::Structure);};
@@ -239,6 +247,9 @@ fn read_graph(bytes:&[u8])->Result<Graph,Error>{
 pub fn inspect(bytes:&[u8],stage:u16)->Result<Summary,Error>{read_graph(bytes)?.finish(stage)}
 pub fn inspect_cbuffer(bytes:&[u8],stage:u16)->Result<CBufferRow,Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.single_cbuffer()
+}
+pub fn inspect_cbuffer_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
+    let graph=read_graph(bytes)?;graph.finish(stage)?;graph.cbuffer_signatures()
 }
 pub fn inspect_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.signatures()
