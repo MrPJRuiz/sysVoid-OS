@@ -6,7 +6,7 @@ const NAME_LIMIT:usize=128;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Structure,Unsupported,Limit,Reference,Type,Entry,Version}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),CbHandle,CbRow,Other}
+enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),CbHandle,CbRow,TextureHandle,TextureRow{ x:u16,y:u16 },Other}
 #[derive(Clone,Copy)]
 struct Symbol{bytes:[u8;NAME_LIMIT],len:usize}
 const EMPTY_SYMBOL:Symbol=Symbol{bytes:[0;NAME_LIMIT],len:0};
@@ -177,6 +177,30 @@ impl<'a> State<'a>{
         for &id in ret.references(){if kind(id)?!=Kind::Float(32){return Err(Error::Type);}}
         Ok([create,load])
     }
+    fn texture_intrinsics(&self)->Result<[u64;2],Error>{
+        let signature=|name:&[u8]|->Result<(u64,&[u16]),Error>{
+            let id=self.symbols[..self.count].iter().position(|s|s.len!=0&&&s.bytes[..s.len]==name).ok_or(Error::Reference)?;
+            let Value::Function{signature,declaration:true,cc:0}=self.values[id]else{return Err(Error::Entry);};
+            let sig=self.types.get(signature).ok_or(Error::Type)?;
+            if sig.kind!=(Kind::Function{variadic:false}){return Err(Error::Type);}
+            Ok((id as u64,sig.references()))
+        };
+        let (create,cs)=signature(b"dx.op.createHandle")?;
+        let (load,ls)=signature(b"dx.op.textureLoad.f32")?;
+        let [handle,op,class,range,index,nonuniform]=cs else{return Err(Error::Type);};
+        let [result,load_op,load_handle,coords @ ..]=ls else{return Err(Error::Type);};
+        let kind=|id:u16|self.types.get(id).map(|t|t.kind).ok_or(Error::Type);
+        if coords.len()!=7||handle!=load_handle||kind(*class)?!=Kind::Integer(8)||kind(*nonuniform)?!=Kind::Integer(1){return Err(Error::Type);}
+        for &id in [op,range,index,load_op].into_iter().chain(coords.iter()){if kind(id)?!=Kind::Integer(32){return Err(Error::Type);}}
+        let h=self.types.get(*handle).ok_or(Error::Type)?;
+        let ret=self.types.get(*result).ok_or(Error::Type)?;
+        if h.kind!=(Kind::Struct{packed:false})||h.references().len()!=1||
+            kind(h.references()[0])?!=(Kind::Pointer{address_space:0,opaque:false})||
+            ret.kind!=(Kind::Struct{packed:false})||ret.references().len()!=5{return Err(Error::Type);}
+        for &id in &ret.references()[..4]{if kind(id)?!=Kind::Float(32){return Err(Error::Type);}}
+        if kind(ret.references()[4])?!=Kind::Integer(32){return Err(Error::Type);}
+        Ok([create,load])
+    }
     fn stage_io(&self)->Result<StageIo,Error>{
         let i32ty=Kind::Integer(32);
         let i8ty=Kind::Integer(8);
@@ -262,18 +286,41 @@ pub fn inspect(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Resul
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct IoProgram{outputs:[u8;4],ops:[FloatOp;32],count:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum FloatOp{CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
+enum FloatOp{Texture{ x:u16,y:u16,lane:u8 },CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
+/// Explicit CPU-only, single-mip RGBA32F image, row-major and bounded.
+#[derive(Clone,Copy)]
+pub struct TextureView<'a>{width:usize,height:usize,texels:&'a [[f32;4]]}
+impl<'a> TextureView<'a>{
+    pub fn new(width:usize,height:usize,texels:&'a [[f32;4]])->Result<Self,Error>{
+        if !(1..=64).contains(&width)||!(1..=64).contains(&height)||width.checked_mul(height)!=Some(texels.len()){return Err(Error::Limit);}
+        Ok(Self{width,height,texels})
+    }
+    fn load(&self,x:u16,y:u16,lane:u8)->Result<f32,Error>{
+        let (x,y)=(usize::from(x),usize::from(y));
+        if lane>=4{return Err(Error::Reference);}
+        // Deliberately refuse out-of-range coordinates in this restricted evaluator.
+        if x>=self.width||y>=self.height{return Err(Error::Reference);}
+        Ok(self.texels[y*self.width+x][lane as usize])
+    }
+}
 impl IoProgram{
     pub fn lanes(&self)->Option<[u8;4]>{self.outputs.iter().all(|&i|i<4).then_some(self.outputs)}
     pub fn run(&self,input:[f32;4])->Result<[f32;4],Error>{
         self.run_with_cbv(input,None)
     }
     pub fn run_with_cbv(&self,input:[f32;4],cbv:Option<[f32;4]>)->Result<[f32;4],Error>{
+        self.run_resources(input,cbv,None)
+    }
+    pub fn run_with_texture(&self,input:[f32;4],texture:TextureView<'_>)->Result<[f32;4],Error>{
+        self.run_resources(input,None,Some(texture))
+    }
+    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>)->Result<[f32;4],Error>{
         if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
         let mut values=[0.0f32;36];values[..4].copy_from_slice(&input);
         for (i,&op) in self.ops[..self.count].iter().enumerate(){
             let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
             let v=match op{
+                FloatOp::Texture{x,y,lane}=>texture.as_ref().ok_or(Error::Unsupported)?.load(x,y,lane)?,
                 FloatOp::CBuffer(lane)=>*cbv.as_ref().ok_or(Error::Unsupported)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Constant(bits)=>f32::from_bits(bits),
                 FloatOp::Add(a,b)=>get(a)?+get(b)?,
@@ -290,12 +337,12 @@ struct Body<'a,'t>{
     state:&'a mut State<'t>,io:StageIo,active:bool,seen:bool,declared:bool,
     local:bool,local_seen:bool,ty:Option<u16>,calls:usize,returned:bool,
     outputs:[u8;4],written:u8,ops:[FloatOp;32],op_count:usize,
-    cbv:Option<[u64;2]>,precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
+    cbv:Option<[u64;2]>,texture:Option<[u64;2]>,precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
 }
 impl<'a,'t> Body<'a,'t>{
     fn new(state:&'a mut State<'t>,io:StageIo,precise:Option<shader_metadata::Precise>)->Self{
         Self{state,io,active:false,seen:false,declared:false,local:false,local_seen:false,
-            cbv:None,ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
+            cbv:None,texture:None,ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
     }
     fn relative(&self,distance:u64)->Result<Value,Error>{
         if distance==0{return Err(Error::Reference);}
@@ -396,6 +443,13 @@ impl<'a,'t> Body<'a,'t>{
             let id=self.emit(op)?;
             return self.state.push(Value::FloatExpr(id));
         }
+        if r.code==26&&self.texture.is_some(){
+            let [aggregate,lane]=a else{return Err(Error::Unsupported);};
+            let Value::TextureRow{x,y}=self.relative(*aggregate)? else{return Err(Error::Type);};
+            if *lane>=4{return Err(Error::Unsupported);}
+            let id=self.emit(FloatOp::Texture{x,y,lane:*lane as u8})?;
+            return self.state.push(Value::FloatExpr(id));
+        }
         if r.code==26&&self.cbv.is_some(){
             let [aggregate,lane]=a else{return Err(Error::Unsupported);};
             if *lane>=4||self.relative(*aggregate)?!=Value::CbRow{return Err(Error::Type);}
@@ -410,6 +464,23 @@ impl<'a,'t> Body<'a,'t>{
         let Value::Function{signature,declaration:true,cc:0}=self.state.value(callee)? else{return Err(Error::Type);};
         if u64::from(signature)!=a[2]{return Err(Error::Type);}
         let opcode=self.integer(a[4],32)?;
+        if let Some([create,load])=self.texture{
+            if callee==create{
+                if a.len()!=9||opcode!=57||self.integer(a[5],8)?!=0||self.integer(a[6],32)?!=0||
+                    self.integer(a[7],32)?!=0||self.integer(a[8],1)?!=0{return Err(Error::Unsupported);}
+                return self.state.push(Value::TextureHandle);
+            }
+            if callee==load{
+                if a.len()!=13||opcode!=66||self.relative(a[5])?!=Value::TextureHandle||self.integer(a[6],32)?!=0{return Err(Error::Unsupported);}
+                let x=u16::try_from(self.integer(a[7],32)?).map_err(|_|Error::Unsupported)?;
+                let y=u16::try_from(self.integer(a[8],32)?).map_err(|_|Error::Unsupported)?;
+                for &operand in &a[9..]{
+                    let Value::Undef{ty}=self.relative(operand)?else{return Err(Error::Unsupported);};
+                    if self.state.types.get(ty).ok_or(Error::Type)?.kind!=Kind::Integer(32){return Err(Error::Type);}
+                }
+                return self.state.push(Value::TextureRow{x,y});
+            }
+        }
         if let Some([create,load])=self.cbv{
             if callee==create{
                 if a.len()!=9||opcode!=57||self.integer(a[5],8)?!=2||self.integer(a[6],32)?!=0||
@@ -443,20 +514,24 @@ impl<'a,'t> Body<'a,'t>{
     }
 }
 pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
-    compile_io(bytes,m,major,minor,sig,false)
+    compile_io(bytes,m,major,minor,sig,false,false)
 }
 pub fn compile_stage_cbv(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
     if m.stage!=0{return Err(Error::Unsupported);}
-    compile_io(bytes,m,major,minor,sig,true)
+    compile_io(bytes,m,major,minor,sig,true,false)
 }
-fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>,cbv:bool)->Result<IoProgram,Error>{
+pub fn compile_stage_texture(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
+    inspect_texture_binding(bytes,m,major,minor)?;
+    compile_io(bytes,m,major,minor,sig,false,true)
+}
+fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>,cbv:bool,texture:bool)->Result<IoProgram,Error>{
     if major!=6||minor!=0{return Err(Error::Unsupported);}
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let mut state=State::new(&types);let mut error=None;
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     state.finish(m,major,minor)?;
-    let rows=if cbv{shader_metadata::inspect_cbuffer_signatures(bytes,m.stage)}else{shader_metadata::inspect_signatures(bytes,m.stage)}.map_err(|_|Error::Entry)?;
+    let rows=if texture{shader_metadata::inspect_texture_signatures(bytes,m.stage)}else if cbv{shader_metadata::inspect_cbuffer_signatures(bytes,m.stage)}else{shader_metadata::inspect_signatures(bytes,m.stage)}.map_err(|_|Error::Entry)?;
     let cbv_intrinsics=if cbv{
         let row=shader_metadata::inspect_cbuffer(bytes,m.stage).map_err(|_|Error::Entry)?;
         inspect_cbuffer_types(bytes,&row)?;
@@ -467,6 +542,7 @@ fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&cra
     if let Some(p)=m.precise{if state.integer32(p.value,p.ty)?!=1{return Err(Error::Unsupported);}}
     let mut body=Body::new(&mut state,io,m.precise);
     body.cbv=cbv_intrinsics;
+    if texture{body.texture=Some(body.state.texture_intrinsics()?);}
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=body.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     body.finish()
@@ -474,6 +550,19 @@ fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&cra
 #[cfg(test)]
 mod io_tests{
     use super::*;
+    #[test]fn texture_view_is_bounded_row_major_and_finite(){
+        let mut ops=[FloatOp::Constant(0);32];
+        for i in 0..4{ops[i]=FloatOp::Texture{x:1,y:2,lane:i as u8};ops[4+i]=FloatOp::Add(i as u8,4+i as u8);}
+        let p=IoProgram{outputs:[8,9,10,11],ops,count:8};
+        let mut texels=[[0.0;4];6];texels[5]=[0.5,1.0,2.0,4.0];
+        assert_eq!(p.run([1.0,2.0,3.0,4.0]),Err(Error::Unsupported));
+        assert_eq!(p.run_with_texture([1.0,2.0,3.0,4.0],TextureView::new(2,3,&texels).unwrap()),Ok([1.5,3.0,5.0,8.0]));
+        assert_eq!(p.run_with_texture([1.0;4],TextureView::new(3,2,&texels).unwrap()),Err(Error::Reference));
+        assert!(TextureView::new(0,3,&texels).is_err());
+        assert!(TextureView::new(2,2,&texels).is_err());
+        texels[5][0]=f32::NAN;
+        assert_eq!(p.run_with_texture([1.0;4],TextureView::new(2,3,&texels).unwrap()),Err(Error::Unsupported));
+    }
     #[test]fn cbv_values_are_explicit_bounded_and_finite(){
         let mut ops=[FloatOp::Constant(0);32];
         for i in 0..4{ops[i]=FloatOp::CBuffer(i as u8);ops[4+i]=FloatOp::Mul(i as u8,4+i as u8);}
