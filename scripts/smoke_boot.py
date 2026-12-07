@@ -198,6 +198,10 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
 
 
 def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
+    if mode == "dxil-pe":
+        if b"sysVoid: two isolated PE standard DXIL clients verified RGBA readback command snapshot and stale pipeline rejection" not in output:
+            return None
+        return boot_outcome(output, "dxil-stage", ext4_damage)
     if mode == "dxil-stage":
         if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified")):
             return None
@@ -1293,6 +1297,7 @@ def main() -> None:
     expectation.add_argument("--expect-virtio-depth", dest="mode", action="store_const", const="virtio-depth")
     expectation.add_argument("--expect-virtio-scanout", dest="mode", action="store_const", const="virtio-scanout")
     expectation.add_argument("--expect-virtio-gpu", dest="mode", action="store_const", const="virtio-gpu")
+    expectation.add_argument("--expect-dxil-pe", dest="mode", action="store_const", const="dxil-pe")
     expectation.add_argument("--expect-dxil-stage", dest="mode", action="store_const", const="dxil-stage")
     expectation.add_argument("--expect-win32-render", dest="mode", action="store_const", const="win32-render")
     expectation.add_argument("--expect-win32-d3blend", dest="mode", action="store_const", const="win32-d3blend")
