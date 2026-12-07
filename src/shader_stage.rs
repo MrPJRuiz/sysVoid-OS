@@ -20,6 +20,8 @@ impl StageProgram{
     }
     pub fn stage(&self)->Stage{self.stage}
     pub fn inputs(&self)->usize{self.program.arguments()}
+    /// Limit aggregate raster work: one straight-line block, at most 32 operations.
+    pub fn raster_eligible(&self)->bool{self.program.basic_blocks()==1&&self.program.instructions()<=32}
     /// No output is committed unless every argument and operation succeeds.
     pub fn execute(&self,registers:&[[f32;4]])->Result<[f32;4],Error>{
         if registers.len()!=self.inputs(){return Err(Error::Inputs);}
@@ -46,7 +48,7 @@ impl StageProgram{
 }
 // Original minimal LLVM bitstream fixture: float4 add(float4,float4).
 // Encoded independently from the public LLVM bitcode record definitions.
-const FIXTURE:&[u8]=&[66,67,192,222,33,12,0,0,14,0,0,0,11,130,32,17,3,0,0,0,4,0,0,0,11,130,97,3,48,70,32,128,85,4,16,4,1,0,0,0,67,6,1,0,194,48,0,0,3,0,0,0,11,130,96,194,32,4,192,148,32,0,0,0,0,0,0,0];
+pub(crate) const FIXTURE:&[u8]=&[66,67,192,222,33,12,0,0,14,0,0,0,11,130,32,17,3,0,0,0,4,0,0,0,11,130,97,3,48,70,32,128,85,4,16,4,1,0,0,0,67,6,1,0,194,48,0,0,3,0,0,0,11,130,96,194,32,4,192,148,32,0,0,0,0,0,0,0];
 pub fn qualification()->bool{
     let Ok(vertex)=StageProgram::compile(FIXTURE,Stage::Vertex)else{return false;};
     let Ok(pixel)=StageProgram::compile(FIXTURE,Stage::Pixel)else{return false;};
