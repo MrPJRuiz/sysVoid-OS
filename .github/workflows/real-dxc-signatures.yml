@@ -2,7 +2,17 @@ name: Real DXC signature qualification
 on:
   push:
     branches: [dev/win32-d3d12-real-dxc-staging]
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - 'rust-toolchain*'
+      - 'Cargo.*'
+      - '.cargo/**'
+      - '.github/workflows/real-dxc-signatures.yml'
   workflow_dispatch:
+concurrency:
+  group: real-dxc-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
