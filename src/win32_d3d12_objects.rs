@@ -34,7 +34,7 @@ const CPU_BASE:u64=0x200000000000;
 const MAX_GENERATION:u64=0xffff_ffff;
 pub const RESOURCE_SLOTS:usize=3;
 pub const BUFFER_CAPACITY:usize=32768;
-const COPY_TEXTURE_LIMIT:u32=64;
+const COPY_TEXTURE_LIMIT:u32=128;
 const COPY_CHUNK:usize=4096;
 pub const GRAPHICS_MAPPING_PAGES:usize=BUFFER_CAPACITY/COPY_CHUNK;
 pub const GRAPHICS_POOL_PAGES:usize=16;
@@ -285,10 +285,13 @@ fn copyable_layout(desc:[u8;56],base:u64)->Option<([u8;32],u32,u64,u64)>{
     let format=word(32);let bpp=texel_bytes(format)? as u64;
     if word(0)!=3||!matches!(wide(8),0|65536)||!(1..=u64::from(COPY_TEXTURE_LIMIT)).contains(&width)||!(1..=COPY_TEXTURE_LIMIT).contains(&height)
         ||word(28)!=0x10001||word(36)!=1||word(40)!=0||word(44)!=0||!matches!(word(48),0|1)||word(48)==1&&(format!=28||width>32||height>32)||base%512!=0{return None;}
-    let row=width.checked_mul(bpp)?;let total=u64::from(height-1).checked_mul(256)?.checked_add(row)?;
+    let row=width.checked_mul(bpp)?;
+    if row.checked_mul(u64::from(height))?>BUFFER_CAPACITY as u64{return None;}
+    let pitch=row.checked_add(255)?&!255;
+    let total=u64::from(height-1).checked_mul(pitch)?.checked_add(row)?;
     base.checked_add(total)?;
     let mut layout=[0;32];layout[..8].copy_from_slice(&base.to_le_bytes());
-    for (i,v) in [format,width as u32,height,1,256].into_iter().enumerate(){layout[8+4*i..12+4*i].copy_from_slice(&v.to_le_bytes());}
+    for (i,v) in [format,width as u32,height,1,pitch as u32].into_iter().enumerate(){layout[8+4*i..12+4*i].copy_from_slice(&v.to_le_bytes());}
     Some((layout,height,row,total))
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -1391,6 +1394,40 @@ mod tests{
         assert_eq!(d.storage[0].len(),12288);assert!(d.storage[0].iter().all(|&x|x==0));
         assert!(!d.current(a));assert_eq!(d.storage[1][4096],0x9a);
     }
+    #[test]fn large_texture_exact_aligned_footprints_and_eight_page_round_trip(){
+        for (format,bpp,width,height,pitch) in [(28u32,4usize,128u8,64u8,512usize),(87,4,65,64,512),(49,2,128,128,256),(61,1,128,128,256)]{
+            let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+            assert_eq!(create_formatted_texture(&mut d,&mut m,width.into(),height.into(),0,format),OK);
+            assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,32768),OK);
+            assert_eq!(create_sized_heap_buffer(&mut d,&mut m,3,COPY_DEST,32768),OK);
+            let t=d.resource(d.address(5)).unwrap();let u=d.resource(d.address(7)).unwrap();let v=d.resource(d.address(12)).unwrap();
+            let tex=d.texture_location(t).unwrap();let row=usize::from(width)*bpp;
+            let src=CopyLocation{resource:u,offset:0,pitch,width,height,format,buffer:true};
+            let dst=CopyLocation{resource:v,..src};let region=Region::checked_copy(0,0,width.into(),height.into()).unwrap();
+            query_description(&mut m.base,width.into(),height.into());
+            m.base.0[288..292].copy_from_slice(&format.to_le_bytes());m.base.0[304..308].fill(0);
+            query_arguments(&mut m.base,0,15);
+            assert_eq!(d.call(&mut m,167,[16,256,1<<32,320,0]),OK);
+            assert_eq!(u32::from_le_bytes(m.base.0[152..156].try_into().unwrap()),pitch as u32);
+            assert_eq!(u64::from_le_bytes(m.base.0[168..176].try_into().unwrap()),row as u64);
+            assert_eq!(u64::from_le_bytes(m.base.0[176..184].try_into().unwrap()),((usize::from(height)-1)*pitch+row)as u64);
+            assert_eq!(tex.pitch,row);assert_eq!(d.buffers[0].size,row*usize::from(height));
+            assert!(!d.buffer_texture_copy_valid(tex,src,region,1,0));
+            assert!(!d.buffer_texture_copy_valid(tex,CopyLocation{pitch:pitch-128,..src},region,0,0));
+            assert_eq!(d.call(&mut m,168,[d.address(7),0,0,128,0]),OK);
+            assert_eq!(d.call(&mut m,168,[d.address(12),0,0,136,0]),OK);
+            let up=u64::from_le_bytes(m.base.0[128..136].try_into().unwrap());
+            let mut payload=[0u8;32768];for (i,b) in payload.iter_mut().enumerate(){*b=(i^(i>>8)^0x65)as u8;}
+            assert!(m.write_mapping(up,&payload));
+            d.refs[2]=1;d.refs[3]=2;d.refs[4]=1;d.open=true;d.list_epoch=d.epoch;
+            for w in [Work::Barrier{resource:t,before:COMMON,after:COPY_DEST},Work::BufferTextureCopy{dst:tex,src,region,x:0,y:0},
+                Work::Barrier{resource:t,before:COPY_DEST,after:COPY_SOURCE},Work::BufferTextureCopy{dst,src:tex,region,x:0,y:0}]{assert_eq!(d.record(w),OK);}
+            d.open=false;m.base.0[400..408].copy_from_slice(&d.address(4).to_le_bytes());
+            assert_eq!(d.call(&mut m,125,[d.address(2),1,400,0,0]),OK);
+            for i in 0..32768{assert_eq!(m.pages[2][i],if i%pitch<row&&i/pitch<usize::from(height){payload[i]}else{0});}
+            assert!(d.scratch.empty());assert!(d.clear(&mut m));assert!(m.pool.empty());
+        }
+    }
     #[test]fn full_64_square_texture_four_page_round_trip(){
         for (format,bpp) in [(28u32,4usize),(87,4),(49,2),(61,1)]{
             let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
@@ -1435,7 +1472,7 @@ mod tests{
     }
     #[test]fn variable_texture_construction_and_copy_only_contract(){
         for (w,h,flags,expected) in [(1,1,0,OK),(13,7,0,OK),(32,32,0,OK),(32,32,1,OK),
-            (33,7,0,OK),(7,33,0,OK),(64,64,0,OK),(0,7,0,INVALID),(65,7,0,INVALID),(7,65,0,INVALID),(64,64,1,INVALID),(13,7,1,INVALID),(32,32,2,INVALID)]{
+            (33,7,0,OK),(7,33,0,OK),(64,64,0,OK),(0,7,0,INVALID),(65,7,0,OK),(7,65,0,OK),(128,64,0,OK),(64,128,0,OK),(128,65,0,INVALID),(128,128,0,INVALID),(129,7,0,INVALID),(7,129,0,INVALID),(64,64,1,INVALID),(13,7,1,INVALID),(32,32,2,INVALID)]{
             let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
             assert_eq!(create_color_texture(&mut d,&mut m,w,h,flags),expected);
             if expected==OK{
