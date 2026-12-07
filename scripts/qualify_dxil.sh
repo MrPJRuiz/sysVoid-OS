@@ -54,9 +54,11 @@ printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAY
 printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), CBV(b0, flags=DATA_VOLATILE)"' > "$fixtures/cbv11.hlsl"
 "$compiler/bin/dxc" -T rootsig_1_0 -E ROOT_SIGNATURE -Fo "$fixtures/cbv10.bin" "$fixtures/cbv10.hlsl"
 "$compiler/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/cbv11.bin" "$fixtures/cbv11.hlsl"
+printf '%s\n' 'cbuffer C : register(b0) { float4 tint; }; float4 main(float4 p : SV_Position) : SV_Target { return p * tint; }' > "$fixtures/cbv_pixel.hlsl"
+"$compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/cbv_pixel.dxil" "$fixtures/cbv_pixel.hlsl"
 phase=hosted-draw
 rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o "$work/check-dxil-draw"
-"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin"
+"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin" "$fixtures/cbv_pixel.dxil"
 echo 'PASS: hosted DXIL qualification'
 if [[ $host_only == --host-only ]]; then exit 0; fi
 export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
@@ -64,6 +66,7 @@ export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
 export SYSVOID_DXIL_OVERFLOW_FIXTURE="$fixtures/overflow.dxil"
 export SYSVOID_DXIL_ROOT10_FIXTURE="$fixtures/root10.bin"
 export SYSVOID_DXIL_ROOT11_FIXTURE="$fixtures/root11.bin"
+export SYSVOID_DXIL_CBV_PIXEL_FIXTURE="$fixtures/cbv_pixel.dxil"
 export SYSVOID_DXIL_CBV10_FIXTURE="$fixtures/cbv10.bin"
 export SYSVOID_DXIL_CBV11_FIXTURE="$fixtures/cbv11.bin"
 phase=native-build
