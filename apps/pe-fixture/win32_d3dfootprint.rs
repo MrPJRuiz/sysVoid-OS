@@ -53,6 +53,212 @@ sysvoid_d3dfootprint_entry:
     cmp eax,0
     jne fail
     mov r13,[rsp+88]
+    // Native mapped texture round-trip: two resource slots, reused CPU heap.
+    mov dword ptr [rsp+624],5
+    call qword ptr [rip+__imp_GetCurrentProcessId]
+    mov [rsp+136],eax
+    mov rcx,rbx
+    lea rdx,[rip+properties]
+    xor r8d,r8d
+    lea r9,[rip+texture_desc]
+    mov qword ptr [rsp+32],0
+    mov qword ptr [rsp+40],0
+    lea rax,[rip+resource_iid]
+    mov [rsp+48],rax
+    lea rax,[rsp+120]
+    mov [rsp+56],rax
+    mov rax,[rbx]
+    call qword ptr [rax+216]
+    test eax,eax
+    jnz fail
+    mov r15,[rsp+120]
+    mov dword ptr [rsp+140],0
+mapped_phase:
+    mov rcx,rbx
+    lea rdx,[rip+mapped_upload_properties]
+    mov eax,0xac3
+    cmp dword ptr [rsp+140],0
+    je mapped_create
+    lea rdx,[rip+mapped_readback_properties]
+    mov eax,0x400
+mapped_create:
+    xor r8d,r8d
+    lea r9,[rip+description]
+    mov [rsp+32],rax
+    mov qword ptr [rsp+40],0
+    lea rax,[rip+resource_iid]
+    mov [rsp+48],rax
+    lea rax,[rsp+112]
+    mov [rsp+56],rax
+    mov rax,[rbx]
+    call qword ptr [rax+216]
+    test eax,eax
+    jnz fail
+    mov r14,[rsp+112]
+    mov rcx,r14
+    xor edx,edx
+    xor r8d,r8d
+    lea r9,[rsp+128]
+    mov rax,[r14]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    // Newly mapped pages must start zero, including a reused heap slot.
+    mov rdx,[rsp+128]
+    xor ecx,ecx
+mapped_zero:
+    cmp dword ptr [rdx+rcx*4],0
+    jne fail
+    inc ecx
+    cmp ecx,1024
+    jb mapped_zero
+    mov qword ptr [rsp+288],0
+    mov [rsp+296],r15
+    mov dword ptr [rsp+304],-1
+    mov dword ptr [rsp+308],0
+    mov dword ptr [rsp+312],1024
+    mov dword ptr [rsp+316],0
+    cmp dword ptr [rsp+140],0
+    je mapped_barrier
+    mov dword ptr [rsp+308],1024
+    mov dword ptr [rsp+312],2048
+mapped_barrier:
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+288]
+    mov rax,[r13]
+    call qword ptr [rax+208]
+    lea rdi,[rsp+160]
+    xor eax,eax
+    mov ecx,12
+    rep stosq
+    // Use destination/source locations in the same order for both phases.
+    cmp dword ptr [rsp+140],0
+    jne mapped_readback
+    mov [rsp+160],r15
+    lea rdx,[rsp+208]
+    mov [rdx],r14
+    mov qword ptr [rdx+16],512
+    mov r8d,10
+    mov r9d,12
+    mov qword ptr [rsp+48],0
+    jmp mapped_footprint
+mapped_readback:
+    mov [rsp+208],r15
+    lea rdx,[rsp+160]
+    mov [rdx],r14
+    mov qword ptr [rdx+16],1024
+    xor r8d,r8d
+    xor r9d,r9d
+    mov dword ptr [rsp+256],10
+    mov dword ptr [rsp+260],12
+    mov dword ptr [rsp+264],0
+    mov dword ptr [rsp+268],18
+    mov dword ptr [rsp+272],20
+    mov dword ptr [rsp+276],1
+    lea rax,[rsp+256]
+    mov [rsp+48],rax
+mapped_footprint:
+    mov dword ptr [rdx+8],1
+    mov dword ptr [rdx+24],28
+    mov dword ptr [rdx+28],8
+    mov dword ptr [rdx+32],8
+    mov dword ptr [rdx+36],1
+    mov dword ptr [rdx+40],256
+    mov rcx,r13
+    lea rdx,[rsp+160]
+    mov qword ptr [rsp+32],0
+    lea rax,[rsp+208]
+    mov [rsp+40],rax
+    mov rax,[r13]
+    call qword ptr [rax+128]
+    mov rcx,r13
+    mov rax,[r13]
+    call qword ptr [rax+72]
+    test eax,eax
+    jnz fail
+    cmp dword ptr [rsp+140],0
+    jne mapped_execute
+    // Write after recording/Close: upload contents must be sampled at execute.
+    mov rdx,[rsp+128]
+    xor ecx,ecx
+mapped_fill:
+    mov eax,0x8a000000
+    xor eax,[rsp+136]
+    xor eax,ecx
+    mov [rdx+rcx*4],eax
+    inc ecx
+    cmp ecx,1024
+    jb mapped_fill
+mapped_execute:
+    mov rcx,rsi
+    mov edx,1
+    lea r8,[rsp+88]
+    mov rax,[rsi]
+    call qword ptr [rax+80]
+    mov rcx,rbx
+    mov rax,[rbx]
+    call qword ptr [rax+296]
+    test eax,eax
+    jnz fail
+    cmp dword ptr [rsp+140],0
+    je mapped_release
+    // Check all 4096 bytes through the live readback pointer, no private reads.
+    mov rdx,[rsp+128]
+    xor ecx,ecx
+mapped_check:
+    xor eax,eax
+    mov r8d,ecx
+    and r8d,63
+    cmp r8d,8
+    jae mapped_check_word
+    cmp ecx,256
+    jb mapped_check_word
+    cmp ecx,768
+    jae mapped_check_word
+    mov eax,0x8a000000
+    xor eax,[rsp+136]
+    lea r8d,[rcx-128]
+    xor eax,r8d
+mapped_check_word:
+    cmp [rdx+rcx*4],eax
+    jne fail
+    inc ecx
+    cmp ecx,1024
+    jb mapped_check
+mapped_release:
+    mov rcx,r14
+    xor edx,edx
+    xor r8d,r8d
+    mov rax,[r14]
+    call qword ptr [rax+72]
+    mov rcx,r14
+    mov rax,[r14]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+    mov rcx,r12
+    mov rax,[r12]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r12
+    xor r8d,r8d
+    mov rax,[r13]
+    call qword ptr [rax+80]
+    test eax,eax
+    jnz fail
+    inc dword ptr [rsp+140]
+    cmp dword ptr [rsp+140],2
+    jb mapped_phase
+    mov rcx,r15
+    mov rax,[r15]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+    mov dword ptr [rsp+624],0
+    // Existing default-heap footprint/rollback tests follow unchanged.
     mov rcx,rbx
     lea rdx,[rip+properties]
     xor r8d,r8d
@@ -863,6 +1069,10 @@ fail:
     ud2
 .section .rdata,"dr"
 .p2align 3
+mapped_upload_properties:
+    .long 2,0,0,1,1
+mapped_readback_properties:
+    .long 3,0,0,1,1
 properties:
     .long 1,0,0,1,1
 .p2align 3
