@@ -15,7 +15,7 @@ pub enum Error{Magic,Length,Bounds,Overflow,Width,Depth,Block,Abbrev,Record,Budg
 pub struct Stats{pub blocks:usize,pub records:usize,pub operands:usize,pub abbreviations:usize,pub modules:usize}
 pub struct Record<'a>{pub block:u32,pub code:u64,pub operands:&'a[u64],pub blob:Option<&'a[u8]>}
 struct Bits<'a>{bytes:&'a[u8],pos:usize,end:usize}
-impl Bits<'_>{
+impl<'a> Bits<'a>{
     fn fixed(&mut self,n:u32)->Result<u64,Error>{
         if n>64{return Err(Error::Width);}
         let end=self.pos.checked_add(n as usize).ok_or(Error::Overflow)?;
@@ -44,7 +44,7 @@ impl Bits<'_>{
         if next>self.end{return Err(Error::Bounds);}
         self.pos=next;Ok(())
     }
-    fn blob(&mut self,count:usize)->Result<&[u8],Error>{
+    fn blob(&mut self,count:usize)->Result<&'a [u8],Error>{
         self.align()?;let start=self.pos/8;
         let end=start.checked_add(count).ok_or(Error::Overflow)?;
         self.pos=end.checked_mul(8).ok_or(Error::Overflow)?;
@@ -71,7 +71,7 @@ fn abbreviation(bits:&mut Bits<'_>)->Result<Abbrev,Error>{
         a.ops[i]=if bits.fixed(1)?==1{Op::Literal(bits.vbr(8)?)}else{
             match bits.fixed(3)?{
                 1=>{let n=as_u32(bits.vbr(5)?)?;if n>32{return Err(Error::Width);}Op::Fixed(n)}
-                2=>{let n=as_u32(bits.vbr(5)?)?;if !(2..=32).contains(&n){return Err(Error::Width);}Op::Vbr(n)}
+                2=>{let n=as_u32(bits.vbr(5)?)?;if n==0{Op::Literal(0)}else{if !(2..=32).contains(&n){return Err(Error::Width);}Op::Vbr(n)}}
                 3=>Op::Array,4=>Op::Char6,5=>Op::Blob,_=>return Err(Error::Abbrev)
             }
         };
