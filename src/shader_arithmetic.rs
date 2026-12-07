@@ -1,9 +1,10 @@
 //! Restricted, side-effect-free LLVM arithmetic evaluator.
-//! This is not a shader runtime: exactly one straight-line homogeneous scalar
+//! This is not a shader runtime: exactly one straight-line homogeneous scalar or fixed-vector
 //! function, no globals, calls, memory, control flow, attributes or flags.
 use crate::{shader_bitstream::{self,Event},shader_types::{self,Kind}};
 const VALUES:usize=256;
 const OPS:usize=128;
+pub const MAX_LANES:usize=4;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Unsupported,Shape,Reference,Budget,Arguments}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -11,14 +12,30 @@ enum Op{Add,Sub,Mul,And,Or,Xor}
 #[derive(Clone,Copy)]
 struct Instruction{op:Op,left:usize,right:usize}
 const EMPTY:Instruction=Instruction{op:Op::Add,left:0,right:0};
-pub struct Program{width:u32,float:bool,args:usize,constants:[u64;VALUES],constant_count:usize,ops:[Instruction;OPS],count:usize,result:usize}
+pub struct Program{width:u32,float:bool,lanes:usize,args:usize,constants:[u64;VALUES],constant_count:usize,ops:[Instruction;OPS],count:usize,result:usize}
 impl Program{
     pub fn width(&self)->u32{self.width}
     pub fn is_float(&self)->bool{self.float}
+    pub fn lanes(&self)->usize{self.lanes}
     pub fn constants(&self)->usize{self.constant_count}
     pub fn arguments(&self)->usize{self.args}
     pub fn instructions(&self)->usize{self.count}
     pub fn run(&self,args:&[u64])->Result<u64,Error>{
+        if self.lanes!=1{return Err(Error::Arguments);}
+        self.run_lane(args)
+    }
+    /// Arguments are flattened by argument, then by lane. No partial output
+    /// is returned if any lane fails validation or produces a nonfinite value.
+    pub fn run_vector(&self,args:&[u64])->Result<[u64;MAX_LANES],Error>{
+        if self.lanes<2||args.len()!=self.args*self.lanes{return Err(Error::Arguments);}
+        let mut result=[0;MAX_LANES];let mut lane_args=[0;16];
+        for lane in 0..self.lanes{
+            for arg in 0..self.args{lane_args[arg]=args[arg*self.lanes+lane];}
+            result[lane]=self.run_lane(&lane_args[..self.args])?;
+        }
+        Ok(result)
+    }
+    fn run_lane(&self,args:&[u64])->Result<u64,Error>{
         if args.len()!=self.args{return Err(Error::Arguments);}
         let mask=if self.width==64{u64::MAX}else{(1u64<<self.width)-1};
         let mut values=[0u64;VALUES];for (v,&a) in values[1..1+self.args].iter_mut().zip(args){
@@ -39,7 +56,7 @@ impl Program{
 }
 struct State{p:Program,version:Option<u64>,function:bool,body:bool,entered:bool,blocks:bool,returned:bool,type_id:u16,const_active:bool,const_typed:bool,const_seen:bool}
 impl State{
-    fn new(width:u32,args:usize)->Self{Self{p:Program{width,float:false,args,constants:[0;VALUES],constant_count:0,ops:[EMPTY;OPS],count:0,result:0},version:None,function:false,body:false,entered:false,blocks:false,returned:false,type_id:0,const_active:false,const_typed:false,const_seen:false}}
+    fn new(width:u32,args:usize)->Self{Self{p:Program{width,float:false,lanes:1,args,constants:[0;VALUES],constant_count:0,ops:[EMPTY;OPS],count:0,result:0},version:None,function:false,body:false,entered:false,blocks:false,returned:false,type_id:0,const_active:false,const_typed:false,const_seen:false}}
     fn value(&self,delta:u64)->Result<usize,Error>{
         let next=1+self.p.args+self.p.constant_count+self.p.count;
         let id=next.checked_sub(usize::try_from(delta).map_err(|_|Error::Reference)?).ok_or(Error::Reference)?;
@@ -76,6 +93,8 @@ impl State{
                     if !self.const_active||r.blob.is_some(){return Err(Error::Shape);}
                     if let (1,[id])=(r.code,r.operands){if *id!=u64::from(self.type_id){return Err(Error::Unsupported);}self.const_typed=true;return Ok(());}
                     if !self.const_typed||1+self.p.args+self.p.constant_count>=VALUES{return Err(Error::Budget);}
+                    // Vector constants are deliberately limited to whole-vector zero.
+                    if self.p.lanes!=1&&(r.code!=2||!r.operands.is_empty()){return Err(Error::Unsupported);}
                     let value=match (r.code,r.operands,self.p.float){
                         (2,[],_)=>0,
                         (4,[v],false)=>{let n=if *v==1{i64::MIN}else if v&1!=0{-((*v>>1)as i64)}else{(*v>>1)as i64};if self.p.width<64{let bound=1i64<<(self.p.width-1);if n< -bound||n>=bound{return Err(Error::Unsupported);}(n as u64)&((1u64<<self.p.width)-1)}else{n as u64}},
@@ -115,10 +134,17 @@ pub fn compile(bytes:&[u8])->Result<Program,Error>{
     let sig=table.signature(*f).ok_or(Error::Shape)?;
     if sig.kind!=(Kind::Function{variadic:false}){return Err(Error::Unsupported);}
     let (&ret,args)=sig.references().split_first().ok_or(Error::Shape)?;
-    let kind=table.get(ret).ok_or(Error::Shape)?.kind;
+    let ty=table.get(ret).ok_or(Error::Shape)?;
+    let (kind,lanes)=match ty.kind{
+        Kind::Vector{lanes,scalable:false} if (2..=MAX_LANES as u32).contains(&lanes)=>{
+            let [element]=ty.references()else{return Err(Error::Shape);};
+            (table.get(*element).ok_or(Error::Shape)?.kind,lanes as usize)
+        },
+        kind=>(kind,1)
+    };
     let (width,float)=match kind{Kind::Integer(w) if matches!(w,8|16|32|64)=>(w,false),Kind::Float(32)=>(32,true),_=>return Err(Error::Unsupported)};
     if args.is_empty()||args.len()>16||args.iter().any(|&a|a!=ret){return Err(Error::Unsupported);}
-    let mut state=State::new(width,args.len());state.type_id=ret;state.p.float=float;let mut failure=None;
+    let mut state=State::new(width,args.len());state.type_id=ret;state.p.float=float;state.p.lanes=lanes;let mut failure=None;
     shader_bitstream::inspect_events(bytes,|e|{if failure.is_none(){failure=state.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=failure{return Err(e);}state.finish()
 }
@@ -141,6 +167,19 @@ mod tests{
         let mut s=State::new(32,1);s.p.float=true;s.type_id=1;
         for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[1]),Event::Enter{block:11,parent:Some(12)},rec(11,1,&[1]),rec(11,6,&[1069547520]),rec(11,6,&[1073741824]),Event::Exit{block:11},rec(12,2,&[3,2,0]),rec(12,2,&[1,2,2]),rec(12,10,&[1]),Event::Exit{block:12}]{s.event(e).unwrap();}
         let p=s.finish().unwrap();assert_eq!(p.run(&[u64::from(2.0f32.to_bits())]),Ok(u64::from(7.0f32.to_bits())));assert_eq!(p.run(&[u64::from(f32::INFINITY.to_bits())]),Err(Error::Arguments));
+    }
+    #[test]fn vector_lanes_are_independent_and_checked_atomically(){
+        let mut s=start();s.p.lanes=4;s.p.float=true;
+        s.event(rec(12,2,&[2,1,0])).unwrap();s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();
+        let p=s.finish().unwrap();
+        let args=[1.0f32,2.0,3.0,4.0,10.0,20.0,30.0,40.0].map(|v|u64::from(v.to_bits()));
+        let expected=[11.0f32,22.0,33.0,44.0].map(|v|u64::from(v.to_bits()));
+        assert_eq!(p.run_vector(&args),Ok(expected));assert_eq!(p.run(&args[..2]),Err(Error::Arguments));
+        assert_eq!(p.run_vector(&args[..7]),Err(Error::Arguments));
+        let mut bad=args;bad[7]=u64::from(f32::INFINITY.to_bits());assert_eq!(p.run_vector(&bad),Err(Error::Arguments));
+        let mut s=start();s.p.lanes=2;s.p.width=8;
+        s.event(rec(12,2,&[2,1,0])).unwrap();s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();
+        assert_eq!(s.finish().unwrap().run_vector(&[255,2,1,3]),Ok([0,5,0,0]));
     }
     #[test]fn refuses_unsafe_or_unknown_instruction_shapes(){
         for a in [&[2,1,0,1][..],&[2,1,3],&[2,1,7],&[0,1,0],&[3,1,0]]{
