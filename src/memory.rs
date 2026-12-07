@@ -44,6 +44,25 @@ impl FrameAllocator {
         self.remaining = checkpoint.remaining;
     }
 
+    /// Allocate a typed supervisor object in contiguous conventional frames.
+    /// Search using a private cursor, so exhaustion does not consume frames.
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    pub fn allocate_owned<T>(&mut self,value:T)->Option<crate::frame_span::FrameOwned<T>>{
+        let bytes=core::mem::size_of::<T>().max(1).checked_add(PAGE_SIZE-1)?&!(PAGE_SIZE-1);
+        if core::mem::align_of::<T>()>PAGE_SIZE{return None;}
+        let mut descriptors=self.descriptors.clone();
+        let mut remaining=self.remaining.clone();
+        loop{
+            if let Some(span)=crate::frame_span::select(remaining.clone(),self.framebuffer.clone(),bytes){
+                // All frames came from the writable conventional memory map.
+                let owner=unsafe{crate::frame_span::FrameOwned::initialize(span.start,bytes,value)}?;
+                self.descriptors=descriptors;self.remaining=span.end..remaining.end;
+                return Some(owner);
+            }
+            remaining=descriptors.find_map(conventional_range)?;
+        }
+    }
+
     pub fn allocate(&mut self) -> Option<Frame> {
         loop {
             if self.remaining.is_empty() {
