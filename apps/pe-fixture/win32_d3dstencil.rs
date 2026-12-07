@@ -405,7 +405,7 @@ pixel_check:
     inc edi
     cmp edi,32
     jb row_loop
-    // Check 192 stencil policies and 12 cull/winding cases, then probe stencil.
+    // Check 192 stencil, 12 cull and 24 V2 face cases, then probe stencil.
     lea rax,[rip+stencil_cases]
     mov [rsp+432],rax
 stencil_case:
@@ -433,9 +433,37 @@ stencil_case:
     lea r9,[rip+pso_iid]
     lea rax,[rsp+144]
     mov [rsp+32],rax
+    mov r10,[rsp+432]
+    test byte ptr [r10+11],4
+    jz primary_legacy_constructor
+    mov rax,0x3230304f53505653
+    mov [rsp+512],rax
+    mov [rsp+520],r8
+    mov word ptr [rsp+528],65535
+    mov dword ptr [rsp+530],0x03040408
+    mov dword ptr [rsp+534],0x02060608
+    mov dword ptr [rsp+538],0
+    mov word ptr [rsp+542],0
+    mov al,[r10+11]
+    and al,24
+    cmp al,16
+    jne primary_check_back_comparison
+    mov byte ptr [rsp+530],1
+primary_check_back_comparison:
+    cmp al,24
+    jne primary_v2_ready
+    mov byte ptr [rsp+534],1
+primary_v2_ready:
+    lea r8,[rsp+512]
+    call qword ptr [rip+__imp_SvCreateExperimentalPipelineV2]
+    jmp primary_constructor_complete
+primary_legacy_constructor:
     call qword ptr [rip+__imp_SvCreateExperimentalPipeline]
+primary_constructor_complete:
     test eax,eax
     jnz fail
+    // The PSO owns a copied descriptor, not this user stack record.
+    mov qword ptr [rsp+530],0
     mov rax,[rsp+432]
     xor edx,edx
     mov dword ptr [rsp+464],0x00000404
@@ -885,7 +913,8 @@ half_factor:
 probe_vertices:
     .byte 0,0,0,0,32,0,0,0,0,32,0,0,0,32,0,0,32,0,0,0,32,32,0,0
 // Records: selector; old/ref/expected stencil/flags. Flags: bit 0 draws color,
-// bit 1 reverses the primary triangle winding. The probe uses legacy no-cull.
+// bit 1 reverses winding, bit 2 selects V2, bits 3..4 choose its comparisons.
+// The probe uses legacy no-cull.
 .p2align 3
 stencil_cases:
     .quad 0x888ffffd10304
@@ -1296,5 +1325,53 @@ stencil_cases:
     .byte 165,9,165,0
     .quad 0x7988c7fffd10304
     .byte 165,9,9,3
+    .quad 0x280000000110304
+    .byte 165,9,9,5
+    .quad 0x280000000110304
+    .byte 165,9,0,7
+    .quad 0x480000000110304
+    .byte 165,9,165,4
+    .quad 0x480000000110304
+    .byte 165,9,0,7
+    .quad 0x680000000110304
+    .byte 165,9,9,5
+    .quad 0x680000000110304
+    .byte 165,9,165,6
+    .quad 0x380000000110304
+    .byte 165,9,0,5
+    .quad 0x380000000110304
+    .byte 165,9,9,7
+    .quad 0x580000000110304
+    .byte 165,9,0,5
+    .quad 0x580000000110304
+    .byte 165,9,165,6
+    .quad 0x780000000110304
+    .byte 165,9,165,4
+    .quad 0x780000000110304
+    .byte 165,9,9,7
+    .quad 0x280000000030304
+    .byte 165,9,166,12
+    .quad 0x280000000030304
+    .byte 165,9,90,14
+    .quad 0x380000000030304
+    .byte 165,9,90,12
+    .quad 0x380000000030304
+    .byte 165,9,166,14
+    .quad 0x280000000110304
+    .byte 165,9,166,20
+    .quad 0x280000000110304
+    .byte 165,9,0,23
+    .quad 0x380000000110304
+    .byte 165,9,0,21
+    .quad 0x380000000110304
+    .byte 165,9,166,22
+    .quad 0x280000000110304
+    .byte 165,9,9,29
+    .quad 0x280000000110304
+    .byte 165,9,90,30
+    .quad 0x380000000110304
+    .byte 165,9,90,28
+    .quad 0x380000000110304
+    .byte 165,9,9,31
     .quad 0
 "#);

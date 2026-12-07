@@ -1,25 +1,24 @@
 # Current development handoff
 
-Continue on `dev/win32-d3d12-cull-staging`, based on
-`dev/win32-d3d12-stencil-state-staging` at `460aa3f`.
+`main` was explicitly fast-forwarded to `57ddeba` at the user's request. That
+promotes the completed graphics work through front-face orientation/culling.
 
-Completed section: immutable front-face orientation and NONE/FRONT/BACK culling
-for indexed and nonindexed triangles. Culling happens after integer viewport
-transformation and before stencil, depth or blend operations. Entirely culled
-or collapsed private-buffer draws preserve their backing. Geometry and
-resource validation remains fail-closed, including culled primitives.
-See [d3d12-objects.md](d3d12-objects.md#front-face-orientation-and-culling)
-for selector bits, exact behavior and verification evidence.
+Continue new work on `dev/win32-d3d12-two-sided-stencil-staging`, based on that
+main commit. Completed section: a versioned private V2 pipeline descriptor with
+shared stencil masks and independent front/back comparisons and failure,
+depth-failure and success operations. Per-primitive face selection respects
+orientation/culling, immutable descriptor ownership and transactional writes.
+See [d3d12-objects.md](d3d12-objects.md#independent-frontback-stencil-policies)
+for the 32-byte schema, limits and validation evidence. V1 remains supported.
 
-Local qualification passed: 36 hosted tests, reproducible PE/parser validation,
-release UEFI build and combined QEMU blend gate. Each isolated stencil EXE now
-runs the original 192 stencil cases plus all 12 front-orientation/cull/winding
-combinations, with full image readback and persistent-stencil probes. Existing
-102-case depth policies and indexed blending also pass. The expanded EXE stays
-within the original 12288-byte image and 32768-dispatch test allowance.
+Local qualification passed: 39 hosted tests, reproducible PE/parser validation,
+release UEFI build and combined QEMU blend gate. Each isolated stencil client
+runs 192 existing stencil cases, 12 cull cases and 24 new V2 face cases with
+full image/stencil probes and caller-descriptor mutation. Existing 102-case
+depth policies and indexed blending also pass. EXE/DLL images remain 12288 bytes;
+the native stencil-pair dispatch budget remains 32768.
 
-Next section: separate front/back stencil policies. The current selector
-provides one stencil policy for both faces; additional state needs an explicit
-bounded representation and qualification. Standard D3D12 device creation,
-physical GPU acceleration, general shader execution, Windows-game and
-anti-cheat qualification remain future work. Stable `main` is unchanged.
+Next suggested section: bounded RGBA8 texture copy commands with resource-state,
+bounds and transactional validation. Standard shader/PSO compatibility, physical GPU acceleration,
+Windows-game qualification and anti-cheat acceptance remain future work.
+This new section is on its development branch; main remains at `57ddeba`.

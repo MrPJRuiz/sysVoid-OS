@@ -216,6 +216,13 @@ sysvoid_SvRecordExperimentalBindings:
 // 31..38, comparison 39..42, fail/depth-fail/pass ops 43..46/47..50/51..54.
 // Raster: tag at 55, front-CCW at 56, cull mode at 57..58.
 // This is not a standard D3D12 pipeline descriptor.
+// V2 takes a bounded SVPSO002 descriptor pointer in R8.
+.globl sysvoid_SvCreateExperimentalPipelineV2
+sysvoid_SvCreateExperimentalPipelineV2:
+    mov r10,[rsp+40]
+    mov eax,165
+    int 0x80
+    ret
 .globl sysvoid_SvCreateExperimentalPipeline
 sysvoid_SvCreateExperimentalPipeline:
     mov r10,[rsp+40]

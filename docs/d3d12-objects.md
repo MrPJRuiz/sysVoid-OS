@@ -298,3 +298,70 @@ https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_rasteri
 and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_cull_mode .
 This remains a private 32x32 software pipeline without standard feature-level
 support or general Windows-game compatibility.
+
+## Independent front/back stencil policies
+
+`SvCreateExperimentalPipelineV2(device, root, descriptor, iid, output)` adds a
+private, versioned 32-byte descriptor for independent face policies. The original
+selector constructor remains supported. V2 uses the same fixed original programs,
+resources and generation-checked PSO object; it is not standard D3D12 pipeline
+serialization and does not advertise a standard feature level.
+
+| Byte offset | Field |
+| --- | --- |
+| 0 | Eight-byte magic `SVPSO002` |
+| 8 | Little-endian 64-bit selector: fixed program, color mask, depth, raster |
+| 16 | Shared stencil read mask, one byte |
+| 17 | Shared stencil write mask, one byte |
+| 18–21 | Front comparison, stencil-fail op, depth-fail op, pass op |
+| 22–25 | Back comparison, stencil-fail op, depth-fail op, pass op |
+| 26–31 | Six reserved zero bytes |
+
+All comparison/operation bytes accept the existing public numeric values 1–8.
+V2 accepts fixed mode 1 or blend mode 4; legacy stencil modes 2/3 and an encoded
+selector stencil extension are rejected to avoid conflicting face definitions.
+Depth/raster selector validation, root shape, IID, object lifetime and output
+pointer checks remain in force. An unreadable descriptor returns E_POINTER;
+a malformed/version-mismatched descriptor returns E_INVALIDARG, without
+replacing the live PSO. Descriptor bytes are copied once into owned immutable
+state. Editing caller memory after construction cannot change recorded draws.
+
+Face selection uses the signed triangle orientation after the bounded viewport
+transform and the configured FrontCounterClockwise flag. Culling precedes face
+stencil evaluation. Each surviving primitive chooses its own front or back
+policy, including mixed windings in one indexed draw. Shared read/write masks
+and the recorded stencil reference apply to both faces. The selected policy
+controls stencil failure, depth failure and success before any applicable color
+blending/depth write. Existing whole-submission staging includes both faces.
+
+V1 construction clears V2 back-face state and restores its original shared or
+legacy stencil policy. Recreating either constructor advances the same PSO
+generation and invalidates earlier draws. Both faces require the existing
+initialized stencil-capable DSV; no arbitrary user pointers are retained.
+
+Qualification completed locally:
+
+- 39 hosted tests, including 768 independent comparison/orientation/reference
+  image cases, mixed-winding face operations across all cull modes and depth
+  outcomes, selector/descriptor rejection, caller-memory mutation, V1 reset,
+  stale pipeline refusal and late malformed-geometry rollback.
+- Reproducible PE/parser validation now rebuilds the DLL with the V2 export;
+  the PE import whitelist admits that exact private symbol. Release UEFI build
+  and combined native QEMU gate pass.
+- Both isolated native stencil clients run the original 192 stencil cases,
+  12 cull cases and 24 new V2 face cases. The new cases independently select
+  pass, depth-fail and stencil-fail behavior, flip front orientation, reverse
+  winding and apply culling. Each checks all primary-image pixels and the
+  complete stencil plane through a separate full-target equality probe.
+  They deliberately overwrite descriptor memory after creation to verify
+  ownership. Existing 102-case depth policies and indexed blending pass too.
+
+The EXE and DLL retain their 12288-byte mapped sizes, and the 228-case native
+stencil/face pair retains its finite 32768-dispatch allowance. The smoke gate
+requires the new 24-case V2 completion marker as well as all previous markers
+and both successful task exits.
+
+Public face-state contract:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_depth_stencil_desc .
+General shader execution, standard PSO creation and physical GPU acceleration
+remain future work.

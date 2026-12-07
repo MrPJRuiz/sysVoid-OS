@@ -148,15 +148,28 @@ impl RasterPolicy{
         if bits&!15!=0||bits&1==0||bits>>2==0{return None;}
         Some(Self{front_ccw:bits&2!=0,cull:(bits>>2)as u8})
     }
-    fn culled(self,v:[crate::software_gpu::depth::Vertex;3])->bool{
+    fn front(self,v:[crate::software_gpu::depth::Vertex;3])->Option<bool>{
         let dx=|i:usize|i32::from(v[i].x)-i32::from(v[0].x);
         let dy=|i:usize|i32::from(v[i].y)-i32::from(v[0].y);
         let area=dx(1)*dy(2)-dy(1)*dx(2);
         // Render-target Y grows downward: positive signed area is clockwise.
-        if area==0{return true;}
-        let front=(area<0)==self.front_ccw;
+        (area!=0).then_some((area<0)==self.front_ccw)
+    }
+    fn culled(self,v:[crate::software_gpu::depth::Vertex;3])->bool{
+        let Some(front)=self.front(v)else{return true;};
         (self.cull==2&&front)||(self.cull==3&&!front)
     }
+}
+// Bounded V2 descriptor: magic, selector, shared masks, front/back four-byte
+// comparison/operation records and six reserved zero bytes. Copied once.
+fn pipeline_v2(raw:[u8;32])->Option<(u64,[StencilPolicy;2])>{
+    if &raw[..8]!=b"SVPSO002"||raw[26..]!=[0;6]{return None;}
+    let selector=u64::from_le_bytes(raw[8..16].try_into().ok()?);
+    if !matches!(selector&255,1|4)||StencilPolicy::parse(selector)?!=None{return None;}
+    let face=|at:usize|StencilPolicy{read:raw[16],write:raw[17],compare:raw[at],fail:raw[at+1],depth_fail:raw[at+2],pass:raw[at+3]};
+    let faces=[face(18),face(22)];
+    if faces.iter().any(|p|[p.compare,p.fail,p.depth_fail,p.pass].iter().any(|v|!(1..=8).contains(v))){return None;}
+    Some((selector,faces))
 }
 #[derive(Clone,Copy)]
 enum Work{None,ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
@@ -178,9 +191,9 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -364,6 +377,7 @@ impl Objects{
                     if !valid(vertices){return false;}
                     let vertices=vertices.map(|v|viewport.transform(v));
                     if self.raster_policy.culled(vertices){continue;}
+                    let stencil_policy=if self.raster_policy.front(vertices)==Some(false){self.pipeline_back.or(stencil_policy)}else{stencil_policy};
                     if !cleared{
                         for (j,out) in output.bytes.chunks_exact_mut(4).enumerate(){
                             if viewport.contains(j%32,j/32)&&scissor.contains(j%32,j/32){out.fill(0);}
@@ -714,9 +728,15 @@ impl Objects{
             }
             // Private fixed program: vertex positions come from root CBV
             // bytes 0..12, color from one root constant. No DXIL parser.
-            148 if i==0=>{
+            148|165 if i==0=>{
                 if !Self::output(mem,e,0){return POINTER;}
                 if self.removed{return REMOVED;}
+                let (selector,faces)=if op==165{
+                    let mut raw=[0;32];if !mem.copy_in(c,&mut raw){return POINTER;}
+                    let Some((selector,faces))=pipeline_v2(raw)else{return INVALID;};
+                    (selector,Some(faces))
+                }else{(c,None)};
+                let c=selector;
                 let mode=c&255;let base=c&0xffff;
                 let Some(depth_policy)=DepthPolicy::parse(c)else{return INVALID;};
                 let Some(stencil_policy)=StencilPolicy::parse(c)else{return INVALID;};
@@ -724,7 +744,7 @@ impl Objects{
                 if self.live(b)!=Some(8)||!(matches!(base,1|2|3)||mode==4&&base<=0xf04)||self.root.is_none_or(|r|r.count!=2||r.kinds!=[1,2,0,0]){return INVALID;}
                 let Some(g)=self.pipeline_generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,9,d,e);
-                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.depth_policy=depth_policy;self.pipeline_stencil=stencil_policy;self.raster_policy=raster_policy;self.blend_mask=if mode==4{(base>>8)as u8}else{15};}status
+                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.depth_policy=depth_policy;self.pipeline_stencil=faces.map(|f|f[0]).or(stencil_policy);self.pipeline_back=faces.map(|f|f[1]);self.raster_policy=raster_policy;self.blend_mask=if mode==4{(base>>8)as u8}else{15};}status
             }
             149 if i==4=>{
                 if !self.recordable()||self.live(b)!=Some(9){return self.bind_error();}
@@ -865,6 +885,84 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    fn descriptor_v2(selector:u64,front:StencilPolicy,back:StencilPolicy)->[u8;32]{
+        let mut raw=[0;32];raw[..8].copy_from_slice(b"SVPSO002");raw[8..16].copy_from_slice(&selector.to_le_bytes());
+        raw[16]=front.read;raw[17]=front.write;
+        raw[18..22].copy_from_slice(&[front.compare,front.fail,front.depth_fail,front.pass]);
+        raw[22..26].copy_from_slice(&[back.compare,back.fail,back.depth_fail,back.pass]);raw
+    }
+    #[test]fn two_sided_descriptor_validation_copy_lifetime_and_v1_reset(){
+        let mut d=indexed_blend_fixture();let mut m=M([0;512]);m.0[16..32].copy_from_slice(&PSO);
+        let front=StencilPolicy{read:15,write:240,compare:8,fail:4,depth_fail:5,pass:3};
+        let back=StencilPolicy{compare:1,fail:6,depth_fail:7,pass:2,..front};
+        let raw=descriptor_v2(0x110304,front,back);let generation=d.pipeline_generation;
+        for at in [0,7,18,19,20,21,22,23,24,25,26,31]{
+            let mut bad=raw;bad[at]=if at<8||at>=26{1}else{0};m.0[160..192].copy_from_slice(&bad);
+            assert_eq!(d.call(&mut m,165,[48,112,160,16,128]),INVALID);
+            assert_eq!(d.pipeline_generation,generation);assert_eq!(d.pipeline_back,None);assert!(!d.removed);
+        }
+        for selector in [2,3,0x110302,stencil_selector(front),0x8000000000000001]{
+            m.0[160..192].copy_from_slice(&descriptor_v2(selector,front,back));
+            assert_eq!(d.call(&mut m,165,[48,112,160,16,128]),INVALID);
+        }
+        assert_eq!(d.call(&mut m,165,[48,112,500,16,128]),POINTER);
+        m.0[160..192].copy_from_slice(&raw);
+        assert_eq!(d.call(&mut m,165,[48,112,160,16,128]),FAIL);
+        assert_eq!(d.pipeline_back,None);assert_eq!(d.pipeline_generation,generation);
+        assert_eq!(d.call(&mut m,110,[120,0,0,0,0]),0);
+        assert_eq!(d.call(&mut m,165,[48,112,160,16,128]),OK);
+        m.0[160..192].fill(0); // Descriptor memory is not retained by the PSO.
+        assert_eq!(d.pipeline_stencil,Some(front));assert_eq!(d.pipeline_back,Some(back));
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),INVALID);d.poisoned=false;
+        assert_eq!(d.call(&mut m,110,[120,0,0,0,0]),0);
+        assert_eq!(d.call(&mut m,148,[48,112,3,16,128]),OK);
+        assert_eq!(d.pipeline_back,None);assert_eq!(d.pipeline_stencil,None);
+        assert_eq!(d.stencil_policy(),StencilPolicy::legacy(3));
+    }
+    #[test]fn two_sided_comparisons_select_face_after_orientation(){
+        let truth=[[false,false,false],[true,false,false],[false,true,false],[true,true,false],
+            [false,false,true],[true,false,true],[false,true,true],[true,true,true]];
+        for a in 1..=8{for b in 1..=8{for ccw in [false,true]{for reverse in [false,true]{for reference in [0x94u8,0xa5,0xb6]{
+            let mut d=indexed_blend_fixture();let mut m=M([0;512]);
+            let front=StencilPolicy{read:15,write:240,compare:a,fail:6,depth_fail:1,pass:3};
+            let back=StencilPolicy{compare:b,..front};d.pipeline_stencil=Some(front);d.pipeline_back=Some(back);
+            d.raster_policy=RasterPolicy{front_ccw:ccw,cull:1};d.depth_policy=DepthPolicy{compare:8,write:false};
+            d.depth_bound=Some(1);d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_initialized=true;
+            d.stencil_enabled=true;d.stencil_initialized=true;d.stencil.fill(165);d.stencil_ref=reference;
+            if reverse{d.buffers[0].bytes[256..268].copy_from_slice(&[2,0,1,0,0,0,3,0,1,0,2,0]);}
+            let target=d.target.unwrap();assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+            assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
+            let compare=if reverse==ccw{a}else{b};let x=reference&15;let y=165&15;let col=if x<y{0}else if x==y{1}else{2};
+            let pass=truth[compare as usize-1][col];let stencil=(165&15)|((if pass{reference}else{90})&240);
+            for y in 0..32{for x in 0..32{let j=y*32+x;let inside=(4..24).contains(&x)&&(4..24).contains(&y);
+                assert_eq!(d.stencil[j],if inside{stencil}else{165});
+                let color=if inside&&pass{0xffff0080u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&color.to_le_bytes());
+            }}
+        }}}}}
+    }
+    #[test]fn two_sided_mixed_windings_independent_outcomes_and_culling(){
+        for ccw in [false,true]{for cull in 1..=3{for outcome in 0..3{
+            let mut d=indexed_blend_fixture();let mut m=M([0;512]);
+            let front=StencilPolicy{read:255,write:255,compare:if outcome==0{1}else{8},fail:4,depth_fail:4,pass:3};
+            let back=StencilPolicy{fail:6,depth_fail:6,pass:2,..front};
+            d.pipeline_stencil=Some(front);d.pipeline_back=Some(back);d.raster_policy=RasterPolicy{front_ccw:ccw,cull};
+            d.depth_policy=DepthPolicy{compare:if outcome==1{1}else{8},write:true};
+            d.depth_bound=Some(1);d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_initialized=true;d.depth.fill(123);
+            d.stencil_enabled=true;d.stencil_initialized=true;d.stencil.fill(165);d.stencil_ref=9;
+            d.buffers[0].bytes[262..268].copy_from_slice(&[3,0,1,0,2,0]);
+            let target=d.target.unwrap();assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+            assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
+            for y in 0..32{for x in 0..32{let j=y*32+x;let inside=(4..24).contains(&x)&&(4..24).contains(&y);
+                let reversed=x+y>=27;let front=reversed==ccw;let draw=inside&&(cull==1||(cull==2&&!front)||(cull==3&&front));
+                let stencil=if !draw{165}else if outcome==2{if front{9}else{0}}else if front{166}else{90};
+                assert_eq!(d.stencil[j],stencil);assert_eq!(d.depth[j],if draw&&outcome==2{65535}else{123});
+                let color=if draw&&outcome==2{0xffff0080u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&color.to_le_bytes());
+            }}
+            let color=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
+            d.buffers[0].bytes[12]=99;assert!(!d.execute_work());
+            assert_eq!(d.buffers[1].bytes,color);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+        }}}
     }
     #[test]fn raster_policy_constructor_validation_lifetime_and_reset(){
         let mut d=indexed_blend_fixture();let mut m=M([0;512]);m.0[16..32].copy_from_slice(&PSO);
