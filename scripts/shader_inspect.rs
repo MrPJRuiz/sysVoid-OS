@@ -17,8 +17,9 @@ fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
     let first=args.next().ok_or("usage: shader-inspect [--bitcode | --eval-integer] FILE [unsigned arguments]")?;
     let raw=first=="--bitcode";
+    let records=first=="--records";
     let evaluate=first=="--eval-integer";
-    let path=if raw||evaluate{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records{args.next().ok_or("missing bitcode file")?}else{first};
     let mut inputs=Vec::new();
     if evaluate{for arg in args.by_ref(){if inputs.len()==16{return Err("too many arguments".into());}inputs.push(arg.to_str().ok_or("non-UTF8 input")?.parse::<u64>().map_err(|_|"invalid unsigned integer")?);}}
     if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --eval-integer] FILE [unsigned arguments]".into());}
@@ -31,6 +32,13 @@ fn run()->Result<(),String>{
         let result=p.run(&inputs).map_err(|e|format!("arithmetic arguments: {e:?}"))?;
         println!("integer width={} arguments={} instructions={}",p.width(),p.arguments(),p.instructions());
         println!("result={result}");return Ok(());
+    }
+    if records{
+        shader_bitstream::inspect_events(&bytes,|e|match e{
+            shader_bitstream::Event::Enter{block,parent}=>println!("enter {block} parent={parent:?}"),
+            shader_bitstream::Event::Exit{block}=>println!("exit {block}"),
+            shader_bitstream::Event::Record(r)=>println!("block={} code={} operands={:?} blob_bytes={}",r.block,r.code,r.operands,r.blob.map_or(0,|b|b.len()))
+        }).map_err(|e|format!("LLVM bitstream: {e:?}"))?;return Ok(());
     }
     if raw{return inspect_bitcode(&bytes);}
     let container=shader_container::Container::parse(&bytes).map_err(|e|format!("{e:?}"))?;
