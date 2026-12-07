@@ -162,6 +162,46 @@ fn failure_case(vs:&[u8],ps:&[u8])->bool{
     // The clear and the first covered fragment precede the overflow.
     execute(&mut d,&mut m)==REMOVED&&d.submitted==0&&unchanged(&d)&&d.buffers[0].state==RENDER_TARGET
 }
+// Public IA/OM method dispatch, with a private PSO constructor for now.
+// Descriptor and scissor are captured; upload contents are read at execution.
+fn bound_case(vs:&[u8],ps:&[u8],stale:bool)->bool{
+    let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
+    if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK{return false;}
+    d.refs[7]=1;d.refs[6]=1;d.refs[0]+=2;
+    d.buffers[1]=Buffer{size:256,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
+    let Some(span)=d.storage.plan(1,256)else{return false;};d.storage.install(1,span);
+    d.heap_kind=2;d.heap_generation=1;d.descriptors=1;
+    let device=d.address(0);let list=d.address(4);let target=d.address(5);let pso=d.address(9);
+    let heap=d.heap_base();
+    if d.call(&mut m,155,[device,target,0,heap,0])!=OK{return false;}
+    m.put(200,heap);
+    if d.call(&mut m,156,[list,1,200,0,0])!=OK||d.call(&mut m,149,[list,pso,0,0,0])!=OK||
+        d.call(&mut m,150,[list,4,0,0,0])!=OK{return false;}
+    // Offset 16, size 48, stride 16. Descriptor is not retained by reference.
+    m.put(208,d.va(1)+16);m.put(216,(16u64<<32)|48);
+    if d.call(&mut m,158,[list,0,1,208,0])!=OK{return false;}
+    for (i,v) in [2u32,3,16,16].into_iter().enumerate(){m.0[224+4*i..228+4*i].copy_from_slice(&v.to_le_bytes());}
+    if d.call(&mut m,160,[list,1,224,0,0])!=OK{return false;}
+    m.vertices(TRI);
+    let vertex=d.address(7);
+    if d.call(&mut m,133,[vertex,16,REGS as u64,48,0])!=OK||d.call(&mut m,152,[list,3,1,0,0])!=OK||!unchanged(&d){return false;}
+    m.0[208..240].fill(0xff);
+    // Update upload data after recording and before execution. All three Z
+    // values change from .25 to .5; the old descriptor/scissor must survive.
+    let mut shifted=TRI;for v in &mut shifted{v[2]=0.5;}
+    m.vertices(shifted);
+    if d.call(&mut m,133,[vertex,16,REGS as u64,48,0])!=OK{return false;}
+    if stale{
+        if d.call(&mut m,110,[vertex,0,0,0,0])!=0{return false;}
+        return execute(&mut d,&mut m)==REMOVED&&d.submitted==0&&unchanged(&d)&&d.scratch.empty();
+    }
+    if execute(&mut d,&mut m)!=OK||d.submitted!=1||!d.scratch.empty(){return false;}
+    for y in 0..32{for x in 0..32{
+        let expected=if x>=2&&y>=3&&x+y<15{0xff80ffffu32}else{BG};
+        let i=4*(y*32+x);if d.storage[0][i..i+4]!=expected.to_le_bytes(){return false;}
+    }}
+    true
+}
 pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->bool{
-    valid_case(vs,ps)&&failure_case(vs,overflow)
+    valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false)&&bound_case(vs,ps,true)
 }
