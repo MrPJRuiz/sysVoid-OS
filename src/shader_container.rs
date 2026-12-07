@@ -81,6 +81,18 @@ impl<'a> Container<'a>{
         found.ok_or(Error::MissingProgram)
     }
 }
+// Synthetic structural probe, deliberately not executable LLVM bitcode.
+pub fn qualification()->bool{
+    let mut b=[0u8;72];b[..4].copy_from_slice(b"DXBC");
+    for (at,value) in [(20,1u32),(24,72),(28,1),(32,36),(40,28),(44,0x10060),(48,7),(56,0x100),(60,16),(64,4)]{
+        b[at..at+4].copy_from_slice(&value.to_le_bytes());
+    }
+    b[36..40].copy_from_slice(b"DXIL");b[52..56].copy_from_slice(b"DXIL");b[68..72].copy_from_slice(b"BC\xc0\xde");
+    let Ok(c)=Container::parse(&b)else{return false;};
+    if c.parts().count()!=1||!c.program().is_ok_and(|p|p.encoding==Encoding::Dxil&&p.stage==1&&p.major==6&&p.payload.len()==4){return false;}
+    b[64..68].copy_from_slice(&u32::MAX.to_le_bytes());
+    Container::parse(&b).is_ok_and(|c|c.program()==Err(Error::Bitcode))
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -94,6 +106,7 @@ mod tests{
         put(&mut b,60,0x100);put(&mut b,64,16);put(&mut b,68,4);b[72..76].copy_from_slice(b"BC\xc0\xde");
         b[76..80].copy_from_slice(b"TEST");b
     }
+    #[test]fn native_structural_probe(){assert!(qualification());}
     #[test]fn inspect_without_claiming_executable(){
         let b=fixture();let c=Container::parse(&b).unwrap();
         assert_eq!(c.parts().count(),2);
