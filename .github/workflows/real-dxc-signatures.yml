@@ -73,6 +73,11 @@ jobs:
           printf '%s\n' 'float4 main(float4 pos : SV_Position) : SV_Target { return float4(pos.y,pos.x,pos.z,pos.w); }' > "$fixtures/pixel.hlsl"
           "$work/bin/dxc" -T vs_6_0 -E main -Fo "$fixtures/vertex.dxil" "$fixtures/vertex.hlsl"
           "$work/bin/dxc" -T ps_6_0 -E main -Fo "$fixtures/pixel.dxil" "$fixtures/pixel.hlsl"
+          printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { precise float a = p.x * 3.0e38f; return float4(a,p.y,p.z,p.w); }' > "$fixtures/overflow.hlsl"
+          "$work/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/overflow.dxil" "$fixtures/overflow.hlsl"
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o target/dxc-host/check-dxil-draw
+          target/dxc-host/check-dxil-draw "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil"
+          export SYSVOID_DXIL_OVERFLOW_FIXTURE="$fixtures/overflow.dxil"
           export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
           export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
           cargo fetch --locked --target x86_64-unknown-uefi
