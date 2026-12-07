@@ -21,7 +21,7 @@ fn run()->Result<(),String>{
     let [vs,ps,overflow]=args.as_slice()else{return Err("usage: check-dxil-draw VS PS OVERFLOW_PS".into());};
     let vs=read(vs)?;let ps=read(ps)?;let overflow=read(overflow)?;
     software_gpu::dxil_draw::qualification(&vs,&ps,&overflow).map_err(|e|format!("DXIL draw: {e:?}"))?;
-    println!("PASS: standard DXIL RGB24 triangle all 1024 pixels, late arithmetic rollback, fence and stage rejection");
+    println!("PASS: standard DXIL RGB24 triangle all 1024 pixels, depth/viewport/scissor, culling, owned pipeline lifetime, late arithmetic rollback, fence and stage rejection");
     Ok(())
 }
 fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1);}}
