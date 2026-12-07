@@ -339,6 +339,43 @@ pub trait ResourceMemory:UserMemory{
     fn unmap_resource(&mut self,_address:u64)->bool{false}
 }
 pub struct Objects{device:u64,fence:u64,refs:[u32;OBJECT_SLOTS],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;RESOURCE_SLOTS],storage:BackingStore,scratch:BackingStore,depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+/// Native qualification uses real object backing and generation validation,
+/// but does not create a public pipeline or expose a new guest API.
+#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
+pub fn programmed_target_qualification()->bool{
+    use crate::shader_stage::{Stage,StageProgram,FIXTURE};
+    let Ok(v)=StageProgram::compile(FIXTURE,Stage::Vertex)else{return false;};
+    let Ok(p)=StageProgram::compile(FIXTURE,Stage::Pixel)else{return false;};
+    let Ok(fail)=StageProgram::compile(crate::software_gpu::shader_draw::OVERFLOW,Stage::Pixel)else{return false;};
+    let mut d=Objects::new(48,56);
+    d.refs[0]=2;d.refs[5]=1;
+    d.buffers[0]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
+    let Some(span)=d.storage.plan(0,4096)else{return false;};d.storage.install(0,span);
+    let background=0x40201008u32;
+    for raw in d.storage[0][..4096].chunks_exact_mut(4){raw.copy_from_slice(&background.to_le_bytes());}
+    let target=Resource{slot:0,generation:1};
+    let positions=[[-0.875,0.875,0.0,1.0],[0.375,0.875,0.0,1.0],[-0.875,-0.375,0.0,1.0]];
+    let shift=[0.125,-0.125,0.0,0.0];let uniform=[0.25,0.125,0.5,0.25];
+    let unchanged=|d:&Objects|d.submitted==0&&d.storage[0][..4096].chunks_exact(4).all(|raw|raw==background.to_le_bytes());
+    if d.programmed_target(Resource{slot:0,generation:2},&v,&p,positions,shift,uniform)||!unchanged(&d){return false;}
+    if d.programmed_target(target,&v,&fail,positions,shift,[f32::MAX,0.0,0.0,0.0])||!unchanged(&d){return false;}
+    d.buffers[0].state=COPY_SOURCE;
+    if d.programmed_target(target,&v,&p,positions,shift,uniform)||!unchanged(&d){return false;}
+    d.buffers[0].state=RENDER_TARGET;
+    if !d.programmed_target(target,&v,&p,positions,shift,uniform)||d.submitted!=1{return false;}
+    for y in 0..32{for x in 0..32{
+        let expected=if x>=4&&y>=4&&x+y<=27{
+            let r=((x+8)*255+16)/32;let g=((y+4)*255+16)/32;
+            r.min(255)as u32|((g.min(255)as u32)<<8)|(128<<16)|(64<<24)
+        }else{background};
+        let i=4*(y*32+x);if d.storage[0][i..i+4]!=expected.to_le_bytes(){return false;}
+    }}
+    d.storage.release(0);d.refs[5]=0;d.buffers[0].size=0;
+    !d.programmed_target(target,&v,&p,positions,shift,uniform)&&d.submitted==1&&d.storage.get(0).is_empty()
+}
+#[cfg(all(test,shader_draw_host))]
+#[test]
+fn private_programmed_target_qualification(){assert!(programmed_target_qualification());}
 impl Objects{
     pub fn new(device:u64,fence:u64)->Self{let mut storage=BackingStore::new();
         // Older hosted fixtures directly construct metadata and intentionally
@@ -358,6 +395,26 @@ impl Objects{
             *pixel=u32::from_le_bytes(raw.try_into().unwrap());
         }
         true
+    }
+    /// Supervisor-only programmed draw bridge. No guest syscall or public
+    /// pipeline descriptor can reach it. Validate the captured resource
+    /// generation before accessing its backing; publish only after success.
+    #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
+    fn programmed_target(&mut self,target:Resource,vertex:&crate::shader_stage::StageProgram,
+        pixel:&crate::shader_stage::StageProgram,positions:[[f32;4];3],
+        vertex_uniform:[f32;4],pixel_uniform:[f32;4])->bool{
+        if self.removed||self.open||self.count!=0||!self.current(target){return false;}
+        let b=self.buffers[target.slot];
+        if !b.texture||!b.rt_allowed||b.width!=32||b.height!=32||b.format!=28||
+            b.size!=4096||b.heap!=1||b.state!=RENDER_TARGET||b.mapped!=0||b.maps!=0{return false;}
+        let bytes=self.storage.get(target.slot);
+        if bytes.len()<4096{return false;}
+        let Some(next)=self.submitted.checked_add(1)else{return false;};
+        let mut pixels=[0u32;1024];
+        for (p,raw) in pixels.iter_mut().zip(bytes[..4096].chunks_exact(4)){*p=u32::from_le_bytes(raw.try_into().unwrap());}
+        if crate::software_gpu::shader_draw::raster_programmed(&mut pixels,vertex,pixel,positions,vertex_uniform,pixel_uniform,true).is_err(){return false;}
+        for (raw,p) in self.storage.get_mut(target.slot)[..4096].chunks_exact_mut(4).zip(pixels){raw.copy_from_slice(&p.to_le_bytes());}
+        self.submitted=next;true
     }
     pub fn clear(&mut self,mem:&mut impl ResourceMemory)->bool{
         if !self.release_maps(mem){return false;}*self=Self::new(self.device,self.fence);true
