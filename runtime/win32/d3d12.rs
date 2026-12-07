@@ -354,6 +354,8 @@ depth_texture:
     .quad buffer_table
 dsv_heap:
     .quad heap_table
+buffer3:
+    .quad buffer_table
 device_table:
     .quad query
     .quad addref
