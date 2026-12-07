@@ -94,7 +94,7 @@ impl<'a> Session<'a>{
         Ok(())
     }
 }
-pub(super) fn qualification()->bool{
+pub(super) fn qualification(out_frame:&mut[u32;1024])->bool{
     use super::Buffer;
     use crate::shader_stage::FIXTURE;
     let mut d=Objects::new(48,56);d.refs[0]=2;d.refs[5]=1;
@@ -128,7 +128,8 @@ pub(super) fn qualification()->bool{
     }}
     if s.begin(target).is_err()||s.record(Work::Clear(0)).is_err()||s.close().is_err(){return false;}
     s.objects.buffers[0].generation+=1;
-    s.execute()==Err(Error::Target)&&s.objects.submitted==1
+    if s.execute()!=Err(Error::Target)||s.objects.submitted!=1{return false;}
+    *out_frame=out;true
 }
 #[cfg(test)]
-#[test]fn recorded_programmable_pipeline_transactions(){assert!(qualification());}
+#[test]fn recorded_programmable_pipeline_transactions(){let mut frame=[0;1024];assert!(qualification(&mut frame));assert_eq!(frame[0],0x40201008);}
