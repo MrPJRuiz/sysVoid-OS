@@ -10,6 +10,9 @@ pub mod clipping;
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
 #[path="software_shader_draw.rs"]
 pub mod shader_draw;
+#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+#[path="software_dxil_draw.rs"]
+pub mod dxil_draw;
 pub const SIDE:usize=32;
 pub const PIXELS:usize=SIDE*SIDE;
 const SLOTS:usize=4;
