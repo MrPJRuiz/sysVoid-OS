@@ -42,3 +42,10 @@ jobs:
           work="$RUNNER_TEMP/sysvoid-dxc/compiler"
           export LD_LIBRARY_PATH="$work/lib"
           python3 scripts/check_dxc_signatures.py --dxc "$work/bin/dxc" --inspector target/dxc-host/shader-inspect
+      - name: Inventory actual DXIL module metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/sysvoid-dxc/compiler"
+          export LD_LIBRARY_PATH="$work/lib"
+          python3 scripts/check_dxc_signatures.py --dxc "$work/bin/dxc" --inspector target/dxc-host/shader-inspect --metadata
