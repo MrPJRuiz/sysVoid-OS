@@ -1,10 +1,12 @@
 //! Restricted, side-effect-free LLVM arithmetic evaluator.
 //! This is not a shader runtime: exactly one bounded scalar or fixed-vector
-//! function, no globals, calls, memory, loops, attributes or flags.
+//! function, no globals, calls, memory, attributes or flags.
 use crate::{shader_bitstream::{self,Event},shader_types::{self,Kind}};
 const VALUES:usize=256;
 const OPS:usize=128;
 const BLOCKS:usize=16;
+const MAX_BLOCK_VISITS:usize=4096;
+const MAX_EXECUTED_OPS:usize=65536;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Term{Missing,Return(usize),Jump(usize),Branch{condition:usize,yes:usize,no:usize}}
 #[derive(Clone,Copy)]
@@ -57,18 +59,25 @@ impl Program{
             values[1+self.args+i]=self.constants[i];
         }
         let mut current=0;let mut previous=None;
-        for _ in 0..self.block_count{
+        let mut fuel=MAX_EXECUTED_OPS;
+        for _ in 0..MAX_BLOCK_VISITS{
             let block=*self.blocks.get(current).filter(|_|current<self.block_count).ok_or(Error::Shape)?;
-            for i in block.start..block.end{
+            let cost=block.end-block.start+1;fuel=fuel.checked_sub(cost).ok_or(Error::Budget)?;
+            // Snapshot incoming phi values before committing any phi output.
+            let mut pending=[[0u64;MAX_LANES];OPS];let mut first=block.start;
+            while first<block.end{
+                let Op::Phi(incoming)=self.ops[first].op else{break;};
+                let pred:usize=previous.ok_or(Error::Shape)?;
+                let id=usize::from(incoming[pred]);if id==0{return Err(Error::Reference);}
+                pending[first]=values[id];first+=1;
+            }
+            values[base+block.start..base+first].copy_from_slice(&pending[block.start..first]);
+            for i in first..block.end{
             let inst=&self.ops[i];
             let shape=self.shape(base+i).ok_or(Error::Shape)?;
             let a=values[inst.left];let b=values[inst.right];let mut result=[0;MAX_LANES];
             match inst.op{
-                Op::Phi(incoming)=>{
-                    let pred:usize=previous.ok_or(Error::Shape)?;
-                    let id=usize::from(incoming[pred]);if id==0{return Err(Error::Reference);}
-                    result=values[id];
-                },
+                Op::Phi(_)=>return Err(Error::Shape),
                 Op::Extract=>{
                     let n=usize::try_from(b[0]).map_err(|_|Error::Arguments)?;
                     if n>=self.shape(inst.left).ok_or(Error::Shape)?.lanes{return Err(Error::Arguments);}
@@ -144,12 +153,12 @@ impl State{
         let next=1+self.p.args+self.p.constant_count+self.p.count;
         let id=next.checked_sub(usize::try_from(delta).map_err(|_|Error::Reference)?).ok_or(Error::Reference)?;
         if id==0||id>=next{return Err(Error::Reference);}
-        if !self.available(id,self.current){return Err(Error::Reference);}Ok(id)
+        Ok(id)
     }
     fn available(&self,id:usize,block:usize)->bool{
         id<1+self.p.args+self.p.constant_count||self.dominators[block]&(1u16<<self.owners[id])!=0
     }
-    fn edge(&mut self,to:usize){self.reachable[to]=true;self.predecessors[to]|=1u16<<self.current;}
+    fn edge(&mut self,to:usize){self.predecessors[to]|=1u16<<self.current;}
     fn phi(&mut self,operands:&[u64])->Result<(),Error>{
         if self.current==0||self.p.count!=self.phi_end{return Err(Error::Shape);}
         let (&type_id,pairs)=operands.split_first().ok_or(Error::Shape)?;
@@ -159,32 +168,25 @@ impl State{
         let mut incoming=[0u16;BLOCKS];let mut seen=0u16;
         for pair in pairs.chunks_exact(2){
             let pred=usize::try_from(pair[1]).map_err(|_|Error::Reference)?;
-            if pred>=self.current||self.predecessors[self.current]&(1u16<<pred)==0||seen&(1u16<<pred)!=0{return Err(Error::Reference);}
-            // LLVM relative phi operands use sign-rotated deltas. Forward
-            // references and self references require loop support and are refused.
-            if pair[0]&1!=0{return Err(Error::Unsupported);}
+            if pred>=self.p.block_count||seen&(1u16<<pred)!=0{return Err(Error::Reference);}
             let delta=usize::try_from(pair[0]>>1).map_err(|_|Error::Reference)?;
-            let id=next.checked_sub(delta).filter(|&id|id>0&&id<next).ok_or(Error::Reference)?;
-            if !self.available(id,pred)||self.p.shape(id)!=Some(shape){return Err(Error::Reference);}
+            let id=if pair[0]&1==0{next.checked_sub(delta)}else{next.checked_add(delta)}.filter(|&id|id>0&&id<VALUES).ok_or(Error::Reference)?;
             incoming[pred]=id as u16;seen|=1u16<<pred;
         }
-        if seen!=self.predecessors[self.current]{return Err(Error::Shape);}
         self.emit(Instruction{op:Op::Phi(incoming),left:0,right:0},shape)?;self.phi_end=self.p.count;Ok(())
     }
     fn target(&self,id:u64)->Result<usize,Error>{
         let to=usize::try_from(id).map_err(|_|Error::Reference)?;
-        if to<=self.current||to>=self.p.block_count{return Err(Error::Unsupported);}Ok(to)
+        if to==0||to>=self.p.block_count{return Err(Error::Unsupported);}Ok(to)
     }
     fn terminate(&mut self,term:Term)->Result<(),Error>{
-        if self.current>=self.p.block_count||!self.reachable[self.current]{return Err(Error::Shape);}
+        if self.current>=self.p.block_count{return Err(Error::Shape);}
         self.p.blocks[self.current].end=self.p.count;self.p.blocks[self.current].term=term;
         match term{Term::Jump(to)=>self.edge(to),Term::Branch{yes,no,..}=>{if yes==no{return Err(Error::Unsupported);}self.edge(yes);self.edge(no);},_=>{}}
         self.current+=1;
         if self.current==self.p.block_count{self.returned=true;}else{
             self.p.blocks[self.current].start=self.p.count;self.phi_end=self.p.count;
-            let pred=self.predecessors[self.current];let mut dom=u16::MAX;
-            for i in 0..self.current{if pred&(1u16<<i)!=0{dom&=self.dominators[i];}}
-            self.dominators[self.current]=if pred==0{0}else{dom|(1u16<<self.current)};
+
         }
         Ok(())
     }
@@ -316,9 +318,40 @@ impl State{
             }
         }Ok(())
     }
-    fn finish(self)->Result<Program,Error>{
+    fn finish(mut self)->Result<Program,Error>{
         if self.version.is_none()||!self.function||!self.entered||self.body||!self.returned||self.current!=self.p.block_count{return Err(Error::Shape);}
-        Ok(self.p)
+        self.validate_cfg()?;Ok(self.p)
+    }
+    fn validate_cfg(&mut self)->Result<(),Error>{
+        let n=self.p.block_count;let all=((1u32<<n)-1)as u16;let base=1+self.p.args+self.p.constant_count;let end=base+self.p.count;
+        let mut reachable=1u16;
+        for _ in 0..n{for b in 1..n{if self.predecessors[b]&reachable!=0{reachable|=1u16<<b;}}}
+        if reachable!=all||self.predecessors[0]!=0{return Err(Error::Shape);}
+        self.dominators=[all;BLOCKS];self.dominators[0]=1;
+        for _ in 0..n*n{
+            let mut changed=false;
+            for b in 1..n{let mut dom=all;for pred in 0..n{if self.predecessors[b]&(1u16<<pred)!=0{dom&=self.dominators[pred];}}
+                dom|=1u16<<b;if self.dominators[b]!=dom{self.dominators[b]=dom;changed=true;}}
+            if !changed{break;}
+        }
+        for b in 0..n{
+            let block=self.p.blocks[b];
+            for i in block.start..block.end{
+                let inst=self.p.ops[i];let next=base+i;
+                if let Op::Phi(incoming)=inst.op{
+                    let mut seen=0u16;for (pred,&id) in incoming.iter().enumerate(){if id==0{continue;}let id=usize::from(id);seen|=1u16<<pred;
+                        if id>=end||self.p.shape(id)!=self.p.shape(next)||!self.available(id,pred){return Err(Error::Reference);}}
+                    if seen!=self.predecessors[b]{return Err(Error::Shape);}
+                }else{
+                    let check=|id:usize|id>0&&id<next&&self.available(id,b);
+                    if !check(inst.left)||!check(inst.right){return Err(Error::Reference);}
+                    if let Op::Insert(id)|Op::Select(id)=inst.op{if !check(id){return Err(Error::Reference);}}
+                }
+            }
+            let check=|id:usize|id>0&&id<base+block.end&&self.available(id,b);
+            match block.term{Term::Return(id)=>{if !check(id){return Err(Error::Reference);}},Term::Branch{condition,..}=>{if !check(condition){return Err(Error::Reference);}},Term::Jump(_)=>{},Term::Missing=>return Err(Error::Shape)}
+        }
+        Ok(())
     }
 }
 /// Accept only the explicitly supported pure-function subset. Decode the
@@ -435,10 +468,10 @@ mod tests{
         s.p.shapes[1]=Some(Shape{width:1,float:false,lanes:1});
         for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[3]),
             rec(12,11,&[1,2,2]),rec(12,2,&[1,1,0]),rec(12,10,&[1])]{s.event(e).unwrap();}
-        assert_eq!(s.event(rec(12,10,&[1])),Err(Error::Reference));
+        s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();assert!(matches!(s.finish(),Err(Error::Reference)));
         let mut s=State::new(32,1);
         for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[3]),rec(12,11,&[2])]{s.event(e).unwrap();}
-        assert_eq!(s.event(rec(12,10,&[1])),Err(Error::Shape));
+        s.event(rec(12,10,&[1])).unwrap();s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();assert!(matches!(s.finish(),Err(Error::Shape)));
     }
     fn diamond()->State{
         let mut s=State::new(32,3);s.p.shapes[1]=Some(Shape{width:1,float:false,lanes:1});
@@ -452,10 +485,20 @@ mod tests{
         s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();
         let p=s.finish().unwrap();assert_eq!(p.run(&[1,8,3]),Ok(11));assert_eq!(p.run(&[0,8,3]),Ok(5));
         for bad in [&[0,4,1][..],&[0,4,1,2,1],&[0,2,1,4,2],&[0,4,0,2,2],&[0,1,1,2,2]]{
-            assert!(diamond().event(rec(12,16,bad)).is_err());
+            let mut s=diamond();if s.event(rec(12,16,bad)).is_ok(){s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();assert!(s.finish().is_err());}
         }
         let mut s=diamond();s.event(rec(12,2,&[4,3,0])).unwrap();
         assert!(s.event(rec(12,16,&[0,6,1,4,2])).is_err());
+    }
+    #[test]fn loop_phi_carries_value_and_fuel_limits_nontermination(){
+        let mut s=State::new(32,2);s.types[0]=Some(Shape{width:32,float:false,lanes:1});
+        for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[3]),
+            rec(12,11,&[1]),rec(12,16,&[0,4,0,3,1]),rec(12,2,&[1,2,0]),rec(12,28,&[1,4,36]),
+            rec(12,11,&[1,2,1]),rec(12,10,&[2]),Event::Exit{block:12}]{s.event(e).unwrap();}
+        let p=s.finish().unwrap();assert_eq!(p.run(&[5,2]),Ok(7));
+        assert_eq!(p.run(&[5,0]),Ok(5));
+        let mut s=State::new(32,1);for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[2]),rec(12,11,&[1]),rec(12,11,&[1]),Event::Exit{block:12}]{s.event(e).unwrap();}
+        assert_eq!(s.finish().unwrap().run(&[1]),Err(Error::Budget));
     }
     #[test]fn refuses_unsafe_or_unknown_instruction_shapes(){
         for a in [&[2,1,0,1][..],&[2,1,3],&[2,1,7],&[0,1,0],&[3,1,0]]{
