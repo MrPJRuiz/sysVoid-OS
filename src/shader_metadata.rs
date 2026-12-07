@@ -1,0 +1,169 @@
+//! Restricted legacy DXIL module metadata graph reader.
+//! LLVM bitcode metadata records 1/2/3 allocate IDs; NAME/NAMED_NODE
+//! and KIND records do not. Node operands are one-based (zero is null);
+//! named-node operands are zero-based. Unknown encodings are refused.
+//! No LLVM value/type resolution or shader execution is claimed.
+use crate::shader_bitstream::{self,Event,Record};
+const MAX_NODES:usize=256;
+const MAX_FIELDS:usize=32;
+const MAX_STRING:usize=128;
+const MAX_NAMES:usize=32;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Error{Bitstream(shader_bitstream::Error),Budget,Structure,Encoding,Reference,Missing,Stage}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Item{String,Value,Node}
+#[derive(Clone,Copy)]
+struct Entry{kind:Item,fields:[u64;MAX_STRING],len:usize}
+const EMPTY:Entry=Entry{kind:Item::Node,fields:[0;MAX_STRING],len:0};
+impl Entry{
+    fn new(kind:Item,fields:&[u64])->Result<Self,Error>{
+        if fields.len()>MAX_STRING{return Err(Error::Budget);}
+        let mut e=EMPTY;e.kind=kind;e.len=fields.len();e.fields[..e.len].copy_from_slice(fields);Ok(e)
+    }
+    fn fields(&self)->&[u64]{&self.fields[..self.len]}
+    fn is_text(&self,text:&[u8])->bool{
+        self.kind==Item::String&&self.len==text.len()&&self.fields().iter().zip(text).all(|(&a,&b)|a==u64::from(b))
+    }
+}
+#[derive(Clone,Copy)]
+struct Named{name:Entry,refs:[u64;MAX_FIELDS],len:usize}
+const EMPTY_NAME:Named=Named{name:EMPTY,refs:[0;MAX_FIELDS],len:0};
+struct Graph{
+    items:[Entry;MAX_NODES],count:usize,names:[Named;MAX_NAMES],name_count:usize,
+    pending:Option<Entry>,active:bool,seen:bool,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Summary{
+    pub nodes:usize,pub named_nodes:usize,pub stage:u16,
+    pub entry_name:[u8;MAX_STRING],pub entry_name_len:usize,
+    pub function_type_id:u64,pub function_value_id:u64,
+    pub model_major_value_id:u64,pub model_minor_value_id:u64,
+}
+impl Summary{
+    pub fn entry_name(&self)->&str{core::str::from_utf8(&self.entry_name[..self.entry_name_len]).unwrap_or("")}
+}
+impl Graph{
+    fn new()->Self{Self{items:[EMPTY;MAX_NODES],count:0,names:[EMPTY_NAME;MAX_NAMES],name_count:0,pending:None,active:false,seen:false}}
+    fn event(&mut self,event:Event<'_>)->Result<(),Error>{
+        match event{
+            Event::Enter{block:15,parent:Some(8)}=>{
+                if self.seen||self.active{return Err(Error::Structure);}
+                self.active=true;self.seen=true;
+            }
+            Event::Enter{..} if self.active=>return Err(Error::Structure),
+            Event::Exit{block:15} if self.active=>{
+                if self.pending.is_some(){return Err(Error::Structure);}
+                self.active=false;
+            }
+            Event::Record(r) if self.active&&r.block==15=>self.record(r)?,
+            _=>{}
+        }
+        Ok(())
+    }
+    fn record(&mut self,r:Record<'_>)->Result<(),Error>{
+        if r.blob.is_some(){return Err(Error::Encoding);}
+        if self.pending.is_some()&&r.code!=10{return Err(Error::Structure);}
+        let f=r.operands;
+        let text_ok=|s:&[u64]|!s.is_empty()&&s.len()<=MAX_STRING&&s.iter().all(|&c|(32..=126).contains(&c));
+        let kind=match r.code{
+            1 if text_ok(f)=>Item::String,
+            2 if f.len()==2=>Item::Value,
+            3 if f.len()<=MAX_FIELDS=>Item::Node,
+            4 if text_ok(f)=>{
+                let e=Entry::new(Item::String,f)?;
+                if self.names[..self.name_count].iter().any(|n|n.name.fields()==f){return Err(Error::Structure);}
+                self.pending=Some(e);return Ok(());
+            }
+            10=>{
+                let name=self.pending.take().ok_or(Error::Structure)?;
+                if self.name_count>=MAX_NAMES||f.len()>MAX_FIELDS{return Err(Error::Budget);}
+                let mut n=EMPTY_NAME;n.name=name;n.len=f.len();n.refs[..n.len].copy_from_slice(f);
+                self.names[self.name_count]=n;self.name_count+=1;return Ok(());
+            }
+            6 if f.len()>=2&&text_ok(&f[1..])=>return Ok(()),
+            _=>return Err(Error::Encoding),
+        };
+        if self.count>=MAX_NODES{return Err(Error::Budget);}
+        self.items[self.count]=Entry::new(kind,f)?;self.count+=1;Ok(())
+    }
+    fn item(&self,id:u64,kind:Item)->Result<&Entry,Error>{
+        let id=usize::try_from(id).map_err(|_|Error::Reference)?;
+        let e=self.items[..self.count].get(id).ok_or(Error::Reference)?;
+        if e.kind!=kind{return Err(Error::Reference);}
+        Ok(e)
+    }
+    fn operand(&self,id:u64,kind:Item)->Result<&Entry,Error>{self.item(id.checked_sub(1).ok_or(Error::Reference)?,kind)}
+    fn named(&self,name:&[u8])->Result<&Entry,Error>{
+        let n=self.names[..self.name_count].iter().find(|n|n.name.is_text(name)).ok_or(Error::Missing)?;
+        if n.len!=1{return Err(Error::Structure);}
+        self.item(n.refs[0],Item::Node)
+    }
+    fn finish(&self,stage:u16)->Result<Summary,Error>{
+        if self.active||self.pending.is_some()||!self.seen{return Err(Error::Structure);}
+        for e in &self.items[..self.count]{
+            if e.kind==Item::Node&&e.fields().iter().any(|&v|v>self.count as u64){return Err(Error::Reference);}
+        }
+        for n in &self.names[..self.name_count]{
+            for &id in &n.refs[..n.len]{self.item(id,Item::Node)?;}
+        }
+        let model=self.named(b"dx.shaderModel")?;
+        let [kind,major,minor]=model.fields()else{return Err(Error::Structure);};
+        let kind=self.operand(*kind,Item::String)?;
+        if !(stage==1&&kind.is_text(b"vs")||stage==0&&kind.is_text(b"ps")){return Err(Error::Stage);}
+        let major=self.operand(*major,Item::Value)?;let minor=self.operand(*minor,Item::Value)?;
+        let entry=self.named(b"dx.entryPoints")?;
+        let [function,name,signatures,resources,properties]=entry.fields()else{return Err(Error::Structure);};
+        let function=self.operand(*function,Item::Value)?;
+        let name=self.operand(*name,Item::String)?;
+        if !name.fields().iter().all(|&c|matches!(c,48..=57|65..=90|97..=122|95))||matches!(name.fields()[0],48..=57){return Err(Error::Structure);}
+        self.operand(*signatures,Item::Node)?;
+        for &id in [resources,properties]{if id!=0{self.operand(id,Item::Node)?;}}
+        let mut entry_name=[0;MAX_STRING];
+        for (out,&c) in entry_name.iter_mut().zip(name.fields()){*out=c as u8;}
+        Ok(Summary{nodes:self.count,named_nodes:self.name_count,stage,entry_name,entry_name_len:name.len,
+            function_type_id:function.fields[0],function_value_id:function.fields[1],
+            model_major_value_id:major.fields[1],model_minor_value_id:minor.fields[1]})
+    }
+}
+pub fn inspect(bytes:&[u8],stage:u16)->Result<Summary,Error>{
+    let mut graph=Graph::new();let mut failure=None;
+    shader_bitstream::inspect_events(bytes,|e|{
+        if failure.is_none(){if let Err(err)=graph.event(e){failure=Some(err);}}
+    }).map_err(Error::Bitstream)?;
+    if let Some(e)=failure{return Err(e);}
+    graph.finish(stage)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn record(g:&mut Graph,code:u64,operands:&[u64])->Result<(),Error>{g.record(Record{block:15,code,operands,blob:None})}
+    fn fixture()->Graph{
+        let mut g=Graph::new();g.event(Event::Enter{block:15,parent:Some(8)}).unwrap();
+        for (code,f) in [(1,&[118,115][..]),(2,&[4,6]),(2,&[4,4]),(3,&[1,2,3]),(2,&[2,0]),(1,&[109,97,105,110]),(3,&[0,0,0]),(3,&[5,6,7,0,0])]{
+            record(&mut g,code,f).unwrap();
+        }
+        for (name,id) in [(b"dx.shaderModel".as_slice(),3),(b"dx.entryPoints".as_slice(),7)]{
+            let f:Vec<u64>=name.iter().map(|&b|u64::from(b)).collect();
+            record(&mut g,4,&f).unwrap();record(&mut g,10,&[id]).unwrap();
+        }
+        g.event(Event::Exit{block:15}).unwrap();g
+    }
+    #[test]fn resolves_named_nodes_and_stage(){
+        let g=fixture();let s=g.finish(1).unwrap();assert_eq!(s.entry_name(),"main");
+        assert_eq!((s.nodes,s.named_nodes,s.function_type_id,s.function_value_id),(8,2,2,0));
+        assert_eq!(g.finish(0),Err(Error::Stage));
+    }
+    #[test]fn refuses_bad_references_and_shapes(){
+        let mut g=fixture();g.items[7].fields[0]=0;assert_eq!(g.finish(1),Err(Error::Reference));
+        let mut g=fixture();g.items[7].fields[2]=99;assert_eq!(g.finish(1),Err(Error::Reference));
+        let mut g=fixture();g.names[1].refs[0]=6;assert_eq!(g.finish(1),Err(Error::Structure));
+        let mut g=fixture();g.names[0].refs[0]=0;assert_eq!(g.finish(1),Err(Error::Reference));
+        let mut g=fixture();g.items[7].fields[1]=5;assert_eq!(g.finish(1),Err(Error::Reference));
+    }
+    #[test]fn rejects_unknown_and_unpaired_records(){
+        let mut g=Graph::new();assert_eq!(record(&mut g,35,&[]),Err(Error::Encoding));
+        assert_eq!(record(&mut g,10,&[1]),Err(Error::Structure));
+        record(&mut g,4,&[120]).unwrap();assert_eq!(record(&mut g,1,&[120]),Err(Error::Structure));
+    }
+}
