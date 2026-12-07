@@ -325,6 +325,31 @@ fn bound_case(vs:&[u8],ps:&[u8],stale:bool,root:Option<&[u8]>)->bool{
     }}
     true
 }
+fn device_case()->bool{
+    let mut d=Objects::new(OBJECT_BASE,OBJECT_BASE+8);
+    let mut peer=Objects::new(OBJECT_BASE,OBJECT_BASE+8);
+    let mut m=Memory([0;SIZE]);
+    m.0[16..32].copy_from_slice(&DEVICE);
+    m.put(OUT,123);
+    let out=OUT as u64;
+    if d.call(&mut m,95,[0,0xc000,16,out,0])!=0x887a0004||m.0[OUT..OUT+8]!=[0;8]||d.refs[0]!=0{return false;}
+    if d.call(&mut m,95,[1,0xb000,16,out,0])!=0x887a0004||d.refs[0]!=0{return false;}
+    if d.call(&mut m,95,[0,0,16,out,0])!=INVALID||d.refs[0]!=0{return false;}
+    if d.call(&mut m,95,[0,0xb000,SIZE as u64,out,0])!=POINTER||d.refs[0]!=0{return false;}
+    if d.call(&mut m,95,[0,0xb000,16,OBJECT_BASE,0])!=POINTER||d.refs[0]!=0{return false;}
+    m.0[16..32].copy_from_slice(&PSO);
+    if d.call(&mut m,95,[0,0xb000,16,out,0])!=NO_INTERFACE||d.refs[0]!=0{return false;}
+    m.0[16..32].copy_from_slice(&DEVICE);
+    if d.call(&mut m,95,[0,0xb000,16,0,0])!=1||d.refs[0]!=0{return false;}
+    for count in [1,2]{
+        if d.call(&mut m,95,[0,0xb000,16,out,0])!=OK||d.refs[0]!=count||
+            m.0[OUT..OUT+8]!=OBJECT_BASE.to_le_bytes(){return false;}
+    }
+    if peer.call(&mut m,109,[OBJECT_BASE,0,0,0,0])!=0||peer.refs[0]!=0{return false;}
+    if d.call(&mut m,110,[OBJECT_BASE,0,0,0,0])!=1||d.call(&mut m,110,[OBJECT_BASE,0,0,0,0])!=0{return false;}
+    d.removed=true;
+    d.call(&mut m,95,[0,0xb000,16,out,0])==REMOVED&&d.refs[0]==0&&m.0[OUT..OUT+8]==[0;8]
+}
 pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],root11:&[u8])->bool{
-    empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
+    device_case()&&empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
 }
