@@ -11,6 +11,14 @@ impl Device{
         if fence<=self.completed{return Err(Error::Fence);}
         let i=self.index(target)?;
         if self.front()==Some(target)||self.resources[i].state!=Some(State::RenderTarget){return Err(Error::State);}
+        let mut scratch=self.resources[i].pixels;
+        raster_programmed(&mut scratch,vertex,pixel,positions,vertex_uniform,pixel_uniform,false)?;
+        self.resources[i].pixels=scratch;self.completed=fence;Ok(())
+    }
+}
+/// Internal shared raster operation; callers own scratch and commit policy.
+pub(crate) fn raster_programmed(scratch:&mut[u32;PIXELS],vertex:&StageProgram,pixel:&StageProgram,
+    positions:[[f32;4];3],vertex_uniform:[f32;4],pixel_uniform:[f32;4],rgba:bool)->Result<()>{
         // A draw is bounded by 3 vertex invocations and 1024 pixel invocations;
         // only single-block, <=128-instruction stage programs are accepted.
         if vertex.stage()!=Stage::Vertex||pixel.stage()!=Stage::Pixel||
@@ -25,22 +33,20 @@ impl Device{
             *out=Vertex{x:sx as u8,y:sy as u8};
         }
         let a=area(vertices);if a==0{return Err(Error::Invalid);}
-        let mut scratch=self.resources[i].pixels;
         for y in 0..SIDE{for x in 0..SIDE{
             let (px,py)=(2*x as i32+1,2*y as i32+1);
             if [(vertices[0],vertices[1]),(vertices[1],vertices[2]),(vertices[2],vertices[0])].iter().all(|&(a0,b)|{
                 let e=edge(a0,b,px,py);if a>0{e>=0}else{e<=0}
             }){
-                let [r,g,b,_]=pixel.pixel_rgba8(&[[x as f32/32.0,y as f32/32.0,0.0,0.0],pixel_uniform]).map_err(|_|Error::Invalid)?;
-                scratch[y*SIDE+x]=u32::from(r)|(u32::from(g)<<8)|(u32::from(b)<<16);
+                let [r,g,b,alpha]=pixel.pixel_rgba8(&[[x as f32/32.0,y as f32/32.0,0.0,0.0],pixel_uniform]).map_err(|_|Error::Invalid)?;
+                scratch[y*SIDE+x]=u32::from(r)|(u32::from(g)<<8)|(u32::from(b)<<16)|if rgba{u32::from(alpha)<<24}else{0};
             }
         }}
-        self.resources[i].pixels=scratch;self.completed=fence;Ok(())
-    }
+        Ok(())
 }
 // Original float4 multiply followed by add-to-self fixture. A large uniform
 // causes a nonfinite result only in later covered pixels.
-const OVERFLOW:&[u8]=&[66,67,192,222,33,12,0,0,15,0,0,0,11,130,32,17,3,0,0,0,4,0,0,0,11,130,97,3,48,70,32,128,85,4,16,4,1,0,0,0,67,6,1,0,194,48,0,0,4,0,0,0,11,130,96,194,32,4,194,132,33,8,128,41,65,0,0,0,0,0,0,0];
+pub(crate) const OVERFLOW:&[u8]=&[66,67,192,222,33,12,0,0,15,0,0,0,11,130,32,17,3,0,0,0,4,0,0,0,11,130,97,3,48,70,32,128,85,4,16,4,1,0,0,0,67,6,1,0,194,48,0,0,4,0,0,0,11,130,96,194,32,4,194,132,33,8,128,41,65,0,0,0,0,0,0,0];
 pub fn qualification()->Result<[u32;PIXELS]>{
     use super::Command;
     let vertex=StageProgram::compile(crate::shader_stage::FIXTURE,Stage::Vertex).map_err(|_|Error::Invalid)?;
