@@ -192,11 +192,12 @@ struct Body<'a,'t>{
     state:&'a mut State<'t>,io:StageIo,active:bool,seen:bool,declared:bool,
     local:bool,local_seen:bool,ty:Option<u16>,calls:usize,returned:bool,
     outputs:[u8;4],written:u8,ops:[FloatOp;32],op_count:usize,
+    precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
 }
 impl<'a,'t> Body<'a,'t>{
-    fn new(state:&'a mut State<'t>,io:StageIo)->Self{
+    fn new(state:&'a mut State<'t>,io:StageIo,precise:Option<shader_metadata::Precise>)->Self{
         Self{state,io,active:false,seen:false,declared:false,local:false,local_seen:false,
-            ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0}
+            ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
     }
     fn relative(&self,distance:u64)->Result<Value,Error>{
         if distance==0{return Err(Error::Reference);}
@@ -215,7 +216,7 @@ impl<'a,'t> Body<'a,'t>{
                 self.seen=true;self.active=true;
             }
             Event::Exit{block:12} if self.active=>{
-                if !self.returned||self.local{return Err(Error::Structure);}
+                if !self.returned||self.local||self.attachment{return Err(Error::Structure);}
                 self.active=false;
             }
             Event::Enter{block:11,parent:Some(12)} if self.active=>{
@@ -223,10 +224,16 @@ impl<'a,'t> Body<'a,'t>{
                 self.local_seen=true;self.local=true;
             }
             Event::Exit{block:11} if self.local=>self.local=false,
+            Event::Enter{block:16,parent:Some(12)} if self.active=>{
+                if !self.returned||self.local||self.attachment_seen||self.precise.is_none(){return Err(Error::Unsupported);}
+                self.attachment=true;self.attachment_seen=true;
+            }
+            Event::Exit{block:16} if self.attachment=>self.attachment=false,
             Event::Enter{..} if self.active=>return Err(Error::Unsupported),
             Event::Record(r) if self.active=>{
                 if r.blob.is_some(){return Err(Error::Unsupported);}
-                if self.local&&r.block==11{self.constant(r)?;}
+                if self.attachment&&r.block==16{self.attach(r)?;}
+                else if self.local&&r.block==11{self.constant(r)?;}
                 else if r.block==12&&!self.local{self.instruction(r)?;}
                 else{return Err(Error::Structure);}
             }
@@ -266,6 +273,14 @@ impl<'a,'t> Body<'a,'t>{
     fn float_ref(&self,distance:u64)->Result<u8,Error>{
         match self.relative(distance)?{Value::Lane(i)|Value::FloatExpr(i)=>Ok(i),_=>Err(Error::Type)}
     }
+    fn attach(&mut self,r:Record<'_>)->Result<(),Error>{
+        let [instruction,kind,node]=r.operands else{return Err(Error::Unsupported);};
+        let p=self.precise.ok_or(Error::Unsupported)?;
+        if r.code!=11||*kind!=p.kind||*node!=p.node||*instruction>=self.instructions as u64||*instruction>=64{return Err(Error::Unsupported);}
+        let mask=1u64<<instruction;
+        if self.attached&mask!=0{return Err(Error::Structure);}
+        self.attached|=mask;Ok(())
+    }
     fn instruction(&mut self,r:Record<'_>)->Result<(),Error>{
         let a=r.operands;
         if self.returned{return Err(Error::Structure);}
@@ -273,6 +288,7 @@ impl<'a,'t> Body<'a,'t>{
             if r.code!=1||a!=[1]{return Err(Error::Unsupported);}
             self.declared=true;return Ok(());
         }
+        self.instructions+=1;
         if r.code==10&&a.is_empty(){self.returned=true;return Ok(());}
         if r.code==2{
             // Accept strict binary32 operations only; no fast-math flags.
@@ -318,7 +334,8 @@ pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u
     if let Some(e)=error{return Err(e);}
     state.finish(m,major,minor)?;
     let io=state.stage_io()?;
-    let mut body=Body::new(&mut state,io);
+    if let Some(p)=m.precise{if state.integer32(p.value,p.ty)?!=1{return Err(Error::Unsupported);}}
+    let mut body=Body::new(&mut state,io,m.precise);
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=body.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     body.finish()
