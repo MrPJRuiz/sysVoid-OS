@@ -382,7 +382,319 @@ pixel_check:
     inc edi
     cmp edi,32
     jb row_loop
-    // Resubmission with a stale COMMON before-state must fail; release pipeline too.
+    // Exercise every comparison, both write masks, and explicit disabled depth.
+    lea rax,[rip+depth_cases]
+    mov [rsp+432],rax
+state_case:
+    mov rcx,r12
+    mov rax,[r12]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r12
+    xor r8d,r8d
+    mov rax,[r13]
+    call qword ptr [rax+80]
+    test eax,eax
+    jnz fail
+    mov rcx,[rsp+144]
+    mov rax,[rcx]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+    mov rcx,rbx
+    mov rdx,r15
+    mov rax,[rsp+432]
+    mov r8d,[rax]
+    lea r9,[rip+pso_iid]
+    lea rax,[rsp+144]
+    mov [rsp+32],rax
+    call qword ptr [rip+__imp_SvCreateExperimentalPipeline]
+    test eax,eax
+    jnz fail
+    mov rax,[rsp+432]
+    mov edx,[rax+4]
+    mov dword ptr [rsp+464],0x00000404
+    mov dword ptr [rsp+468],0x00000418
+    mov dword ptr [rsp+472],0x00001804
+    mov [rsp+466],dx
+    mov [rsp+470],dx
+    mov [rsp+474],dx
+    mov rcx,r14
+    mov edx,256
+    lea r8,[rsp+464]
+    mov r9d,12
+    call qword ptr [rip+__imp_SvWriteExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r15
+    mov rax,[r13]
+    call qword ptr [rax+240]
+    mov rcx,r13
+    xor edx,edx
+    mov r8,[rsp+128]
+    mov rax,[r13]
+    call qword ptr [rax+304]
+    mov rcx,r13
+    mov edx,1
+    mov r8d,0xff
+    xor r9d,r9d
+    mov rax,[r13]
+    call qword ptr [rax+272]
+    mov rcx,r13
+    mov rdx,[rsp+144]
+    mov rax,[r13]
+    call qword ptr [rax+200]
+    mov rcx,r13
+    mov edx,4
+    mov rax,[r13]
+    call qword ptr [rax+160]
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+160]
+    xor r9d,r9d
+    lea rax,[rsp+416]
+    mov [rsp+32],rax
+    mov rax,[r13]
+    call qword ptr [rax+368]
+    mov rcx,r13
+    mov rdx,[rsp+160]
+    lea r8,[rip+clear_color]
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+384]
+    mov rcx,r13
+    xor edx,edx
+    mov r8d,1
+    lea r9,[rsp+168]
+    mov rax,[r13]
+    call qword ptr [rax+352]
+    mov rcx,r13
+    mov rdx,[rsp+416]
+    mov r8d,1
+    mov rax,[rsp+432]
+    mov eax,[rax+8]
+    movd xmm3,eax
+    mov qword ptr [rsp+32],0
+    mov qword ptr [rsp+40],0
+    mov qword ptr [rsp+48],0
+    mov rax,[r13]
+    call qword ptr [rax+376]
+    mov rcx,r13
+    lea rdx,[rip+half_factor]
+    mov rax,[r13]
+    call qword ptr [rax+184]
+    mov rcx,r13
+    mov edx,3
+    mov r8d,1
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+96]
+    mov rcx,r13
+    mov edx,3
+    mov r8d,1
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+96]
+    mov rcx,r13
+    mov rax,[r13]
+    call qword ptr [rax+72]
+    test eax,eax
+    jnz fail
+    mov rcx,rsi
+    mov edx,1
+    lea r8,[rsp+88]
+    mov rax,[rsi]
+    call qword ptr [rax+80]
+    mov rcx,rbx
+    mov rax,[rbx]
+    call qword ptr [rax+296]
+    test eax,eax
+    jnz fail
+    xor edi,edi
+policy_row:
+    mov rcx,[rsp+136]
+    mov edx,edi
+    shl edx,7
+    lea r8,[rsp+192]
+    mov r9d,128
+    call qword ptr [rip+__imp_SvReadExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    xor ecx,ecx
+policy_pixel:
+    mov eax,0xffff0000
+    cmp edi,4
+    jb policy_check
+    cmp ecx,4
+    jb policy_check
+    lea edx,[rdi+rcx]
+    cmp edx,27
+    ja policy_check
+    mov rdx,[rsp+432]
+    mov eax,[rdx+12]
+policy_check:
+    cmp [rsp+192+rcx*4],eax
+    jne fail
+    inc ecx
+    cmp ecx,32
+    jb policy_pixel
+    inc edi
+    cmp edi,32
+    jb policy_row
+    mov rcx,r12
+    mov rax,[r12]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r12
+    xor r8d,r8d
+    mov rax,[r13]
+    call qword ptr [rax+80]
+    test eax,eax
+    jnz fail
+    mov rcx,[rsp+144]
+    mov rax,[rcx]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+    mov rcx,rbx
+    mov rdx,r15
+    mov r8d,0x70001
+    lea r9,[rip+pso_iid]
+    lea rax,[rsp+144]
+    mov [rsp+32],rax
+    call qword ptr [rip+__imp_SvCreateExperimentalPipeline]
+    test eax,eax
+    jnz fail
+    mov rax,[rsp+432]
+    xor edx,edx
+    cmp dword ptr [rax+8],0
+    je probe_zero
+    mov edx,65535
+probe_zero:
+    mov dword ptr [rsp+464],0x00000404
+    mov dword ptr [rsp+468],0x00000418
+    mov dword ptr [rsp+472],0x00001804
+    mov [rsp+466],dx
+    mov [rsp+470],dx
+    mov [rsp+474],dx
+    mov rcx,r14
+    mov edx,256
+    lea r8,[rsp+464]
+    mov r9d,12
+    call qword ptr [rip+__imp_SvWriteExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r15
+    mov rax,[r13]
+    call qword ptr [rax+240]
+    mov rcx,r13
+    xor edx,edx
+    mov r8,[rsp+128]
+    mov rax,[r13]
+    call qword ptr [rax+304]
+    mov rcx,r13
+    mov edx,1
+    mov r8d,0xff00
+    xor r9d,r9d
+    mov rax,[r13]
+    call qword ptr [rax+272]
+    mov rcx,r13
+    mov rdx,[rsp+144]
+    mov rax,[r13]
+    call qword ptr [rax+200]
+    mov rcx,r13
+    mov edx,4
+    mov rax,[r13]
+    call qword ptr [rax+160]
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+160]
+    xor r9d,r9d
+    lea rax,[rsp+416]
+    mov [rsp+32],rax
+    mov rax,[r13]
+    call qword ptr [rax+368]
+    mov rcx,r13
+    mov rdx,[rsp+160]
+    lea r8,[rip+clear_color]
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+384]
+    mov rcx,r13
+    xor edx,edx
+    mov r8d,1
+    lea r9,[rsp+168]
+    mov rax,[r13]
+    call qword ptr [rax+352]
+    mov rcx,r13
+    mov edx,3
+    mov r8d,1
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+96]
+    mov rcx,r13
+    mov rax,[r13]
+    call qword ptr [rax+72]
+    test eax,eax
+    jnz fail
+    mov rcx,rsi
+    mov edx,1
+    lea r8,[rsp+88]
+    mov rax,[rsi]
+    call qword ptr [rax+80]
+    mov rcx,rbx
+    mov rax,[rbx]
+    call qword ptr [rax+296]
+    test eax,eax
+    jnz fail
+    xor edi,edi
+probe_row:
+    mov rcx,[rsp+136]
+    mov edx,edi
+    shl edx,7
+    lea r8,[rsp+192]
+    mov r9d,128
+    call qword ptr [rip+__imp_SvReadExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    xor ecx,ecx
+probe_pixel:
+    mov eax,0xffff0000
+    cmp edi,4
+    jb probe_check
+    cmp ecx,4
+    jb probe_check
+    lea edx,[rdi+rcx]
+    cmp edx,27
+    ja probe_check
+    mov rdx,[rsp+432]
+    mov eax,[rdx+16]
+probe_check:
+    cmp [rsp+192+rcx*4],eax
+    jne fail
+    inc ecx
+    cmp ecx,32
+    jb probe_pixel
+    inc edi
+    cmp edi,32
+    jb probe_row
+    add qword ptr [rsp+432],20
+    mov rax,[rsp+432]
+    cmp dword ptr [rax],0
+    jne state_case
+    // Releasing the last immutable PSO invalidates its recorded submission.
+
     mov rcx,[rsp+144]
     mov rax,[rcx]
     call qword ptr [rax+16]
@@ -517,4 +829,114 @@ dsv_desc:
     .long 3,1,0,0
 far_vertices:
     .byte 4,4,20,0,24,4,20,0,4,24,20,0
+
+.p2align 3
+half_factor:
+    .long 0x3f000000,0x3f000000,0x3f000000,0x3f000000
+// Each record: selector, source-z, clear-depth float bits, expected blend,
+// expected EQUAL probe color. Probe vertices use the original clear depth.
+depth_cases:
+    .long 0x10304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0x10304,10,0x0,0xffff00c0,0xff00ff00
+    .long 0x10304,65535,0x0,0xffff00c0,0xff00ff00
+    .long 0x10304,0,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x10304,10,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x10304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x30304,0,0x0,0xffff0000,0xff00ff00
+    .long 0x30304,10,0x0,0xffff0000,0xff00ff00
+    .long 0x30304,65535,0x0,0xffff0000,0xff00ff00
+    .long 0x30304,0,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x30304,10,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x30304,65535,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x230304,0,0x0,0xffff0000,0xff00ff00
+    .long 0x230304,10,0x0,0xffff0000,0xff00ff00
+    .long 0x230304,65535,0x0,0xffff0000,0xff00ff00
+    .long 0x230304,0,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x230304,10,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x230304,65535,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x50304,0,0x0,0xffff0000,0xff00ff00
+    .long 0x50304,10,0x0,0xffff0000,0xff00ff00
+    .long 0x50304,65535,0x0,0xffff0000,0xff00ff00
+    .long 0x50304,0,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x50304,10,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x50304,65535,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x250304,0,0x0,0xffff0000,0xff00ff00
+    .long 0x250304,10,0x0,0xffff0000,0xff00ff00
+    .long 0x250304,65535,0x0,0xffff0000,0xff00ff00
+    .long 0x250304,0,0x3f800000,0xffff0080,0xffff0000
+    .long 0x250304,10,0x3f800000,0xffff0080,0xffff0000
+    .long 0x250304,65535,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x70304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0x70304,10,0x0,0xffff0000,0xff00ff00
+    .long 0x70304,65535,0x0,0xffff0000,0xff00ff00
+    .long 0x70304,0,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x70304,10,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x70304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x270304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0x270304,10,0x0,0xffff0000,0xff00ff00
+    .long 0x270304,65535,0x0,0xffff0000,0xff00ff00
+    .long 0x270304,0,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x270304,10,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x270304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x90304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0x90304,10,0x0,0xffff0000,0xff00ff00
+    .long 0x90304,65535,0x0,0xffff0000,0xff00ff00
+    .long 0x90304,0,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x90304,10,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x90304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x290304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0x290304,10,0x0,0xffff0000,0xff00ff00
+    .long 0x290304,65535,0x0,0xffff0000,0xff00ff00
+    .long 0x290304,0,0x3f800000,0xffff00c0,0xffff0000
+    .long 0x290304,10,0x3f800000,0xffff00c0,0xffff0000
+    .long 0x290304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0xb0304,0,0x0,0xffff0000,0xff00ff00
+    .long 0xb0304,10,0x0,0xffff00c0,0xff00ff00
+    .long 0xb0304,65535,0x0,0xffff00c0,0xff00ff00
+    .long 0xb0304,0,0x3f800000,0xffff0000,0xff00ff00
+    .long 0xb0304,10,0x3f800000,0xffff0000,0xff00ff00
+    .long 0xb0304,65535,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x2b0304,0,0x0,0xffff0000,0xff00ff00
+    .long 0x2b0304,10,0x0,0xffff0080,0xffff0000
+    .long 0x2b0304,65535,0x0,0xffff0080,0xffff0000
+    .long 0x2b0304,0,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x2b0304,10,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x2b0304,65535,0x3f800000,0xffff0000,0xff00ff00
+    .long 0xd0304,0,0x0,0xffff0000,0xff00ff00
+    .long 0xd0304,10,0x0,0xffff00c0,0xff00ff00
+    .long 0xd0304,65535,0x0,0xffff00c0,0xff00ff00
+    .long 0xd0304,0,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0xd0304,10,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0xd0304,65535,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x2d0304,0,0x0,0xffff0000,0xff00ff00
+    .long 0x2d0304,10,0x0,0xffff0080,0xffff0000
+    .long 0x2d0304,65535,0x0,0xffff0080,0xffff0000
+    .long 0x2d0304,0,0x3f800000,0xffff0080,0xffff0000
+    .long 0x2d0304,10,0x3f800000,0xffff0080,0xffff0000
+    .long 0x2d0304,65535,0x3f800000,0xffff0000,0xff00ff00
+    .long 0xf0304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0xf0304,10,0x0,0xffff00c0,0xff00ff00
+    .long 0xf0304,65535,0x0,0xffff00c0,0xff00ff00
+    .long 0xf0304,0,0x3f800000,0xffff0000,0xff00ff00
+    .long 0xf0304,10,0x3f800000,0xffff0000,0xff00ff00
+    .long 0xf0304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x2f0304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0x2f0304,10,0x0,0xffff00c0,0xffff0000
+    .long 0x2f0304,65535,0x0,0xffff00c0,0xffff0000
+    .long 0x2f0304,0,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x2f0304,10,0x3f800000,0xffff0000,0xff00ff00
+    .long 0x2f0304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x110304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0x110304,10,0x0,0xffff00c0,0xff00ff00
+    .long 0x110304,65535,0x0,0xffff00c0,0xff00ff00
+    .long 0x110304,0,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x110304,10,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x110304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0x310304,0,0x0,0xffff00c0,0xff00ff00
+    .long 0x310304,10,0x0,0xffff00c0,0xffff0000
+    .long 0x310304,65535,0x0,0xffff00c0,0xffff0000
+    .long 0x310304,0,0x3f800000,0xffff00c0,0xffff0000
+    .long 0x310304,10,0x3f800000,0xffff00c0,0xffff0000
+    .long 0x310304,65535,0x3f800000,0xffff00c0,0xff00ff00
+    .long 0
 "#);

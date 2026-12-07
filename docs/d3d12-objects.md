@@ -90,3 +90,70 @@ explicitly runs the hosted D3D12 object suite as well as the expanded native gat
 
 Reference for indexed edge ownership:
 https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-rasterizer-stage-rules
+
+## Configurable depth comparison and writes
+
+The private fixed-pipeline constructor now accepts immutable depth policy bits
+in its selector, in addition to the existing low-16-bit program/write-mask
+selector. This extends the private experiment, not standard PSO serialization.
+
+| Selector bits | Meaning |
+| --- | --- |
+| 0–15 | Existing fixed program and RGBA write mask |
+| 16 | Explicit depth-policy tag; required when any upper bit is set |
+| 17–20 | Comparison: 0 disables depth; 1 NEVER; 2 LESS; 3 EQUAL; 4 LESS_EQUAL; 5 GREATER; 6 NOT_EQUAL; 7 GREATER_EQUAL; 8 ALWAYS |
+| 21 | Enable depth writes after a passing comparison |
+| 22–63 | Reserved; rejected |
+
+Zero upper bits retain LESS with writes enabled. Explicit disabled depth
+requires writes off. For example, `0x250304` selects constant-factor blending
+with RG write mask, LESS, and depth writes; `0x050304` selects the same blend
+with depth writes off. `0x010304` disables depth. Reserved low bits, missing
+tags, unknown comparisons, and disabled depth with writes enabled are rejected
+without replacing a live pipeline or latching device removal.
+
+For RGBA8 texture targets with a bound DSV, each covered sample applies stencil
+and the configured comparison before optional depth writes and color blending.
+Passing equal-depth samples still blend even when depth does not change.
+Write-zero leaves the persistent depth plane intact. Explicit disabled depth
+performs no depth comparison or write and may use an uncleared depth plane;
+it does not initialize that plane for later depth-enabled draws. Stencil
+comparison/replacement remains independent. Scissor and viewport limit all
+fragment writes. Every bound DSV still requires a live generation and
+DEPTH_WRITE resource state, including with depth disabled or writes off.
+Depth-enabled draws conservatively require an explicit depth clear. DEPTH_READ
+resource state and read-only DSV flags are not implemented.
+
+No DSV means no depth comparison or writes for texture targets, regardless of
+policy. The legacy private COLORREF buffer path retains its internal depth
+behavior; these controls govern the bound DSV path. Policies belong to an
+immutable generation-checked pipeline: releasing/recreating it invalidates
+previously recorded draws, and failed creation leaves the prior policy intact.
+All color, depth, stencil and clear changes still commit transactionally.
+
+Qualification completed locally:
+
+- 29 hosted tests, including a 153-case comparison/write/depth-value matrix,
+  stencil interactions, scissor, absent DSVs, uninitialized disabled depth,
+  constructor rejection, lifetime and late malformed-geometry rollback.
+- Reproducible PE fixture rebuild and shared parser/staging/refusal validation.
+- Release UEFI kernel build with the blend feature and its depth/stencil
+  prerequisites, followed by the native `--expect-win32-d3blend` QEMU gate.
+- Each of the two isolated depth EXEs checks 102 policy cases. Each case reads
+  all 1024 blend-result pixels, then submits an independent EQUAL/no-write
+  probe and checks all 1024 pixels again to verify persistent depth. This
+  covers all eight comparisons, both write masks, disabled depth, two clear
+  values and source depths 0, 10 and 65535. Existing stencil and indexed-blend
+  native clients also pass.
+
+The depth fixture's bounded dispatch allowance is 16384; other graphics probe
+pairs retain 1024. This accounts for 204 complete row-readback submissions per
+depth client, plus setup, rather than removing the test budget. The smoke gate
+requires the new 102-case completion marker and successful exits from both
+clients, as well as the existing prerequisite markers.
+
+Public comparison/write contracts:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_comparison_func
+and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_depth_write_mask .
+This remains a bounded 32x32 integer software pipeline, with no standard D3D12
+feature level, arbitrary shader execution or physical GPU acceleration.

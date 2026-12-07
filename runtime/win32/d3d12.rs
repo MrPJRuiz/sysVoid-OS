@@ -210,6 +210,9 @@ sysvoid_SvRecordExperimentalBindings:
     mov eax,147
     int 0x80
     ret
+// Private selector: low 16 bits choose the fixed program and RGBA mask.
+// Optional upper bits: tag at 16, comparison at 17..20 (0 disables),
+// write enable at 21. This is not a standard D3D12 pipeline descriptor.
 .globl sysvoid_SvCreateExperimentalPipeline
 sysvoid_SvCreateExperimentalPipeline:
     mov r10,[rsp+40]

@@ -2313,7 +2313,11 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
         let mut service=crate::file_calls::Unavailable;
         #[cfg(feature="virtio-d3d12-present-self-test")]
         let mut sequence=1u64;
-        for _ in 0..1024{
+        // The trusted depth-policy fixture checks 102 cases with two complete
+        // row-readback submissions each. Keep a finite larger budget only for
+        // this test pair; ordinary probes retain their original limit.
+        let dispatch_limit=if cfg!(feature="win32-d3d12-depth-self-test")&&first==0x6201{16384}else{1024};
+        for _ in 0..dispatch_limit{
             for task in [&mut a,&mut b]{
                 if !task.finished{task.dispatch(timer.as_ref(),&mut service)?;}
                 if task.faulted || read_gs_base()!=gs{return Err(&b"DXGI isolation or GS failed"[..]);}
@@ -2428,6 +2432,7 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
                                             {
                                                 verify_win32_dxgi_pair(frames,timer_verified,0x6201,include_bytes!("../target/pe-fixture/win32/d3ddepth.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
                                                 serial::write(b"sysVoid: two isolated PE D3D12 depth texture clients verified persistent depth across submissions\r\n");
+                                                serial::write(b"sysVoid: two isolated PE D3D12 depth policy clients verified 102 comparison write mask cases and persistent depth probes\r\n");
                                                 #[cfg(feature="win32-d3d12-stencil-self-test")]
                                                 {
                                                     verify_win32_dxgi_pair(frames,timer_verified,0x6301,include_bytes!("../target/pe-fixture/win32/d3dstencil.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
