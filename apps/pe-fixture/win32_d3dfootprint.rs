@@ -65,12 +65,29 @@ mapped_texture_case:
     lea r9,[rip+texture_desc]
     mov dword ptr [rsp+612],32
     mov dword ptr [rsp+616],32
-    cmp dword ptr [rsp+620],0
+    mov dword ptr [rsp+608],128
+    mov eax,[rsp+620]
+    test eax,eax
     je mapped_texture_create
     lea r9,[rip+small_texture_desc]
     mov dword ptr [rsp+612],13
     mov dword ptr [rsp+616],7
+    mov dword ptr [rsp+608],52
+    cmp eax,1
+    je mapped_texture_create
+    lea r9,[rip+bgra_texture_desc]
+    cmp eax,2
+    je mapped_texture_create
+    mov dword ptr [rsp+612],12
+    lea r9,[rip+rg_texture_desc]
+    mov dword ptr [rsp+608],24
+    cmp eax,3
+    je mapped_texture_create
+    lea r9,[rip+r_texture_desc]
+    mov dword ptr [rsp+608],12
 mapped_texture_create:
+    mov eax,[r9+32]
+    mov [rsp+604],eax
     mov qword ptr [rsp+32],0
     mov qword ptr [rsp+40],0
     lea rax,[rip+resource_iid]
@@ -163,7 +180,8 @@ mapped_readback:
     mov qword ptr [rsp+48],0
 mapped_footprint:
     mov dword ptr [rdx+8],1
-    mov dword ptr [rdx+24],28
+    mov eax,[rsp+604]
+    mov [rdx+24],eax
     mov eax,[rsp+612]
     mov [rdx+28],eax
     mov eax,[rsp+616]
@@ -215,7 +233,8 @@ mapped_check:
     xor eax,eax
     mov r8d,ecx
     and r8d,63
-    cmp r8d,[rsp+612]
+    shl r8d,2
+    cmp r8d,[rsp+608]
     jae mapped_check_word
     mov r8d,ecx
     shr r8d,6
@@ -286,7 +305,7 @@ mapped_reset:
     test eax,eax
     jnz fail
     inc dword ptr [rsp+620]
-    cmp dword ptr [rsp+620],2
+    cmp dword ptr [rsp+620],5
     jb mapped_texture_case
     mov dword ptr [rsp+624],0
     // Existing default-heap footprint/rollback tests follow unchanged.
@@ -1131,6 +1150,24 @@ alloc_iid:
     .byte 0xe4,0xde,0x02,0x61,0x59,0xaf,0x09,0x4b,0xb9,0x99,0xb4,0x4d,0x73,0xf0,0x9b,0x24
 list_iid:
     .byte 0x0f,0x0d,0x16,0x5b,0x1b,0xac,0x85,0x41,0x8b,0xa8,0xb3,0xae,0x42,0xa5,0xa4,0x55
+bgra_texture_desc:
+    .long 3,0
+    .quad 0,13
+    .long 7
+    .short 1,1
+    .long 87,1,0,0,0,0
+rg_texture_desc:
+    .long 3,0
+    .quad 0,12
+    .long 7
+    .short 1,1
+    .long 49,1,0,0,0,0
+r_texture_desc:
+    .long 3,0
+    .quad 0,12
+    .long 7
+    .short 1,1
+    .long 61,1,0,0,0,0
 small_texture_desc:
     .long 3,0
     .quad 0,13
