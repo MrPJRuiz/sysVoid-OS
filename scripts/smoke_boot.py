@@ -203,13 +203,13 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             return None
         if not all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x6a01,0x6a02)):
             return None
-        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified", b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified")):
+        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified", b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified", b"sysVoid: DXIL CBV rendering and transaction rollback verified")):
             return None
         if boot_outcome(output, "win32-d3objects", ext4_damage) is None:
             return None
         return "isolated PE standard DXIL clients and D3D12 object regression verified"
     if mode == "dxil-stage":
-        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified", b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified")):
+        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified", b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified", b"sysVoid: DXIL CBV rendering and transaction rollback verified")):
             return None
         return boot_outcome(output, "normal", ext4_damage)
     if mode == "win32-desktop":
