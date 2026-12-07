@@ -172,6 +172,12 @@ impl Graph{
         let entry=self.named(b"dx.entryPoints")?;
         let [_,_,sig,resources,properties]=entry.fields()else{return Err(Error::Structure);};
         if *resources!=0||*properties!=0{return Err(Error::Structure);}
+        // Do not treat an entry as resource-free if module metadata declares
+        // otherwise. A canonical all-null resource list is harmless.
+        if self.names[..self.name_count].iter().any(|n|n.name.is_text(b"dx.resources")){
+            let root=self.named(b"dx.resources")?;
+            if root.fields()!=[0,0,0,0]{return Err(Error::Structure);}
+        }
         let signatures=self.operand(*sig,Item::Node)?;
         let [input,output,0]=signatures.fields()else{return Err(Error::Structure);};
         Ok([self.signature_row(*input)?,self.signature_row(*output)?])
