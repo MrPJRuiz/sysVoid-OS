@@ -3,6 +3,8 @@
 mod shader_container;
 #[path="../src/shader_signature.rs"]
 mod shader_signature;
+#[path="../src/shader_metadata.rs"]
+mod shader_metadata;
 #[path="../src/shader_bitstream.rs"]
 mod shader_bitstream;
 #[path="../src/shader_ir.rs"]
@@ -19,7 +21,7 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -37,15 +39,16 @@ fn run()->Result<(),String>{
     }
     let signatures=first=="--signatures";
     let metadata=first=="--dxil-metadata";
+    let entry=first=="--dxil-entry";
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
     let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
     let evaluate=first=="--eval-integer"||float||stage.is_some();
-    let path=if raw||evaluate||records||signatures||metadata{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records||signatures||metadata||entry{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
@@ -96,6 +99,14 @@ fn run()->Result<(),String>{
     if raw{return inspect_bitcode(&bytes);}
     let container=shader_container::Container::parse(&bytes).map_err(|e|format!("{e:?}"))?;
     let program=container.program().map_err(|e|format!("{e:?}"))?;
+    if entry{
+        if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for entry metadata".into());}
+        let m=shader_metadata::inspect(program.payload,program.stage).map_err(|e|format!("DXIL entry metadata: {e:?}"))?;
+        println!("entry_stage={} entry_name={}",m.stage,m.entry_name());
+        println!("metadata_nodes={} named_nodes={} function_type_id={} function_value_id={} model_major_value_id={} model_minor_value_id={}",m.nodes,m.named_nodes,m.function_type_id,m.function_value_id,m.model_major_value_id,m.model_minor_value_id);
+        println!("Metadata graph shape only; LLVM value references and execution remain unverified.");
+        return Ok(());
+    }
     if metadata{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for metadata inventory".into());}
         return inspect_dxil_metadata(program.payload);
