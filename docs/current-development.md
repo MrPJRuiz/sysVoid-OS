@@ -1,27 +1,25 @@
 # Current development handoff
 
-Main remains at `fae8afd` (fully qualified run 213). Continue on `dev/win32-d3d12-variable-backing-staging` based on `97ad551`.
+Main at `85cf6e9` is fully qualified. Continue on `dev/win32-d3d12-eight-page-staging` based on `eb117cb`.
 
-## Variable-sized graphics backing and transaction bank (staging)
+## Eight-page graphics resources (staging)
 
-The owned backing branch passed focused native QEMU run 215 (47826090257).
-The complete OS regression suite is still required.
+The 64x64 texture implementation at `85cf6e9` passed both jobs in run 214
+(74 steps) and was fast-forwarded to main. The variable-backing implementation
+passed focused native QEMU qualification in run 216 (47826890355); full
+regression qualification is still required.
 
-Each D3D12 context now owns two supervisor-only 48 KiB banks: committed
-resource storage and transactional scratch. A resource reserves only its
-page-rounded logical size (one through four 4 KiB pages), not a dedicated
-16 KiB inline array. Slot identity and generation-tagged synthetic addresses
-remain independent of backing offsets. Final release scrubs the span and
-compacts the remaining live spans without changing guest mappings or data.
-The bounded three-slot allocation budget is unchanged. No physical GPU
-memory is exposed or allocated.
+This milestone doubles the experimental per-resource limit from 16 KiB to
+32 KiB. Each context has 24-page committed and scratch banks (96 KiB each)
+and a 16-page CPU mapping pool. Resource backing ownership masks are 32 bits;
+the synthetic address stride reserves 32 KiB per slot and 128 KiB per
+generation. Three logical resource slots and the 64 KiB guarded user virtual
+mapping stride remain unchanged. Texture dimensions remain 64x64 copy-only
+and 32x32 render-target. This remains a bounded software implementation.
 
-Submission stages only leased spans in the supervisor scratch bank. On
-success, committed storage is updated; on failure, committed bytes and
-resource state remain unchanged. Scratch is scrubbed in either case.
-Depth and stencil snapshots are still small stack arrays. Hosted regressions
-exercise sizing, relocation, zeroed reuse, generation checks and scratch
-retirement; the existing native PE probes continue checking mapped uploads,
-readbacks and independent process lifetime. Full qualification pending.
+Hosted tests verify eight-page mapping, allocation exhaustion, full 32 KiB
+copy and zeroed reuse. Native PE tests transfer textures into the upper
+16 KiB of 32 KiB mapped buffers, verify every byte including padding, and
+exercise pool exhaustion and protected peer retention. Qualification pending.
 
-Next: expand resource limits only after native validation; then standard shader and pipeline work.
+Next: qualify the larger buffer contract before increasing texture dimensions or beginning standard shader execution.
