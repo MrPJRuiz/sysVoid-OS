@@ -23,7 +23,7 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -43,15 +43,16 @@ fn run()->Result<(),String>{
     let metadata=first=="--dxil-metadata";
     let entry=first=="--dxil-entry";
     let binding=first=="--dxil-binding";
+    let io=first=="--dxil-io";
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
     let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
     let evaluate=first=="--eval-integer"||float||stage.is_some();
-    let path=if raw||evaluate||records||signatures||metadata||entry||binding{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records||signatures||metadata||entry||binding||io{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
@@ -102,9 +103,15 @@ fn run()->Result<(),String>{
     if raw{return inspect_bitcode(&bytes);}
     let container=shader_container::Container::parse(&bytes).map_err(|e|format!("{e:?}"))?;
     let program=container.program().map_err(|e|format!("{e:?}"))?;
-    if entry||binding{
+    if entry||binding||io{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for entry metadata".into());}
         let m=shader_metadata::inspect(program.payload,program.stage).map_err(|e|format!("DXIL entry metadata: {e:?}"))?;
+        if io{
+            let i=shader_module_values::inspect_stage_io(program.payload,&m,program.major,program.minor).map_err(|e|format!("DXIL stage I/O declarations: {e:?}"))?;
+            println!("stage_io_load={} stage_io_store={}",i.load,i.store);
+            println!("Intrinsic declarations only; calls and execution remain unverified.");
+            return Ok(());
+        }
         if binding{
             let b=shader_module_values::inspect(program.payload,&m,program.major,program.minor).map_err(|e|format!("DXIL module binding: {e:?}"))?;
             println!("bound_entry={} shader_model={}.{} stage={}",m.entry_name(),b.major,b.minor,m.stage);
