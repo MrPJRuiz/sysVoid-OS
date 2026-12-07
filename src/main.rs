@@ -342,6 +342,8 @@ fn kernel_main(
         halt();
     }
     #[cfg(all(feature = "win32-d3d12-object-self-test", not(feature = "exception-self-test")))]
+    let mut programmed_frame=[0u32;1024];
+    #[cfg(all(feature = "win32-d3d12-object-self-test", not(feature = "exception-self-test")))]
     {
         if !kernel_stack::verify() {
             serial::write(b"sysVoid: post-PE graphics stack guard failed\r\n");
@@ -358,7 +360,7 @@ fn kernel_main(
         serial::write(b"sysVoid: programmed software triangle pixel readback and transactional shader failure verified\r\n");
         if !win32_d3d12_objects::programmed_target_qualification(){serial::write(b"sysVoid: programmed D3D12 target qualification failed\r\n");halt();}
         serial::write(b"sysVoid: private programmed D3D12 RGBA8 backing and stale target rejection verified\r\n");
-        if !win32_d3d12_objects::programmed_commands_qualification(){serial::write(b"sysVoid: programmed command list qualification failed\r\n");halt();}
+        if !win32_d3d12_objects::programmed_commands_qualification(&mut programmed_frame){serial::write(b"sysVoid: programmed command list qualification failed\r\n");halt();}
         serial::write(b"sysVoid: private programmed pipeline lifetime command rollback and frame capture verified\r\n");
     }
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
@@ -394,6 +396,8 @@ fn kernel_main(
             let result=virtio_gpu.ok_or(&b"virtio GPU transport unavailable"[..]).and_then(|t|virtio_gpu::qualify(&mut frames,t,
                 #[cfg(feature="virtio-texture-self-test")]
                 &texture_frame,
+                #[cfg(feature="virtio-d3d12-present-self-test")]
+                &programmed_frame,
             ));
             if let Err(e)=result{serial::write(e);serial::write(b"\r\n");halt();}
             serial::write(b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified\r\n");
