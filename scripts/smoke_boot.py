@@ -199,7 +199,7 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
 
 def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
     if mode == "dxil-pe":
-        if b"sysVoid: two isolated PE standard DXIL clients verified RGBA readback command snapshot and stale pipeline rejection" not in output:
+        if b"sysVoid: two isolated PE standard DXIL clients verified public device root PSO draw methods RGBA readback and stale pipeline rejection" not in output:
             return None
         if not all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x6a01,0x6a02)):
             return None
