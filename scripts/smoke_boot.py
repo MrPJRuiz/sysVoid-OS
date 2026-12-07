@@ -201,6 +201,8 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
     if mode == "dxil-pe":
         if b"sysVoid: two isolated PE standard DXIL clients verified RGBA readback command snapshot and stale pipeline rejection" not in output:
             return None
+        if not all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x6a01,0x6a02)):
+            return None
         return boot_outcome(output, "dxil-stage", ext4_damage)
     if mode == "dxil-stage":
         if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified")):
