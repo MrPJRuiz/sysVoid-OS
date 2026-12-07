@@ -140,6 +140,25 @@ def main():
                 print(invoke(evaluation + ["0.25", "0.5", "0.75", "1"], marker=expected).strip())
                 invoke(evaluation + ["0", "nan", "0", "1"], expected_error="DXIL stage I/O evaluation: Unsupported")
                 invoke(evaluation + ["0", "1"], expected_error="four float32 input components required")
+                # Change only the ISG1 semantic name. This remains a legal
+                # container signature but must not bind to the DXIL metadata.
+                if name == "vertex":
+                    changed = bytearray(binary.read_bytes())
+                    parts = struct.unpack_from("<I", changed, 28)[0]
+                    offsets = struct.unpack_from(f"<{parts}I", changed, 32)
+                    isg, = (offset for offset in offsets if changed[offset:offset+4] == b"ISG1")
+                    data = isg + 8
+                    row = data + struct.unpack_from("<I", changed, data + 4)[0]
+                    semantic = data + struct.unpack_from("<I", changed, row + 4)[0]
+                    if changed[semantic:semantic+9] != b"POSITION\0":
+                        raise RuntimeError("unexpected vertex signature fixture")
+                    changed[semantic:semantic+8] = b"POSIDION"
+                    altered_signature = root / "vertex-signature-mismatch.dxil"
+                    altered_signature.write_bytes(changed)
+                    invoke([inspector, "--signatures", str(altered_signature)], marker="simple_float4=true")
+                    invoke([inspector, "--dxil-eval-io", str(altered_signature), "1", "2", "3", "4"],
+                           expected_error="DXIL stage I/O body: Entry")
+
                 # Change only the advertised shader-model minor version in the
                 # container program header. Metadata and LLVM values stay intact.
                 altered = bytearray(binary.read_bytes())
@@ -172,7 +191,7 @@ def main():
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
         invoke([inspector, "--link-signatures", v, bad], expected_error="restricted signature linkage: Unsupported")
-    print("DXC structural signature/linkage qualification passed; execution not tested.")
+    print("DXC structural signature/linkage qualification passed; native GPU execution not tested.")
 
 if __name__ == "__main__":
     raise SystemExit(main())
