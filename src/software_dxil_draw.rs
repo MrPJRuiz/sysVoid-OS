@@ -28,8 +28,21 @@ impl Device{
         let i=self.index(target)?;
         if self.front()==Some(target)||self.resources[i].state!=Some(State::RenderTarget){return Err(Error::State);}
         let mut scratch=self.resources[i].pixels;
-        raster(&mut scratch,pipeline,positions)?;
+        raster(&mut scratch,None,pipeline,positions)?;
         self.resources[i].pixels=scratch;self.completed=fence;Ok(())
+    }
+    /// Opt-in strict LESS depth test with writes to the existing D16
+    /// reference buffer. Both color and depth are transactional.
+    pub fn submit_dxil_depth_triangle(&mut self,fence:u64,target:Handle,pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
+        if fence<=self.completed{return Err(Error::Fence);}
+        let i=self.index(target)?;
+        if self.front()==Some(target)||self.resources[i].state!=Some(State::RenderTarget){return Err(Error::State);}
+        let mut color=self.resources[i].pixels;
+        let mut depth=self.resources[i].depth;
+        raster(&mut color,Some(&mut depth),pipeline,positions)?;
+        self.resources[i].pixels=color;
+        self.resources[i].depth=depth;
+        self.completed=fence;Ok(())
     }
 }
 // Screen-space positive winding uses the top-left ownership rule: shared
@@ -49,7 +62,7 @@ fn sample(vertices:[Vertex;3],x:usize,y:usize)->Option<[i32;3]>{
     }
     Some(weights)
 }
-fn raster(scratch:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
+fn raster(scratch:&mut[u32;PIXELS],mut depth:Option<&mut[u16;PIXELS]>,pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
     let mut vertices=[Vertex{x:0,y:0};3];
     let mut depths=[0.0f32;3];
     for (i,input) in positions.into_iter().enumerate(){
@@ -67,9 +80,13 @@ fn raster(scratch:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Re
         if let Some(weights)=sample(vertices,x,y){
             // SV_Position.z is affine in screen space for this w=1 subset.
             let z=(weights[0] as f32*depths[0]+weights[1] as f32*depths[1]+weights[2] as f32*depths[2])/a as f32;
+            let index=y*SIDE+x;
+            let encoded=(z.clamp(0.0,1.0)*65535.0+0.5)as u16;
+            if depth.as_ref().is_some_and(|d|encoded>=d[index]){continue;}
             let rgba=pipeline.pixel.run([x as f32+0.5,y as f32+0.5,z,1.0]).map_err(|_|Error::Invalid)?
                 .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
-            scratch[y*SIDE+x]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],0]);
+            scratch[index]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],0]);
+            if let Some(d)=depth.as_deref_mut(){d[index]=encoded;}
         }
     }}
     Ok(())
@@ -129,5 +146,54 @@ pub fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->Result<()>{
     d.submit(6,&[Command::Clear{target:next,color:clear}])?;
     d.submit_dxil_triangle(7,next,&p,[varying[0],varying[2],varying[1]])?;
     if d.resources[d.index(next)?].pixels!=forward||d.completed()!=7{return Err(Error::Invalid);}
-    d.release(next)?;Ok(())
+    d.release(next)?;
+    qualify_depth(&p,&fail)
+
+}
+
+// Independent RGB and D16 oracles: near fragments replace far fragments,
+// farther and equal-depth fragments do not write, and late shader failure
+// rolls back both buffers and the completion fence.
+fn qualify_depth(p:&Pipeline,fail:&Pipeline)->Result<()>{
+    let mut d=Device::new(24)?;
+    let t=d.allocate(State::RenderTarget)?;
+    let i=d.index(t)?;
+    let clear=0x201008;
+    let triangle=|z:f32|[[-1.0,1.0,z,1.0],[0.0,1.0,z,1.0],[-1.0,0.0,z,1.0]];
+    d.submit(1,&[Command::Clear{target:t,color:clear},Command::ClearDepth{target:t,value:u16::MAX}])?;
+    d.submit_dxil_depth_triangle(2,t,p,triangle(0.75))?;
+    let far_color=d.resources[i].pixels;
+    let far_depth=d.resources[i].depth;
+    for y in 0..SIDE{for x in 0..SIDE{
+        let k=y*SIDE+x;
+        let expected=if x+y<15{
+            u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},191,0])
+        }else{clear};
+        if far_color[k]!=expected||far_depth[k]!=if x+y<15{49151}else{u16::MAX}{return Err(Error::Invalid);}
+    }}
+    if d.submit_dxil_depth_triangle(3,t,fail,triangle(0.25))!=Err(Error::Invalid)
+        ||d.completed()!=2||d.resources[i].pixels!=far_color||d.resources[i].depth!=far_depth{
+        return Err(Error::Invalid);
+    }
+    d.submit_dxil_depth_triangle(3,t,p,triangle(0.25))?;
+    let near_color=d.resources[i].pixels;
+    let near_depth=d.resources[i].depth;
+    for y in 0..SIDE{for x in 0..SIDE{
+        let k=y*SIDE+x;
+        let expected=if x+y<15{
+            u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},64,0])
+        }else{clear};
+        if near_color[k]!=expected||near_depth[k]!=if x+y<15{16384}else{u16::MAX}{return Err(Error::Invalid);}
+    }}
+    // Every covered fragment fails LESS, so even the overflow shader
+    // must not execute. This also exercises the equal-depth rule.
+    d.submit_dxil_depth_triangle(4,t,fail,triangle(0.75))?;
+    d.submit_dxil_depth_triangle(5,t,fail,triangle(0.25))?;
+    if d.completed()!=5||d.resources[i].pixels!=near_color||d.resources[i].depth!=near_depth{return Err(Error::Invalid);}
+    d.submit(6,&[Command::Barrier{resource:t,from:State::RenderTarget,to:State::Present}])?;
+    if d.submit_dxil_depth_triangle(7,t,p,triangle(0.0))!=Err(Error::State)||d.completed()!=6{return Err(Error::Invalid);}
+    d.release(t)?;
+    let recycled=d.allocate(State::RenderTarget)?;
+    if recycled==t||d.resources[d.index(recycled)?].depth.iter().any(|&z|z!=u16::MAX){return Err(Error::Invalid);}
+    d.release(recycled)?;Ok(())
 }
