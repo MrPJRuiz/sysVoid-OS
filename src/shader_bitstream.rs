@@ -88,7 +88,7 @@ fn abbreviation(bits:&mut Bits<'_>)->Result<Abbrev,Error>{
 fn scalar(bits:&mut Bits<'_>,op:Op)->Result<u64,Error>{
     Ok(match op{
         Op::Literal(v)=>v,Op::Fixed(n)=>bits.fixed(n)?,Op::Vbr(n)=>bits.vbr(n)?,
-        Op::Char6=>{let n=bits.fixed(6)?;match n{0..=25=>b'a'as u64+n,26..=51=>b'A'as u64+n-26,52..=61=>b'0'as u64+n-52,62=>b'.'as u64,_=>b'_'as u64}},
+        Op::Char6=>{let n=bits.fixed(6)?;match n{0..=25=>(b'a' as u64)+n,26..=51=>(b'A' as u64)+n-26,52..=61=>(b'0' as u64)+n-52,62=>(b'.' as u64),_=>(b'_' as u64)}},
         _=>return Err(Error::Abbrev)
     })
 }
@@ -158,7 +158,7 @@ impl Decoder{
                     }else{
                         let a=*local.get(as_usize(entry-4)?).filter(|_|entry-4<count as u64).ok_or(Error::Abbrev)?;
                         let code=scalar(bits,a.ops[0])?;
-                        let mut n=0;let mut blob=None;let mut i=1;
+                        let mut n:usize=0;let mut blob=None;let mut i=1;
                         while i<a.count{
                             match a.ops[i]{
                                 Op::Array=>{
