@@ -2,7 +2,12 @@
 
 Main remains at `57ddeba` (orientation/culling). The last recorded completed
 local qualification is `a1d1b3c` (57 hosted tests and native QEMU gate).
-Mapped texture integration and the three-resource pool have CI running.
+Mapped-texture CI run 201 passed the hosted suite and earlier graphics gates,
+but the final QEMU gate stopped at `DXGI plan refused` before the expanded
+footprint client ran. The likely cause is its larger PE image. The latest
+branch permits a fourth 4 KiB image page only for that trusted fixture;
+all other executable and DLL size restrictions remain unchanged. Run 202
+for the three-resource pool was still in progress at the last inspection.
 
 Continue on `dev/win32-d3d12-large-buffers-staging`, based on
 `dev/win32-d3d12-three-resources-staging` at `fc2f957`.
@@ -22,7 +27,7 @@ both CPU mappings spanning two pages. All 8192 readback bytes, including
 row padding, are checked. A hosted test exercises the exact 8064-byte
 footprint, 8193-byte rejection, page bounds and zeroing on teardown.
 
-Qualification pending: compile, hosted tests, PE image size, QEMU and kernel
+Qualification pending: compile, hosted tests, PE staging correction, QEMU and kernel
 stack/frame budget. No new test pass is claimed. The pool remains three
 resources plus dedicated depth; the device remains private and software-only.
 Next after qualification: generalize bounded texture dimensions and formats,
