@@ -288,6 +288,10 @@ set_stencil_ref:
     mov eax,163
     int 0x80
     ret
+set_blend_factor:
+    mov eax,164
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -428,7 +432,7 @@ list_table:
     .quad set_topology
     .quad set_viewports
     .quad set_scissors
-    .quad unsupported_work
+    .quad set_blend_factor
     .quad set_stencil_ref
     .quad set_pipeline
     .quad resource_barrier

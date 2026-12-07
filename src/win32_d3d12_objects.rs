@@ -67,8 +67,32 @@ impl Region{
         crate::software_gpu::depth::Vertex{x:x as u8,y:y as u8,z:v.z}
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct Blend{factor:[u8;4]}
+impl Blend{
+    const ONE:Self=Self{factor:[2;4]};
+    fn parse(raw:[u8;16])->Option<Self>{
+        let mut factor=[0;4];
+        for (i,b) in raw.chunks_exact(4).enumerate(){
+            factor[i]=match u32::from_le_bytes(b.try_into().unwrap()){0=>0,0x3f000000=>1,0x3f800000=>2,_=>return None};
+        }
+        Some(Self{factor})
+    }
+    // Constant blend factor / inverse blend factor, ADD, RGBA8.
+    // Integer nearest rounding, with half ties upward.
+    fn apply(self,src:u32,dst:u32,mask:u8)->u32{
+        let mut result=dst;
+        for i in 0..4{
+            if mask&(1<<i)==0{continue;}
+            let s=(src>>(8*i))&255;let d=(dst>>(8*i))&255;let f=u32::from(self.factor[i]);
+            let v=(s*f+d*(2-f)+1)/2;
+            result=(result&!(255<<(8*i)))|(v<<(8*i));
+        }
+        result
+    }
+}
 #[derive(Clone,Copy)]
-enum Work{None,ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -87,9 +111,9 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -174,7 +198,7 @@ impl Objects{
         Some((offset/32)as usize)
     }
     fn dsv(&self,h:u64)->Option<u64>{let g=self.dsvs[self.dsv_slot(h)?]?;self.depth_live(g).then_some(g)}
-    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;self.vertex_view=None;self.viewport=Region::FULL;self.scissor=Region::FULL;self.depth_bound=None;self.stencil_ref=0;}
+    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;self.vertex_view=None;self.viewport=Region::FULL;self.scissor=Region::FULL;self.depth_bound=None;self.stencil_ref=0;self.blend=Blend::ONE;}
     fn record(&mut self,w:Work)->u64{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
@@ -216,7 +240,8 @@ impl Objects{
                 }
                 if let Some(v)=vertices{if !self.current(v.resource)||v.resource.slot==target.slot||states[v.resource.slot]==COPY_DEST{return false;}}
                 if let Some(g)=depth{if !self.depth_live(g)||depth_state!=DEPTH_WRITE||!initialized||!self.buffers[target.slot].texture{return false;}}
-                if self.pipeline_mode!=1&&(depth.is_none()||!self.stencil_enabled||!stencil_initialized){return false;}
+                if matches!(self.pipeline_mode,2|3)&&(depth.is_none()||!self.stencil_enabled||!stencil_initialized){return false;}
+                if self.pipeline_mode==4&&(!self.buffers[target.slot].texture||indices.is_some()){return false;}
                 if !self.buffers[target.slot].texture{states[target.slot]=COPY_DEST;}
             }
             Work::CheckBindings(state)=>{
@@ -244,7 +269,7 @@ impl Objects{
             if let Work::ClearStencil{value,..}=w{staged_stencil.fill(value);}
             if let Work::ClearBoth{depth,stencil,..}=w{staged_depth.fill(depth);staged_stencil.fill(stencil);}
             if let Work::Clear{target,color}=w{for out in staged[target.slot].bytes.chunks_exact_mut(4){out.copy_from_slice(&color.to_le_bytes());}}
-            if let Work::Draw{binding,target,indices,vertices,viewport,scissor,depth:depth_binding,stencil_ref,..}=w{
+            if let Work::Draw{binding,target,indices,vertices,viewport,scissor,depth:depth_binding,stencil_ref,blend,..}=w{
                 let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
                 let v=vertices.unwrap_or(v);
                 let input=&staged[v.resource.slot].bytes[v.offset..v.offset+v.len];
@@ -274,7 +299,11 @@ impl Objects{
                     if self.pipeline_mode==3&&staged_stencil[j]!=stencil_ref{continue;}
                     if self.pipeline_mode==2&&depth[j]!=prior_depth[j]{staged_stencil[j]=stencil_ref;}
                     if depth_binding.is_some(){staged_depth[j]=depth[j];}
-                    let p=if texture&&depth[j]!=prior_depth[j]{pixel|0xff000000}else{pixel};out.copy_from_slice(&p.to_le_bytes());}
+                    let p=if self.pipeline_mode==4{
+                        let old=u32::from_le_bytes(out.try_into().unwrap());
+                        if depth[j]!=prior_depth[j]{blend.apply(pixel|0xff000000,old,self.blend_mask)}else{old}
+                    }else if texture&&depth[j]!=prior_depth[j]{pixel|0xff000000}else{pixel};
+                    out.copy_from_slice(&p.to_le_bytes());}
             }
             if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
                 let (a,b)=staged.split_at_mut(1);
@@ -594,10 +623,11 @@ impl Objects{
             148 if i==0=>{
                 if !Self::output(mem,e,0){return POINTER;}
                 if self.removed{return REMOVED;}
-                if self.live(b)!=Some(8)||!matches!(c,1|2|3)||self.root.is_none_or(|r|r.count!=2||r.kinds!=[1,2,0,0]){return INVALID;}
+                let mode=c&255;
+                if self.live(b)!=Some(8)||!(matches!(c,1|2|3)||mode==4&&c<=0xf04)||self.root.is_none_or(|r|r.count!=2||r.kinds!=[1,2,0,0]){return INVALID;}
                 let Some(g)=self.pipeline_generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,9,d,e);
-                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=c;}status
+                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.blend_mask=if mode==4{(c>>8)as u8}else{15};}status
             }
             149 if i==4=>{
                 if !self.recordable()||self.live(b)!=Some(9){return self.bind_error();}
@@ -617,7 +647,7 @@ impl Objects{
                 let Some(target)=self.target else{return self.bind_error();};
                 if !self.recordable()||self.topology!=4||[b,c,d,e]!=[3,1,0,0]
                     ||!self.draw_valid(self.binding,self.pipeline_bound,target){return self.bind_error();}
-                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:None,vertices:self.vertex_view,viewport:self.viewport,scissor:self.scissor,depth:self.depth_bound,stencil_ref:self.stencil_ref})
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:None,vertices:self.vertex_view,viewport:self.viewport,scissor:self.scissor,depth:self.depth_bound,stencil_ref:self.stencil_ref,blend:self.blend})
             }
             // IASetIndexBuffer: published 16-byte view, R16_UINT only.
             153 if i==4=>{
@@ -643,7 +673,7 @@ impl Objects{
                 let len=b as usize*2;
                 if start.checked_add(len).is_none_or(|end|end>view.len){return self.bind_error();}
                 let indices=View{resource:view.resource,offset:view.offset+start,len};
-                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:Some(indices),vertices:self.vertex_view,viewport:self.viewport,scissor:self.scissor,depth:self.depth_bound,stencil_ref:self.stencil_ref})
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:Some(indices),vertices:self.vertex_view,viewport:self.viewport,scissor:self.scissor,depth:self.depth_bound,stencil_ref:self.stencil_ref,blend:self.blend})
             }
             // Default RTV only, from a live RGBA8 texture to an RTV heap.
             155 if i==0=>{
@@ -719,6 +749,13 @@ impl Objects{
                 if !self.recordable()||b>255{return self.bind_error();}
                 self.stencil_ref=b as u8;OK
             }
+            164 if i==4=>{
+                if !self.recordable(){return self.bind_error();}
+                if b==0{self.blend=Blend::ONE;return OK;}
+                let mut raw=[0;16];if !mem.copy_in(b,&mut raw){return self.bind_error();}
+                let Some(blend)=Blend::parse(raw)else{return self.bind_error();};
+                self.blend=blend;OK
+            }
             _=>NOT_IMPL,
         }
     }
@@ -732,6 +769,33 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
+    #[test]fn blend_factors_masks_snapshots_and_rollback(){
+        let mut d=Objects::new(48,56);let mut m=M([0;512]);
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=4;d.blend_mask=3;
+        d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
+        d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
+        let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
+        let draw=|rgb,blend|Work::Draw{binding:RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(rgb),Binding::Empty,Binding::Empty]},pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend};
+        assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+        for i in 0..4{m.0[128+4*i..132+4*i].copy_from_slice(&0x3f000000u32.to_le_bytes());}
+        assert_eq!(d.call(&mut m,164,[80,128,0,0,0]),OK);
+        assert_eq!(d.record(draw(0xff,d.blend)),OK);
+        for (i,b) in [0x3f000000u32,0x3f800000,0,0x3f800000].into_iter().enumerate(){m.0[128+4*i..132+4*i].copy_from_slice(&b.to_le_bytes());}
+        assert_eq!(d.call(&mut m,164,[80,128,0,0,0]),OK);
+        assert_eq!(d.record(draw(0xff00,d.blend)),OK);
+        assert_eq!(d.call(&mut m,164,[80,0,0,0,0]),OK);assert_eq!(d.blend,Blend::ONE);
+        assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0xffffff40u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
+        let saved=d.buffers[1].bytes;d.buffers[0].bytes[0]=99;
+        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+        d.reset_work();assert_eq!(d.blend,Blend::ONE);
+        m.0[128..132].copy_from_slice(&0x7fc00000u32.to_le_bytes());
+        assert_eq!(d.call(&mut m,164,[80,128,0,0,0]),INVALID);assert!(d.poisoned);
+        assert_eq!(Blend{factor:[1;4]}.apply(0xffffffff,0,15),0x80808080);
+        assert_eq!(Blend::ONE.apply(0xffffffff,0x12345678,0),0x12345678);
+    }
     #[test]fn stencil_replace_equal_and_rollback(){
         let mut d=Objects::new(48,56);
         d.refs=[5,0,0,0,1,1,0,1,1,1,1,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
@@ -741,7 +805,7 @@ mod tests{
         d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.stencil_enabled=true;d.pipeline_mode=2;
         d.buffers[0].bytes[..12].copy_from_slice(&[4,4,20,0,24,4,20,0,4,24,20,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
-        let draw=|rgb,reference|Work::Draw{binding:RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(rgb),Binding::Empty,Binding::Empty]},pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:Some(1),stencil_ref:reference};
+        let draw=|rgb,reference|Work::Draw{binding:RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(rgb),Binding::Empty,Binding::Empty]},pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:Some(1),stencil_ref:reference,blend:Blend::ONE};
         assert_eq!(d.record(Work::ClearBoth{generation:1,depth:u16::MAX,stencil:0}),OK);
         assert_eq!(d.record(draw(0xff,7)),OK);assert!(d.execute_work());
         assert_eq!(d.stencil[8*32+8],7);assert_eq!(d.stencil[1*32+1],0);
@@ -770,7 +834,7 @@ mod tests{
         d.buffers[0].bytes[..12].copy_from_slice(&[4,4,10,0,24,4,10,0,4,24,10,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=|rgb|RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(rgb),Binding::Empty,Binding::Empty]};
-        let draw=|rgb,scissor|Work::Draw{binding:binding(rgb),pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor,depth:Some(1),stencil_ref:0};
+        let draw=|rgb,scissor|Work::Draw{binding:binding(rgb),pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor,depth:Some(1),stencil_ref:0,blend:Blend::ONE};
         assert_eq!(d.record(Work::ClearDepth{generation:1,value:u16::MAX}),OK);
         assert_eq!(d.record(draw(0xff,Region::checked(0,0,12,32).unwrap())),OK);
         assert!(d.execute_work());assert_eq!(d.depth[8*32+8],10);assert_eq!(d.depth[8*32+16],u16::MAX);
@@ -798,7 +862,7 @@ mod tests{
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
         assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:d.viewport,scissor:d.scissor,depth:None,stencil_ref:0}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:d.viewport,scissor:d.scissor,depth:None,stencil_ref:0,blend:Blend::ONE}),OK);
         d.viewport=Region::FULL;d.scissor=Region::FULL;
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (12..17).contains(&x)&&(8..15).contains(&y)&&x+y<=25{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
@@ -818,7 +882,7 @@ mod tests{
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
         assert_eq!(d.record(Work::Barrier{resource:target,before:COMMON,after:RENDER_TARGET}),OK);
         assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:Some(vertices),viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:Some(vertices),viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend:Blend::ONE}),OK);
         assert!(d.execute_work());assert_eq!(d.buffers[1].state,RENDER_TARGET);
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
@@ -834,7 +898,7 @@ mod tests{
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let indices=d.resolve_range(d.va(0)+256,12).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:Some(indices),vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:Some(indices),vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend:Blend::ONE}),OK);
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (4..24).contains(&x)&&(4..24).contains(&y){0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;d.buffers[0].bytes[266]=64;
@@ -849,7 +913,7 @@ mod tests{
         d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend:Blend::ONE}),OK);
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;

@@ -789,7 +789,7 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         #[cfg(feature = "win32-render-self-test")]
         96..=106 => 17,
         #[cfg(feature="win32-d3d12-object-self-test")]
-        107..=163 => 18,
+        107..=164 => 18,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -2306,7 +2306,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
         if root==b.pages.root_address(){return Err(&b"DXGI roots overlap"[..]);}
         for task in [&mut a,&mut b]{task.context.gs_base=TEB as u64;if library==crate::pe_binding::Library::Dxgi{task.dxgi=Some(crate::win32_dxgi::Dxgi::new(0x7f8000072000,0x7f8000073000));}else if library==crate::pe_binding::Library::D3d12{task.d3d12=true;
                 #[cfg(feature="win32-d3d12-object-self-test")]
-                if matches!(first,0x5701|0x5801|0x5901|0x5a01|0x5b01|0x5c01|0x5d01|0x5e01|0x5f01|0x6001|0x6101|0x6201|0x6301){task.d3objects=Some(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008));}
+                if matches!(first,0x5701|0x5801|0x5901|0x5a01|0x5b01|0x5c01|0x5d01|0x5e01|0x5f01|0x6001|0x6101|0x6201|0x6301|0x6401){task.d3objects=Some(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008));}
             }
             #[cfg(feature = "win32-render-self-test")]
             if library==crate::pe_binding::Library::SvRender{task.pages.prepare_win32_heap(frames).ok_or(&b"software readback heap unavailable"[..])?;task.software=Some(crate::software_gpu::Device::new(task.id as u32).map_err(|_| &b"software device refused"[..])?);}}
@@ -2432,6 +2432,11 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
                                                 {
                                                     verify_win32_dxgi_pair(frames,timer_verified,0x6301,include_bytes!("../target/pe-fixture/win32/d3dstencil.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
                                                     serial::write(b"sysVoid: two isolated PE D3D12 stencil clients verified replace and equal masking\r\n");
+                                                    #[cfg(feature="win32-d3d12-blend-self-test")]
+                                                    {
+                                                        verify_win32_dxgi_pair(frames,timer_verified,0x6401,include_bytes!("../target/pe-fixture/win32/d3dblend.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
+                                                        serial::write(b"sysVoid: two isolated PE D3D12 blend clients verified factor snapshots and RGBA write masks\r\n");
+                                                    }
                                                 }
                                             }
                                         }
