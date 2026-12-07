@@ -1364,6 +1364,38 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
+    #[cfg(shader_draw_host)]
+    #[test]
+    fn guest_programmed_pipeline_snapshots_bytecode_and_draw_and_rejects_stale_generation(){
+        use crate::shader_stage::FIXTURE;
+        let mut d=Objects::new(48,56);let mut m=M([0;512]);
+        d.refs[0]=4;d.refs[2]=1;d.refs[4]=1;d.refs[5]=1;
+        d.open=true;d.list_epoch=d.epoch;
+        d.buffers[0]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
+        m.0[16..32].copy_from_slice(&PSO);
+        m.0[128..136].copy_from_slice(b"SVSHDR01");
+        for (at,v) in [(136,192u64),(144,FIXTURE.len()as u64),(152,192),(160,FIXTURE.len()as u64)]{m.0[at..at+8].copy_from_slice(&v.to_le_bytes());}
+        m.0[192..192+FIXTURE.len()].copy_from_slice(FIXTURE);
+        assert_eq!(d.call(&mut m,171,[48,128,16,176,0]),OK);
+        assert_eq!(u64::from_le_bytes(m.0[176..184].try_into().unwrap()),d.address(9));
+        let pipeline=d.address(9);let list=d.address(4);let resource=d.address(5);let queue=d.address(2);
+        m.0[192..192+FIXTURE.len()].fill(0);
+        let regs=[[-0.875f32,0.875,0.0,1.0],[0.375,0.875,0.0,1.0],[-0.875,-0.375,0.0,1.0],[0.125,-0.125,0.0,0.0],[0.25,0.125,0.5,0.25]];
+        for (i,v) in regs.iter().flatten().enumerate(){m.0[280+4*i..284+4*i].copy_from_slice(&v.to_bits().to_le_bytes());}
+        assert_eq!(d.call(&mut m,172,[list,resource,280,pipeline,0]),OK);
+        m.0[280..360].fill(0xff);
+        assert_eq!(d.call(&mut m,123,[list,0,0,0,0]),OK);
+        m.0[384..392].copy_from_slice(&list.to_le_bytes());
+        assert_eq!(d.call(&mut m,125,[queue,1,384,0,0]),OK);
+        assert_eq!(d.submitted,1);
+        for y in 0..32{for x in 0..32{
+            let expected=if x>=4&&y>=4&&x+y<=27{let r=((x+8)*255+16)/32;let g=((y+4)*255+16)/32;r.min(255)as u32|((g.min(255)as u32)<<8)|(128<<16)|(64<<24)}else{0};
+            let i=4*(y*32+x);assert_eq!(&d.storage[0][i..i+4],&expected.to_le_bytes());
+        }}
+        let saved=d.storage[0].to_vec();assert_eq!(d.call(&mut m,110,[pipeline,0,0,0,0]),0);
+        assert_eq!(d.call(&mut m,125,[queue,1,384,0,0]),REMOVED);
+        assert_eq!(d.submitted,1);assert_eq!(&d.storage[0],&saved[..]);assert!(d.guest_pipeline.is_none());
+    }
     struct MappedMemory{base:M,pages:[[u8;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[bool;RESOURCE_SLOTS],mapped_len:[usize;RESOURCE_SLOTS],pool:GraphicsPagePool}
     impl MappedMemory{
         fn new()->Self{Self{base:M([0;512]),pages:[[0;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS],mapped_len:[0;RESOURCE_SLOTS],pool:GraphicsPagePool::new()}}
