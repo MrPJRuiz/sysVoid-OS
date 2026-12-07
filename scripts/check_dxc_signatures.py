@@ -187,6 +187,25 @@ def main():
             evaluation = [inspector, "--dxil-eval-io", str(binary)]
             print(invoke(evaluation + ["2", "3", "4", "1"], marker="result=5,20,19,1.5").strip())
             invoke(evaluation + ["3e38", "3e38", "4", "1"], expected_error="DXIL stage I/O evaluation: Unsupported")
+        if args.metadata:
+            # Exercise actual SM6.0 resource metadata rather than fabricated
+            # bitcode. Keep the resource-bearing shaders non-executable.
+            for name, source, accepted in (
+                ("cbuffer", "cbuffer C : register(b0) { float4 tint; }; float4 main(float4 p : SV_Position) : SV_Target { return p * tint; }", True),
+                ("two-cbuffers", "cbuffer C : register(b0) { float4 tint; }; cbuffer D : register(b1) { float4 bias; }; float4 main(float4 p : SV_Position) : SV_Target { return p * tint + bias; }", False),
+                ("texture-resource", "Texture2D<float4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(0,0,0)) + p; }", False),
+            ):
+                hlsl, binary = root / f"{name}.hlsl", root / f"{name}.dxil"
+                hlsl.write_text(source, encoding="ascii")
+                invoke([dxc, "-T", "ps_6_0", "-E", "main", "-Fo", str(binary), str(hlsl)])
+                if accepted:
+                    print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
+                    print(invoke([inspector, "--dxil-cbuffer", str(binary)], marker="single_cbuffer_metadata=true").strip())
+                    invoke([inspector, "--dxil-eval-io", str(binary), "1", "2", "3", "4"],
+                           expected_error="DXIL stage I/O body:")
+                else:
+                    invoke([inspector, "--dxil-cbuffer", str(binary)], expected_error="DXIL constant-buffer metadata:")
+            invoke([inspector, "--dxil-cbuffer", binaries["pixel"]], expected_error="DXIL constant-buffer metadata:")
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
