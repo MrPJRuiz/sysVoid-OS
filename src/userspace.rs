@@ -473,6 +473,13 @@ impl Task {
             #[cfg(feature = "win32-dxgi-self-test")]
             16 => {
                 let r=&self.context.registers;let op=r.rax;let args=[r.rcx,r.rdx,r.r8,r.r9,r.r10];
+                // Only the dedicated pair exercises the public constructor.
+                // Normal capability probes still report unsupported.
+                #[cfg(feature="dxil-pe-self-test")]
+                if op==95&&self.d3d12&&matches!(self.id,0x6a01|0x6a02){
+                    self.context.registers.rax=self.d3objects.as_mut().map_or(0x887a0004,|d|d.call(&mut self.pages,op,args));
+                    return Ok(());
+                }
                 self.context.registers.rax=if op==95&&self.d3d12{crate::win32_dxgi::create_device(&mut self.pages,args)}
                     else{self.dxgi.as_mut().map_or(0x887a0004,|d|d.call(&mut self.pages,op,args))};
             }
