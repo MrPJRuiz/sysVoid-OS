@@ -354,6 +354,8 @@ fn kernel_main(
         serial::write(b"sysVoid: bounded LLVM bitstream record decoding and malformed block rejection verified\r\n");
         if !shader_stage::qualification(){serial::write(b"sysVoid: private float4 shader stage qualification failed\r\n");halt();}
         serial::write(b"sysVoid: private float4 shader stage input output and RGBA8 conversion verified\r\n");
+        if software_gpu::shader_draw::qualification().is_err(){serial::write(b"sysVoid: programmed software triangle qualification failed\r\n");halt();}
+        serial::write(b"sysVoid: programmed software triangle pixel readback and transactional shader failure verified\r\n");
     }
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
     {
