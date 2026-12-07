@@ -6,7 +6,7 @@ const NAME_LIMIT:usize=128;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Structure,Unsupported,Limit,Reference,Type,Entry,Version}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Other}
+enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),Other}
 #[derive(Clone,Copy)]
 struct Symbol{bytes:[u8;NAME_LIMIT],len:usize}
 const EMPTY_SYMBOL:Symbol=Symbol{bytes:[0;NAME_LIMIT],len:0};
@@ -160,4 +160,139 @@ pub fn inspect(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Resul
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     state.finish(m,major,minor)
+}
+
+// Restricted SM6.0 single-block loadInput/storeOutput path. The caller must
+// first enforce the one-input/one-output float4 container signature policy.
+// This is an offline reference mapping, not a general DXIL evaluator.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct IoProgram{lanes:[u8;4]}
+impl IoProgram{
+    pub fn lanes(&self)->[u8;4]{self.lanes}
+    pub fn run(&self,input:[f32;4])->Result<[f32;4],Error>{
+        if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
+        Ok(self.lanes.map(|i|input[i as usize]))
+    }
+}
+struct Body<'a,'t>{
+    state:&'a mut State<'t>,io:StageIo,active:bool,seen:bool,declared:bool,
+    local:bool,local_seen:bool,ty:Option<u16>,calls:usize,returned:bool,
+    outputs:[u8;4],written:u8,
+}
+impl<'a,'t> Body<'a,'t>{
+    fn new(state:&'a mut State<'t>,io:StageIo)->Self{
+        Self{state,io,active:false,seen:false,declared:false,local:false,local_seen:false,
+            ty:None,calls:0,returned:false,outputs:[0;4],written:0}
+    }
+    fn relative(&self,distance:u64)->Result<Value,Error>{
+        if distance==0{return Err(Error::Reference);}
+        let id=(self.state.count as u64).checked_sub(distance).ok_or(Error::Reference)?;
+        self.state.value(id)
+    }
+    fn integer(&self,distance:u64,width:u32)->Result<u64,Error>{
+        let Value::Integer{ty,bits}=self.relative(distance)? else{return Err(Error::Type);};
+        if self.state.types.get(ty).ok_or(Error::Type)?.kind!=Kind::Integer(width){return Err(Error::Type);}
+        Ok(bits)
+    }
+    fn event(&mut self,event:Event<'_>)->Result<(),Error>{
+        match event{
+            Event::Enter{block:12,parent:Some(8)}=>{
+                if self.seen{return Err(Error::Structure);}
+                self.seen=true;self.active=true;
+            }
+            Event::Exit{block:12} if self.active=>{
+                if !self.returned||self.local{return Err(Error::Structure);}
+                self.active=false;
+            }
+            Event::Enter{block:11,parent:Some(12)} if self.active=>{
+                if !self.declared||self.local_seen||self.calls!=0||self.returned{return Err(Error::Structure);}
+                self.local_seen=true;self.local=true;
+            }
+            Event::Exit{block:11} if self.local=>self.local=false,
+            Event::Enter{..} if self.active=>return Err(Error::Unsupported),
+            Event::Record(r) if self.active=>{
+                if r.blob.is_some(){return Err(Error::Unsupported);}
+                if self.local&&r.block==11{self.constant(r)?;}
+                else if r.block==12&&!self.local{self.instruction(r)?;}
+                else{return Err(Error::Structure);}
+            }
+            _=>{}
+        }
+        Ok(())
+    }
+    fn constant(&mut self,r:Record<'_>)->Result<(),Error>{
+        let a=r.operands;
+        if r.code==1{
+            if a.len()!=1{return Err(Error::Structure);}
+            let ty=self.state.type_id(a[0])?;
+            if !matches!(self.state.types.get(ty).unwrap().kind,Kind::Integer(8|32)){return Err(Error::Type);}
+            self.ty=Some(ty);return Ok(());
+        }
+        let ty=self.ty.ok_or(Error::Structure)?;
+        let Kind::Integer(w)=self.state.types.get(ty).ok_or(Error::Type)?.kind else{return Err(Error::Type);};
+        let v=match(r.code,a){
+            (2,[])=>Value::Integer{ty,bits:0},
+            (3,[])=>Value::Undef{ty},
+            (4,[raw]) if raw&1==0&&*raw>>w==0=>Value::Integer{ty,bits:raw>>1},
+            _=>return Err(Error::Unsupported),
+        };
+        self.state.push(v)
+    }
+    fn instruction(&mut self,r:Record<'_>)->Result<(),Error>{
+        let a=r.operands;
+        if self.returned{return Err(Error::Structure);}
+        if !self.declared{
+            if r.code!=1||a!=[1]{return Err(Error::Unsupported);}
+            self.declared=true;return Ok(());
+        }
+        if r.code==10&&a.is_empty(){self.returned=true;return Ok(());}
+        if r.code!=34||a.len()!=9||a[0]!=0||a[1]!=32768{return Err(Error::Unsupported);}
+        if self.calls>=32{return Err(Error::Limit);}
+        self.calls+=1;
+        let callee=(self.state.count as u64).checked_sub(a[3]).ok_or(Error::Reference)?;
+        if a[3]==0{return Err(Error::Reference);}
+        let Value::Function{signature,declaration:true,cc:0}=self.state.value(callee)? else{return Err(Error::Type);};
+        if u64::from(signature)!=a[2]{return Err(Error::Type);}
+        let opcode=self.integer(a[4],32)?;
+        if self.integer(a[5],32)?!=0||self.integer(a[6],32)?!=0{return Err(Error::Unsupported);}
+        let column=self.integer(a[7],8)?;
+        if column>=4{return Err(Error::Reference);}
+        if callee==self.io.load&&opcode==4{
+            let Value::Undef{ty}=self.relative(a[8])? else{return Err(Error::Unsupported);};
+            if self.state.types.get(ty).ok_or(Error::Type)?.kind!=Kind::Integer(32){return Err(Error::Type);}
+            self.state.push(Value::Lane(column as u8))?;
+        }else if callee==self.io.store&&opcode==5{
+            let Value::Lane(input)=self.relative(a[8])? else{return Err(Error::Type);};
+            let bit=1u8<<column;
+            if self.written&bit!=0{return Err(Error::Structure);}
+            self.outputs[column as usize]=input;self.written|=bit;
+        }else{return Err(Error::Unsupported);}
+        Ok(())
+    }
+    fn finish(&self)->Result<IoProgram,Error>{
+        if !self.seen||self.active||!self.declared||!self.returned||self.written!=15{return Err(Error::Structure);}
+        Ok(IoProgram{lanes:self.outputs})
+    }
+}
+pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<IoProgram,Error>{
+    if major!=6||minor!=0{return Err(Error::Unsupported);}
+    let types=shader_types::inspect(bytes).map_err(Error::Types)?;
+    let mut state=State::new(&types);let mut error=None;
+    shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
+    if let Some(e)=error{return Err(e);}
+    state.finish(m,major,minor)?;
+    let io=state.stage_io()?;
+    let mut body=Body::new(&mut state,io);
+    shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=body.event(e).err();}}).map_err(Error::Stream)?;
+    if let Some(e)=error{return Err(e);}
+    body.finish()
+}
+#[cfg(test)]
+mod io_tests{
+    use super::*;
+    #[test]fn float4_mapping_is_finite_and_ordered(){
+        let p=IoProgram{lanes:[1,0,2,3]};
+        assert_eq!(p.run([0.25,0.5,0.75,1.0]),Ok([0.5,0.25,0.75,1.0]));
+        assert_eq!(p.run([0.0,f32::NAN,0.0,1.0]),Err(Error::Unsupported));
+    }
 }
