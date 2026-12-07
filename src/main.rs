@@ -338,6 +338,12 @@ fn kernel_main(
         }
         let root10=include_bytes!(env!("SYSVOID_DXIL_ROOT10_FIXTURE"));
         let root11=include_bytes!(env!("SYSVOID_DXIL_ROOT11_FIXTURE"));
+        let cbv10=include_bytes!(env!("SYSVOID_DXIL_CBV10_FIXTURE"));
+        let cbv11=include_bytes!(env!("SYSVOID_DXIL_CBV11_FIXTURE"));
+        if !win32_d3d12_objects::dxil_cbv_qualification(cbv10,cbv11)||!kernel_stack::verify(){
+            serial::write(b"sysVoid: serialized DXIL root CBV qualification failed\r\n");halt();
+        }
+        serial::write(b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified\r\n");
         if !win32_d3d12_objects::dxil_guest_qualification(vs,ps,overflow,root10,root11)||!kernel_stack::verify(){
             serial::write(b"sysVoid: standard DXIL recorded RGBA command qualification failed\r\n");halt();
         }
