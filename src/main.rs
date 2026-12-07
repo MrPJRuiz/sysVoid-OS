@@ -156,6 +156,8 @@ mod win32_gdi32;
 mod win32_dxgi;
 #[cfg(all(feature = "win32-d3d12-object-self-test",not(feature = "exception-self-test")))]
 mod win32_d3d12_objects;
+#[cfg(feature="win32-d3d12-object-self-test")]
+mod shader_container;
 #[cfg(all(any(feature = "win32-render-self-test",feature="win32-d3d12-object-self-test"), not(feature = "exception-self-test")))]
 mod software_gpu;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
@@ -338,6 +340,8 @@ fn kernel_main(
             halt();
         }
         serial::write(b"sysVoid: post-PE graphics stack guard verified\r\n");
+        if !shader_container::qualification(){serial::write(b"sysVoid: shader structural inspection failed\r\n");halt();}
+        serial::write(b"sysVoid: bounded DirectX shader container structure and malformed range rejection verified\r\n");
     }
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
     {
