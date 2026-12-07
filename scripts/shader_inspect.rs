@@ -1,6 +1,8 @@
 //! Read-only shader inspection; never executes or claims validation.
 #[path="../src/shader_container.rs"]
 mod shader_container;
+#[path="../src/shader_signature.rs"]
+mod shader_signature;
 #[path="../src/shader_bitstream.rs"]
 mod shader_bitstream;
 #[path="../src/shader_ir.rs"]
@@ -17,16 +19,17 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let signatures=first=="--signatures";
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
     let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
     let evaluate=first=="--eval-integer"||float||stage.is_some();
-    let path=if raw||evaluate||records{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records||signatures{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
     if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Err("regular file required".into());}
     let mut bytes=Vec::new();
@@ -80,6 +83,16 @@ fn run()->Result<(),String>{
     if raw{return inspect_bitcode(&bytes);}
     let container=shader_container::Container::parse(&bytes).map_err(|e|format!("{e:?}"))?;
     let program=container.program().map_err(|e|format!("{e:?}"))?;
+    if signatures{
+        let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
+        println!("signature stage={}",sig.stage);
+        for (direction,rows) in [("input",sig.input.elements()),("output",sig.output.elements())]{
+            for e in rows{println!("{direction} name={} index={} system={} component={} register={} mask={} usage={} stream={} precision={}",e.name,e.index,e.system,e.component,e.register,e.mask,e.usage,e.stream,e.precision);}
+        }
+        println!("simple_float4={}",sig.simple_float4().is_ok());
+        println!("Signature structure only; DXIL metadata and execution remain unverified.");
+        return Ok(());
+    }
     for part in container.parts(){println!("part={} bytes={}",String::from_utf8_lossy(&part.kind),part.data.len());}
     println!("encoding={:?} stage={} shader_model={}.{} payload_bytes={}",program.encoding,program.stage,program.major,program.minor,program.payload.len());
     if program.encoding==shader_container::Encoding::Dxil{inspect_bitcode(program.payload)?;}
