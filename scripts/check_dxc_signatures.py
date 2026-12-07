@@ -68,17 +68,40 @@ class HarnessTests(unittest.TestCase):
                 invoke(["inspector"], expected_error="restricted signature linkage: Stage")
 
 
+def check_structural(inspector, root):
+    """Exercise the actual inspector with known non-executable containers."""
+    v, p, bad = (str(root / f"signature-{name}.dxil") for name in ("vs", "ps", "bad"))
+    for binary, stage in ((v, 1), (p, 0)):
+        report = invoke([inspector, "--signatures", binary], marker=f"signature stage={stage}")
+        if "simple_float4=true" not in report.splitlines():
+            raise RuntimeError(f"expected supported structural signature: {binary}")
+    link = [inspector, "--link-signatures"]
+    invoke(link + [v, p], marker="simple_float4_link=true")
+    invoke(link + [p, v], expected_error="restricted signature linkage: Stage")
+    invoke(link + [bad, p], expected_error="vertex signature: Name")
+    invoke(link + [v], expected_error="missing pixel container")
+    invoke(link + [v, p, "extra"], expected_error="usage: shader-inspect --link-signatures VERTEX PIXEL")
+    invoke([inspector, "--signatures", bad], expected_error="signature: Name")
+    print("Structural signature/linkage gate passed; compiler output and execution not tested.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="test the qualification harness without DXC")
+    parser.add_argument("--structural-fixtures", type=Path, help="directory of generated structural containers")
     parser.add_argument("--dxc", type=Path, help="path to a selected DXC executable")
     parser.add_argument("--inspector", type=Path, help="path to built shader-inspect")
     args = parser.parse_args()
     if args.self_test:
-        if args.dxc or args.inspector:
-            parser.error("--self-test cannot be combined with tool paths")
+        if args.dxc or args.inspector or args.structural_fixtures:
+            parser.error("--self-test cannot be combined with tool or fixture paths")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(HarnessTests)
         return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
+    if args.structural_fixtures:
+        if args.dxc or not args.inspector:
+            parser.error("--structural-fixtures requires --inspector and excludes --dxc")
+        check_structural(str(args.inspector.resolve()), args.structural_fixtures.resolve())
+        return 0
     if not args.dxc or not args.inspector:
         parser.error("--dxc and --inspector are required for compiler qualification")
     dxc, inspector = str(args.dxc.resolve()), str(args.inspector.resolve())
