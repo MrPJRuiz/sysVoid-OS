@@ -25,7 +25,7 @@ fn run()->Result<(),String>{
     software_gpu::dxil_draw::qualification(&vs,&ps,&overflow).map_err(|e|format!("DXIL draw: {e:?}"))?;
     let root10=read(root10)?;let root11=read(root11)?;
     if !win32_d3d12_objects::dxil_guest_qualification(&vs,&ps,&overflow,&root10,&root11){return Err("standard DXIL recorded RGBA command qualification failed".into());}
-    println!("PASS: serialized DXC root signatures 1.0 and 1.1, public PSO creation and draw dispatch");
+    println!("PASS: experimental public device ABI, serialized DXC root signatures 1.0 and 1.1, public PSO creation and draw dispatch");
     println!("PASS: standard DXIL recorded RGBA command ownership and rollback");
     println!("PASS: standard DXIL RGB24 triangle all 1024 pixels, depth/viewport/scissor, culling, owned pipeline lifetime, late arithmetic rollback, fence and stage rejection");
     Ok(())
