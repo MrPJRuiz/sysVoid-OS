@@ -1,5 +1,11 @@
 //! Opt-in D3D12-shaped COM object experiment. Never advertises a feature level.
 use crate::file_calls::UserMemory;
+#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
+#[path="programmed_commands.rs"]
+mod programmed_commands;
+#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
+pub fn programmed_commands_qualification()->bool{programmed_commands::qualification()}
+
 const OK:u64=0;
 const INVALID:u64=0x80070057;
 const NO_INTERFACE:u64=0x80004002;
