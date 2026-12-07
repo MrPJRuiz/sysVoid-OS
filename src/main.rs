@@ -358,6 +358,8 @@ fn kernel_main(
         serial::write(b"sysVoid: programmed software triangle pixel readback and transactional shader failure verified\r\n");
         if !win32_d3d12_objects::programmed_target_qualification(){serial::write(b"sysVoid: programmed D3D12 target qualification failed\r\n");halt();}
         serial::write(b"sysVoid: private programmed D3D12 RGBA8 backing and stale target rejection verified\r\n");
+        if !win32_d3d12_objects::programmed_commands_qualification(){serial::write(b"sysVoid: programmed command list qualification failed\r\n");halt();}
+        serial::write(b"sysVoid: private programmed pipeline lifetime command rollback and frame capture verified\r\n");
     }
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
     {
