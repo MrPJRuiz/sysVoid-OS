@@ -705,3 +705,17 @@ Hosted cases cover creation limits, copy-only refusal, a 13x7 upload and
 9x5 cropped copy/readback chain, guard bytes and late-state rollback. Both
 native footprint clients add a 13x7 mapped round trip to the existing 32x32
 round trip. New qualification is pending.
+
+## Additional copy-only color formats (staging)
+
+Variable-size RGBA8 work passed CI run 207 (47818421222) at `78e8ae1`.
+The new section accepts four explicit uncompressed single-plane color
+formats: RGBA8_UNORM (28), BGRA8_UNORM (87), RG8_UNORM (49) and R8_UNORM
+(61). Tight backing size and copy offsets use 4, 4, 2 and 1 byte per texel
+respectively. Placed footprints keep 256-byte pitch and 512-byte offset
+alignment; GetCopyableFootprints returns the actual format and row byte count.
+Copies require identical formats; no swizzling or format conversion occurs.
+Only 32x32 RGBA8 remains eligible for the existing render-target pipeline.
+New hosted tests exercise all four formats, guard bytes and refusal paths.
+Native probes cover five full mapped round trips per process. Qualification
+of the new section is pending.
