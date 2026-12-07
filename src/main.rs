@@ -156,19 +156,23 @@ mod win32_gdi32;
 mod win32_dxgi;
 #[cfg(all(feature = "win32-d3d12-object-self-test",not(feature = "exception-self-test")))]
 mod win32_d3d12_objects;
-#[cfg(feature="win32-d3d12-object-self-test")]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
 mod shader_container;
-#[cfg(feature="win32-d3d12-object-self-test")]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
 mod shader_signature;
-#[cfg(feature="win32-d3d12-object-self-test")]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
 mod shader_bitstream;
-#[cfg(feature="win32-d3d12-object-self-test")]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
 mod shader_types;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_arithmetic;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_stage;
-#[cfg(all(any(feature = "win32-render-self-test",feature="win32-d3d12-object-self-test"), not(feature = "exception-self-test")))]
+#[cfg(feature="dxil-stage-self-test")]
+mod shader_metadata;
+#[cfg(feature="dxil-stage-self-test")]
+mod shader_module_values;
+#[cfg(all(any(feature = "win32-render-self-test",feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"), not(feature = "exception-self-test")))]
 mod software_gpu;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
 mod software_gpu_calls;
@@ -324,6 +328,15 @@ fn kernel_main(
         halt();
     }
     serial::write(b"sysVoid: owned kernel stack and boundary canary verified\r\n");
+    #[cfg(all(feature="dxil-stage-self-test",not(feature="exception-self-test")))]
+    {
+        let vs=include_bytes!(env!("SYSVOID_DXIL_VERTEX_FIXTURE"));
+        let ps=include_bytes!(env!("SYSVOID_DXIL_PIXEL_FIXTURE"));
+        if software_gpu::dxil_draw::qualification(vs,ps).is_err()||!kernel_stack::verify(){
+            serial::write(b"sysVoid: standard DXIL software draw failed\r\n");halt();
+        }
+        serial::write(b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified\r\n");
+    }
     let timer_verified = timer::verify_interrupts();
     if timer_verified {
         serial::write(b"sysVoid: verified three local APIC timer interrupts\r\n");
