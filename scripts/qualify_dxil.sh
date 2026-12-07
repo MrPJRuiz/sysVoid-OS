@@ -2,11 +2,13 @@
 # Reproducible hosted and native DXIL qualification; no tool installation or real disk access.
 # Use the checksum-pinned DXC release identified in .github/workflows/real-dxc-signatures.yml.
 set -euo pipefail
+phase=preflight
+trap 'printf "FAIL: DXIL qualification phase=%s line=%s exit=%s\n" "$phase" "$LINENO" "$?" >&2' ERR
 usage() { printf '%s\n' 'usage: bash scripts/qualify_dxil.sh DXC_ROOT [--host-only]' >&2; }
 if (( $# < 1 || $# > 2 )); then usage; exit 2; fi
 if [[ $# == 2 && $2 != --host-only ]]; then usage; exit 2; fi
 host_only=${2:-}
-compiler=$(realpath -e -- "$1")
+compiler=$(realpath -e -- "$1") || { echo 'DXC_ROOT does not exist' >&2; exit 2; }
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
 for tool in rustc python3; do
@@ -26,21 +28,26 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/sysvoid-dxil.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/fixtures"
 fixtures=$work/fixtures
+phase=toolchain
 rustc --version
 "$compiler/bin/dxc" --version
+phase=rust-tests
 rustc --edition=2024 --test --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o "$work/shader-tests"
 RUST_MIN_STACK=8388608 "$work/shader-tests"
 rustc --edition=2024 --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o "$work/shader-inspect"
+phase=signature-qualification
 python3 scripts/check_dxc_signatures.py --self-test
 python3 scripts/fixtures/shader_signature_fixture.py "$work"
 python3 scripts/check_dxc_signatures.py --structural-fixtures "$work" --inspector "$work/shader-inspect"
 python3 scripts/check_dxc_signatures.py --dxc "$compiler/bin/dxc" --inspector "$work/shader-inspect" --metadata
+phase=compiler-fixtures
 printf '%s\n' 'float4 main(float4 p : POSITION) : SV_Position { return p; }' > "$fixtures/vertex.hlsl"
 printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { return float4(p.y,p.x,p.z,p.w); }' > "$fixtures/pixel.hlsl"
 printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { precise float a = p.x * 3.0e38f; return float4(a,p.y,p.z,p.w); }' > "$fixtures/overflow.hlsl"
 "$compiler/bin/dxc" -T vs_6_0 -E main -Fo "$fixtures/vertex.dxil" "$fixtures/vertex.hlsl"
 "$compiler/bin/dxc" -T ps_6_0 -E main -Fo "$fixtures/pixel.dxil" "$fixtures/pixel.hlsl"
 "$compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/overflow.dxil" "$fixtures/overflow.hlsl"
+phase=hosted-draw
 rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o "$work/check-dxil-draw"
 "$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil"
 echo 'PASS: hosted DXIL qualification'
@@ -48,7 +55,9 @@ if [[ $host_only == --host-only ]]; then exit 0; fi
 export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
 export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
 export SYSVOID_DXIL_OVERFLOW_FIXTURE="$fixtures/overflow.dxil"
+phase=native-build
 cargo build --release --locked --offline --features dxil-stage-self-test --target-dir "$work/native"
 cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir "$work/boot"
+phase=native-qemu
 python3 scripts/smoke_boot.py "$code" "$vars" --image "$work/native/x86_64-unknown-uefi/release/sysvoid.efi" --program "$work/boot/x86_64-unknown-none/release/boot-check" --expect-dxil-stage
 echo 'PASS: native DXIL QEMU qualification'
