@@ -1,9 +1,11 @@
 name: Real DXC signature qualification
 on:
   push:
-    branches: [dev/win32-d3d12-real-dxc-staging]
+    branches: [main, dev/win32-d3d12-real-dxc-staging]
     paths:
       - 'src/**'
+      - 'apps/pe-fixture/**'
+      - 'runtime/win32/**'
       - 'scripts/**'
       - 'rust-toolchain*'
       - 'Cargo.*'
@@ -14,6 +16,12 @@ on:
     paths:
       - 'src/shader_*.rs'
       - 'src/software_dxil_draw.rs'
+      - 'src/dxil_guest_commands.rs'
+      - 'src/win32_d3d12_objects.rs'
+      - 'src/userspace.rs'
+      - 'apps/pe-fixture/**'
+      - 'runtime/win32/**'
+      - 'scripts/build_pe_fixture.py'
       - 'src/software_gpu.rs'
       - 'src/main.rs'
       - 'src/kernel_stack.rs'
@@ -101,7 +109,8 @@ jobs:
           export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
           export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
           cargo fetch --locked --target x86_64-unknown-uefi
-          cargo build --release --locked --offline --features dxil-stage-self-test --target-dir target/dxil-native
+          python3 scripts/build_pe_fixture.py
+          cargo build --release --locked --offline --features dxil-pe-self-test --target-dir target/dxil-native
           cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
       - name: Install QEMU and OVMF
         run: |
@@ -111,4 +120,4 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/dxil-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-dxil-stage
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/dxil-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-dxil-pe
