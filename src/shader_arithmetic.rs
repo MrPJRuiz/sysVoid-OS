@@ -148,6 +148,13 @@ mod tests{
         }
         assert!(start().event(rec(12,11,&[])).is_err());
         assert!(start().event(rec(12,34,&[])).is_err());
-        assert!(start().event(Event::Enter{block:11,parent:Some(12)}).is_err());
+        assert!(start().event(Event::Enter{block:11,parent:Some(8)}).is_err());
+        let mut s=start();s.event(Event::Enter{block:11,parent:Some(12)}).unwrap();
+        assert!(s.event(rec(11,4,&[2])).is_err());
+        assert!(s.event(rec(11,1,&[1])).is_err());
+        s.event(rec(11,1,&[0])).unwrap();
+        assert!(s.event(rec(11,3,&[])).is_err());
+        s.event(rec(11,4,&[7])).unwrap();s.event(Event::Exit{block:11}).unwrap();
+        assert!(s.event(Event::Enter{block:11,parent:Some(12)}).is_err());
     }
 }
