@@ -2382,6 +2382,18 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
                 if capture.is_some(){return Err(&b"guest texture publication missing"[..]);}
                 #[cfg(feature="win32-d3d12-object-self-test")]
                 if [&a,&b].iter().any(|t|t.d3objects.as_ref().is_some_and(|d|!d.empty()||!t.pages.graphics_buffers_empty())){return Err(&b"D3D12 object cleanup failed"[..]);}
+                #[cfg(feature="win32-d3d12-object-self-test")]
+                for task in [&mut a,&mut b]{
+                    if let Some(owner)=task.d3objects.take(){
+                        let span=owner.span();
+                        drop(owner);
+                        // The enclosing frame checkpoint has not yet been
+                        // rewound, so this retired span cannot be reallocated.
+                        if (span.start..span.end).step_by(8).any(|p|unsafe{core::ptr::with_exposed_provenance::<u64>(p).read_volatile()}!=0){
+                            return Err(b"D3D12 retired supervisor backing not scrubbed");
+                        }
+                    }
+                }
                 if [&a,&b].iter().any(|t|t.dxgi.as_ref().is_some_and(|d|!d.empty())){return Err(&b"DXGI graphics cleanup failed"[..]);}
                 #[cfg(feature = "win32-render-self-test")]
                 if [&a,&b].iter().any(|t|t.software.as_ref().is_some_and(|d|!d.empty()||!t.pages.win32_heap_empty())){return Err(&b"software resource teardown failed"[..]);}
