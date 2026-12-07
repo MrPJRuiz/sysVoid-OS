@@ -1,25 +1,20 @@
 # Current development handoff
 
-Main at `85cf6e9` is fully qualified. Continue on `dev/win32-d3d12-eight-page-staging` based on `eb117cb`.
+Continue on `dev/win32-d3d12-128-textures-staging`, based on `601991f`.
 
-## Eight-page graphics resources (staging)
+## 128-texel copy-only dimensions (staging)
 
-The 64x64 texture implementation at `85cf6e9` passed both jobs in run 214
-(74 steps) and was fast-forwarded to main. The variable-backing implementation
-passed focused native QEMU qualification in run 216 (47826890355); full
-regression qualification is still required.
+The 32 KiB eight-page resource milestone passed focused native QEMU run 217
+(47827327019). Full regression qualification is still required.
 
-This milestone doubles the experimental per-resource limit from 16 KiB to
-32 KiB. Each context has 24-page committed and scratch banks (96 KiB each)
-and a 16-page CPU mapping pool. Resource backing ownership masks are 32 bits;
-the synthetic address stride reserves 32 KiB per slot and 128 KiB per
-generation. Three logical resource slots and the 64 KiB guarded user virtual
-mapping stride remain unchanged. Texture dimensions remain 64x64 copy-only
-and 32x32 render-target. This remains a bounded software implementation.
+Copy-only dimensions now range independently from 1 to 128, subject to the
+32 KiB tight resource size budget. RGBA8/BGRA8 support up to 128x64 or 64x128;
+RG8 and R8 support 128x128. Public GetCopyableFootprints rounds row bytes up
+to a 256-byte multiple, allowing 512-byte row pitches for wider four-byte
+formats. The final row excludes trailing padding; a placed footprint must
+fit the actual destination buffer. Rendering and depth remain 32x32.
+Hosted tests verify full eight-page transfers, a 65-texel width with row
+padding, exact queried pitches and bounds. Native PE clients exercise 13
+texture cases and compare every readback byte. Qualification pending.
 
-Hosted tests verify eight-page mapping, allocation exhaustion, full 32 KiB
-copy and zeroed reuse. Native PE tests transfer textures into the upper
-16 KiB of 32 KiB mapped buffers, verify every byte including padding, and
-exercise pool exhaustion and protected peer retention. Qualification pending.
-
-Next: qualify the larger buffer contract before increasing texture dimensions or beginning standard shader execution.
+Next: qualify 128-texel copies and investigate standard shader bytecode validation.
