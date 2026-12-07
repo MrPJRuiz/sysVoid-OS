@@ -53,7 +53,7 @@ sysvoid_d3dfootprint_entry:
     cmp eax,0
     jne fail
     mov r13,[rsp+88]
-    // Native mapped texture round-trip: two resource slots, reused CPU heap.
+    // Native mapped texture round-trip: three simultaneous resource slots.
     mov dword ptr [rsp+624],5
     call qword ptr [rip+__imp_GetCurrentProcessId]
     mov [rsp+136],eax
@@ -227,6 +227,19 @@ mapped_check_word:
     cmp ecx,1024
     jb mapped_check
 mapped_release:
+    cmp dword ptr [rsp+140],0
+    jne mapped_release_readback
+    // Keep UPLOAD and texture live while creating the third READBACK resource.
+    mov [rsp+144],r14
+    mov rax,[rsp+128]
+    mov [rsp+152],rax
+    jmp mapped_reset
+mapped_release_readback:
+    mov rax,[rsp+128]
+    cmp rax,[rsp+152]
+    je fail
+    cmp r14,[rsp+144]
+    je fail
     mov rcx,r14
     xor edx,edx
     xor r8d,r8d
@@ -237,6 +250,17 @@ mapped_release:
     call qword ptr [rax+16]
     test eax,eax
     jnz fail
+    mov rcx,[rsp+144]
+    xor edx,edx
+    xor r8d,r8d
+    mov rax,[rcx]
+    call qword ptr [rax+72]
+    mov rcx,[rsp+144]
+    mov rax,[rcx]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+mapped_reset:
     mov rcx,r12
     mov rax,[r12]
     call qword ptr [rax+64]
