@@ -11,7 +11,30 @@ pub(super) fn draw_state(viewport:Region,scissor:Region)->crate::software_gpu::d
     DrawState{viewport:Viewport{x:viewport.left,y:viewport.top,width:viewport.right-viewport.left,height:viewport.bottom-viewport.top,min_depth:0.0,max_depth:1.0},
         scissor:Scissor{left:scissor.left,top:scissor.top,right:scissor.right,bottom:scissor.bottom},..DrawState::DEFAULT}
 }
+// Root-signature-only DXBC container; no arbitrary shader or resource bindings.
+// Format reference: https://llvm.org/docs/DirectX/DXContainer.html#root-signature-rts0-part
+fn empty_root(bytes:&[u8])->Option<u32>{
+    let c=crate::shader_container::Container::parse(bytes).ok()?;
+    let mut parts=c.parts();let p=parts.next()?;
+    if p.kind!=*b"RTS0"||p.data.len()!=24||parts.next().is_some()||bytes.len()!=68{return None;}
+    let w=|i:usize|u32::from_le_bytes(p.data[i..i+4].try_into().unwrap());
+    let version=w(0);
+    if !matches!(version,1|2)||w(4)!=0||w(12)!=0||!matches!(w(8),0|24)||!matches!(w(16),0|24)||w(20)!=1{return None;}
+    Some(version)
+}
 impl Objects{
+    pub(super) fn create_dxil_serialized_root(&mut self,mem:&mut impl ResourceMemory,blob:u64,len:u64,iid:u64,out:u64)->u64{
+        if !Self::output(mem,out,0){return POINTER;}
+        if self.removed{return REMOVED;}
+        if len==0||len>8192{return INVALID;}
+        let mut raw=[0u8;8192];
+        if !mem.copy_in(blob,&mut raw[..len as usize]){return POINTER;}
+        if empty_root(&raw[..len as usize]).is_none(){return NOT_IMPL;}
+        let Some(g)=self.root_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
+        let status=self.create_child(mem,8,iid,out);
+        if status==OK{self.root=Some(RootLayout{count:0,kinds:[0;4]});self.root_generation=g;}
+        status
+    }
     pub(super) fn dxil_view_valid(&self,view:View,target:Resource)->bool{
         if !self.current(view.resource)||view.resource.slot==target.slot||view.len!=48{return false;}
         let b=self.buffers[view.resource.slot];
@@ -112,7 +135,8 @@ const PA:usize=VA+MAX_SHADER;
 const DESC:usize=PA+MAX_SHADER;
 const ELEMENT:usize=DESC+656;
 const SEMANTIC:usize=ELEMENT+32;
-const SIZE:usize=SEMANTIC+16;
+const ROOT_BLOB:usize=SEMANTIC+16;
+const SIZE:usize=ROOT_BLOB+8192;
 const OUT:usize=96;
 const REGS:usize=128;
 const LIST:usize=192;
@@ -206,12 +230,27 @@ fn failure_case(vs:&[u8],ps:&[u8])->bool{
     // The clear and the first covered fragment precede the overflow.
     execute(&mut d,&mut m)==REMOVED&&d.submitted==0&&unchanged(&d)&&d.buffers[0].state==RENDER_TARGET
 }
-fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8])->bool{
+fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8],root:&[u8])->bool{
     if !m.descriptor(vs,ps){return false;}
-    m.0[32..48].copy_from_slice(b"SVROOT00\0\0\0\0\0\0\0\0");
+    if root.len()!=68{return false;}
     m.0[16..32].copy_from_slice(&ROOT);
     let device=d.address(0);
-    if d.call(m,143,[device,32,16,16,104])!=OK{return false;}
+    m.0[ROOT_BLOB..ROOT_BLOB+root.len()].copy_from_slice(root);
+    let args=[device,ROOT_BLOB as u64,root.len() as u64,16,104];
+    // All meaningful header fields: reject an unknown version, nonempty
+    // parameter/sampler declarations, bad offsets and incompatible flags.
+    for (at,value) in [(44usize,99u32),(48,1),(52,25),(56,1),(60,25),(64,0)]{
+        let prior:[u8;4]=m.0[ROOT_BLOB+at..ROOT_BLOB+at+4].try_into().unwrap();
+        m.0[ROOT_BLOB+at..ROOT_BLOB+at+4].copy_from_slice(&value.to_le_bytes());
+        let status=d.call(m,176,args);
+        m.0[ROOT_BLOB+at..ROOT_BLOB+at+4].copy_from_slice(&prior);
+        if status!=NOT_IMPL||d.root_generation!=0||d.refs[8]!=0{return false;}
+    }
+    if d.call(m,176,[device,SIZE as u64,68,16,104])!=POINTER{return false;}
+    if d.call(m,176,[device,ROOT_BLOB as u64,8193,16,104])!=INVALID{return false;}
+    if d.call(m,176,args)!=OK||d.root_generation!=1{return false;}
+    m.0[ROOT_BLOB..ROOT_BLOB+root.len()].fill(0);
+
     m.0[16..32].copy_from_slice(&PSO);
     m.put(DESC,d.address(8));
     m.put(DESC+8,VA as u64);m.put(DESC+16,vs.len() as u64);
@@ -248,9 +287,9 @@ fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8])->bool{
 }
 // Public IA/OM method dispatch, with either PSO constructor.
 // Descriptor and scissor are captured; upload contents are read at execution.
-fn bound_case(vs:&[u8],ps:&[u8],stale:bool,public:bool)->bool{
+fn bound_case(vs:&[u8],ps:&[u8],stale:bool,root:Option<&[u8]>)->bool{
     let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
-    if public{if !public_create(&mut d,&mut m,vs,ps){return false;}}else if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK{return false;}
+    if let Some(root)=root{if !public_create(&mut d,&mut m,vs,ps,root){return false;}}else if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK{return false;}
     d.refs[7]=1;d.refs[6]=1;d.refs[0]+=2;
     d.buffers[1]=Buffer{size:256,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
     let Some(span)=d.storage.plan(1,256)else{return false;};d.storage.install(1,span);
@@ -286,6 +325,6 @@ fn bound_case(vs:&[u8],ps:&[u8],stale:bool,public:bool)->bool{
     }}
     true
 }
-pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->bool{
-    valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,false)&&bound_case(vs,ps,true,false)&&bound_case(vs,ps,false,true)&&bound_case(vs,ps,true,true)
+pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],root11:&[u8])->bool{
+    empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
 }
