@@ -59,8 +59,10 @@ fn raster(scratch:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Re
 }
 /// Original identity VS / xy-swizzle PS fixture oracle. Checks every pixel
 /// and verifies invalid geometry cannot update the target or fence.
-pub fn qualification(vs:&[u8],ps:&[u8])->Result<()>{
+pub fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->Result<()>{
     let p=Pipeline::compile(vs,ps)?;
+    let fail=Pipeline::compile(vs,overflow)?;
+    if fail.pixel.run([0.5,0.5,0.25,1.0]).is_err()||fail.pixel.run([1.5,0.5,0.25,1.0]).is_ok(){return Err(Error::Invalid);}
     if Pipeline::compile(ps,vs).is_ok(){return Err(Error::Invalid);}
     let mut d=Device::new(23)?;let target=d.allocate(State::RenderTarget)?;
     let positions=[[-1.0,1.0,0.25,1.0],[0.0,1.0,0.25,1.0],[-1.0,0.0,0.25,1.0]];
@@ -69,6 +71,7 @@ pub fn qualification(vs:&[u8],ps:&[u8])->Result<()>{
     let before=d.resources[d.index(target)?].pixels;
     let mut invalid=positions;invalid[1][3]=2.0;
     if d.submit_dxil_triangle(2,target,&p,invalid)!=Err(Error::Invalid)||d.completed()!=1||d.resources[d.index(target)?].pixels!=before{return Err(Error::Invalid);}
+    if d.submit_dxil_triangle(2,target,&fail,positions)!=Err(Error::Invalid)||d.completed()!=1||d.resources[d.index(target)?].pixels!=before{return Err(Error::Invalid);}
     d.submit_dxil_triangle(2,target,&p,positions)?;
     if d.submit_dxil_triangle(2,target,&p,positions)!=Err(Error::Fence){return Err(Error::Invalid);}
     d.submit(3,&[Command::Barrier{resource:target,from:State::RenderTarget,to:State::Present}])?;
