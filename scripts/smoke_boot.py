@@ -1141,6 +1141,7 @@ def smoke(
                         markers=tuple(m for m in markers if m!=GRAPHICS)
                     if mode in ("win32-d3blend","virtio-d3present"):
                         markers += (b"sysVoid: bounded DirectX shader container structure and malformed range rejection verified",\
+                                    b"sysVoid: bounded SM6 signature rows and private float4 linkage verified",\
                                     b"sysVoid: bounded LLVM bitstream record decoding and malformed block rejection verified",\
                                     b"sysVoid: private float4 shader stage input output and RGBA8 conversion verified",\
                                     b"sysVoid: programmed software triangle pixel readback and transactional shader failure verified",\
