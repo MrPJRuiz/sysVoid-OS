@@ -61,7 +61,7 @@ jobs:
           work="$RUNNER_TEMP/sysvoid-dxc/compiler"
           export LD_LIBRARY_PATH="$work/lib"
           python3 scripts/check_dxc_signatures.py --dxc "$work/bin/dxc" --inspector target/dxc-host/shader-inspect --metadata
-      - name: Build and boot opt-in native DXIL draw qualification
+      - name: Compile native shader fixtures and qualify hosted draw
         shell: bash
         run: |
           set -euo pipefail
@@ -77,12 +77,23 @@ jobs:
           "$work/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/overflow.dxil" "$fixtures/overflow.hlsl"
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o target/dxc-host/check-dxil-draw
           target/dxc-host/check-dxil-draw "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil"
+      - name: Build opt-in native DXIL EFI and boot-check images
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixtures="$RUNNER_TEMP/sysvoid-dxc/native-fixtures"
           export SYSVOID_DXIL_OVERFLOW_FIXTURE="$fixtures/overflow.dxil"
           export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
           export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
           cargo fetch --locked --target x86_64-unknown-uefi
           cargo build --release --locked --offline --features dxil-stage-self-test --target-dir target/dxil-native
           cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
+      - name: Install QEMU and OVMF
+        run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 ovmf
+      - name: Verify native DXIL draw and stack guard in QEMU
+        shell: bash
+        run: |
+          set -euo pipefail
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/dxil-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-dxil-stage
