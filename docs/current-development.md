@@ -1,29 +1,30 @@
 # Current development handoff
 
-The last user-requested main promotion is `57ddeba` (orientation/culling).
-Subsequent sections remain on development branches.
+Main remains at the user-requested promotion `57ddeba` (orientation/culling).
+The subsequent two-sided stencil, texture copy, footprint, layout-query and
+CPU mapping work is retained on development branches. The mapping handoff
+at `a1d1b3c` records 57 hosted tests and the combined native QEMU gate passing.
 
-Continue on `dev/win32-d3d12-mapping-staging`, based on
-`dev/win32-d3d12-layout-query-staging` at `0510549`.
-Completed section: DEFAULT/UPLOAD/READBACK heap validation and properties,
-fixed CPU-heap states, standard Map/Unmap slots, real task-private NX user pages,
-nested/null maps, persistent upload/readback visibility, revocation/zeroing,
-resource recreation and forced task cleanup. The software queue remains
-synchronous. See
-[d3d12-objects.md](d3d12-objects.md#cpu-heap-types-and-standard-buffer-mapunmap)
-for exact semantics, limits and qualification.
+Continue on `dev/win32-d3d12-mapped-texture-staging`, based on
+`dev/win32-d3d12-mapping-staging` at `a1d1b3c`.
 
-Local qualification passed: 57 hosted tests, reproducible PE/parser validation,
-release graphics and baseline builds, and the combined native QEMU gate.
-Both mapping clients verify public CPU heap creation/properties, pointer access,
-persistent fenced copies, nested maps, fixed-state rejection and rollback.
-One exercises explicit page revocation; the other exits with live mappings,
-which task cleanup revokes. The peer's pages remain intact. Prior native
-clients also pass with the updated creation thunk and page preparation.
-The new pair uses the normal 1024-dispatch limit and a 12288-byte mapped EXE.
+New native mapped-texture integration coverage is implemented but not yet
+qualified. The existing two isolated footprint PE clients now create a DEFAULT
+RGBA8 texture and UPLOAD buffer, map all 4096 bytes, write PID-specific words
+after command-list Close, and upload an 8x8 tile at (10,12) with offset 512 and
+256-byte row pitch. They unmap/release the upload, reuse its slot as a READBACK
+buffer, verify zero initialization and copy the tile into offset 1024 with
+the public CopyTextureRegion slot. Every mapped readback word is checked,
+including untouched rows and padding. Both mappings and the texture are
+released before the original default-heap fixture continues.
 
-Next suggested section: native mapped texture upload/readback integration,
-then broader resource capacity. The pool remains two live buffers/textures,
-with 4096-byte buffers and private opt-in device creation. Standard shader/PSO
-compatibility, hardware GPU acceleration, general games and anti-cheat
-acceptance remain future work.
+Qualification pending: rebuild the original PE fixtures, verify mapped image
+size and import validation, run hosted tests and the combined native QEMU
+graphics gate, requiring both footprint clients to exit normally. Failure
+stage 5 (exit 0xde75) identifies the new mapped round trip. No kernel behavior
+or resource limits were changed.
+
+Next after qualification: broaden resource capacity while retaining bounded
+allocation, generation checks, mapping isolation and transactional copies.
+Standard device creation, general shader/PSO support, physical GPU acceleration,
+Windows-game and anti-cheat qualification remain future work.
