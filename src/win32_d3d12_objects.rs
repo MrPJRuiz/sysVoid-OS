@@ -836,6 +836,19 @@ impl Objects{
     }
     fn dispatch(&mut self,mem:&mut impl ResourceMemory,op:u64,args:[u64;5])->u64{
         let [a,b,c,d,e]=args;
+        // Only the explicitly selected DXIL PE qualification task is routed
+        // here for op 95. This is an ABI experiment, NOT FL11_0 compliance.
+        #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+        if op==95{
+            if d!=0&&!Self::output(mem,d,0){return POINTER;}
+            let Some(id)=Self::iid(mem,c)else{return POINTER;};
+            if !matches!(b,0xb000|0xb100|0xc000|0xc100|0xc200){return INVALID;}
+            if a!=0||b!=0xb000{return 0x887a0004;}
+            if !matches!(id,DEVICE|UNKNOWN){return NO_INTERFACE;}
+            if self.removed{return REMOVED;}
+            if d==0{return 1;}
+            return self.add(mem,0,d);
+        }
         if op==107{
             // Private, explicit opt-in constructor; exact trusted object addresses.
             let Some(id)=Self::iid(mem,a)else{return POINTER;};
