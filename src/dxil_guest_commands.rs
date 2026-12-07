@@ -6,7 +6,26 @@ const MAX_SHADER:usize=8192;
 const MAGIC:&[u8;8]=b"SVDXIL01";
 const DRAW_LIMIT:usize=4;
 
+pub(super) fn draw_state(viewport:Region,scissor:Region)->crate::software_gpu::dxil_draw::DrawState{
+    use crate::software_gpu::dxil_draw::{DrawState,Viewport,Scissor};
+    DrawState{viewport:Viewport{x:viewport.left,y:viewport.top,width:viewport.right-viewport.left,height:viewport.bottom-viewport.top,min_depth:0.0,max_depth:1.0},
+        scissor:Scissor{left:scissor.left,top:scissor.top,right:scissor.right,bottom:scissor.bottom},..DrawState::DEFAULT}
+}
 impl Objects{
+    pub(super) fn dxil_view_valid(&self,view:View,target:Resource)->bool{
+        if !self.current(view.resource)||view.resource.slot==target.slot||view.len!=48{return false;}
+        let b=self.buffers[view.resource.slot];
+        !b.texture&&b.heap==2&&view.offset%4==0&&view.offset.checked_add(view.len).is_some_and(|end|end<=b.size)
+    }
+    pub(super) fn record_dxil_bound_draw(&mut self,args:[u64;4])->u64{
+        let (Some(target),Some(view))=(self.target,self.dxil_vertex_view)else{return self.bind_error();};
+        if !self.recordable()||self.topology!=4||args!=[3,1,0,0]||self.depth_bound.is_some()||
+            !self.dxil_draw_valid(target,self.pipeline_bound)||view.len<48{return self.bind_error();}
+        let view=View{len:48,..view};
+        if !self.dxil_view_valid(view,target){return self.bind_error();}
+        if self.work[..self.count].iter().filter(|w|matches!(w,Work::Dxil{..}|Work::DxilBuffer{..})).count()>=DRAW_LIMIT{return self.bind_error();}
+        self.record(Work::DxilBuffer{target,pipeline:self.pipeline_bound,view,viewport:self.viewport,scissor:self.scissor})
+    }
     pub(super) fn dxil_draw_valid(&self,target:Resource,pipeline:u64)->bool{
         if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.dxil_pipeline.is_none()||!self.current(target){return false;}
         let b=self.buffers[target.slot];
@@ -36,7 +55,7 @@ impl Objects{
         let Some(target)=self.resource(target)else{return self.bind_error();};
         let pipeline=self.pipeline_generation;
         if !self.dxil_draw_valid(target,pipeline){return self.bind_error();}
-        if self.work[..self.count].iter().filter(|w|matches!(w,Work::Dxil{..})).count()>=DRAW_LIMIT{return self.bind_error();}
+        if self.work[..self.count].iter().filter(|w|matches!(w,Work::Dxil{..}|Work::DxilBuffer{..})).count()>=DRAW_LIMIT{return self.bind_error();}
         let mut raw=[0u8;48];
         if !mem.copy_in(positions,&mut raw){return self.bind_error();}
         let positions:[[u32;4];3]=core::array::from_fn(|i|core::array::from_fn(|j|u32::from_le_bytes(raw[16*i+4*j..16*i+4*j+4].try_into().unwrap())));
