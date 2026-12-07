@@ -23,7 +23,7 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -45,7 +45,8 @@ fn run()->Result<(),String>{
     let cbuffer=first=="--dxil-cbuffer";
     let binding=first=="--dxil-binding";
     let io=first=="--dxil-io";
-    let eval_io=first=="--dxil-eval-io";
+    let eval_cbv=first=="--dxil-eval-cbv";
+    let eval_io=first=="--dxil-eval-io"||eval_cbv;
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
@@ -54,7 +55,7 @@ fn run()->Result<(),String>{
     let path=if raw||evaluate||records||signatures||metadata||entry||cbuffer||binding||io||eval_io{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate||eval_io{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
@@ -124,11 +125,16 @@ fn run()->Result<(),String>{
             let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
             sig.simple_float4().map_err(|e|format!("restricted signature: {e:?}"))?;
             if sig.input.elements().len()!=1||sig.input.elements()[0].register!=0{return Err("one register-zero float4 input required".into());}
-            if raw_inputs.len()!=4{return Err("four float32 input components required".into());}
+            if raw_inputs.len()!=if eval_cbv{8}else{4}{return Err(if eval_cbv{"eight float32 input and CBV components required"}else{"four float32 input components required"}.into());}
             let mut input=[0.0f32;4];
             for (out,arg) in input.iter_mut().zip(&raw_inputs){*out=arg.to_str().ok_or("non-UTF8 input")?.parse().map_err(|_|"invalid f32")?;}
-            let p=shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("DXIL stage I/O body: {e:?}"))?;
-            let [a,b,c,d]=p.run(input).map_err(|e|format!("DXIL stage I/O evaluation: {e:?}"))?;
+            let p=if eval_cbv{shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,&sig)}else{shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,&sig)}.map_err(|e|format!("DXIL stage I/O body: {e:?}"))?;
+            let cbv=if eval_cbv{
+                let mut cbv=[0.0f32;4];
+                for (out,arg) in cbv.iter_mut().zip(&raw_inputs[4..]){*out=arg.to_str().ok_or("non-UTF8 CBV")?.parse().map_err(|_|"invalid CBV f32")?;}
+                Some(cbv)
+            }else{None};
+            let [a,b,c,d]=p.run_with_cbv(input,cbv).map_err(|e|format!("DXIL stage I/O evaluation: {e:?}"))?;
             if let Some([i,j,k,l])=p.lanes(){println!("lanes={i},{j},{k},{l}");}else{println!("lanes=arithmetic");}
             println!("result={a},{b},{c},{d}");
             println!("Restricted offline float4 evaluation only; GPU execution remains unverified.");
