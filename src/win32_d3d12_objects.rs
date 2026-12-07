@@ -5,6 +5,8 @@ use crate::file_calls::UserMemory;
 mod dxil_guest_commands;
 #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
 pub fn dxil_guest_qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],root11:&[u8])->bool{dxil_guest_commands::qualification(vs,ps,overflow,root10,root11)}
+#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+pub fn dxil_cbv_qualification(root10:&[u8],root11:&[u8])->bool{dxil_guest_commands::cbv_qualification(root10,root11)}
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
 #[path="programmed_commands.rs"]
 mod programmed_commands;
