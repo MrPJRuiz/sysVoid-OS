@@ -142,9 +142,15 @@ fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,pos
 }
 /// Atomic RGBA8 bridge for an already validated, supervisor-owned texture.
 pub(crate) fn raster_rgba(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
+    raster_rgba_with_state(pixels,pipeline,positions,DrawState::DEFAULT)
+}
+/// Transactional RGBA bridge with captured viewport and scissor; depth is
+/// intentionally unavailable until a real DSV is bound to this path.
+pub(crate) fn raster_rgba_with_state(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState)->Result<()>{
+    if !state.valid()||state.depth.is_some(){return Err(Error::Invalid);}
     let mut color=*pixels;
     let mut unused_depth=[u16::MAX;PIXELS];
-    raster(&mut color,&mut unused_depth,pipeline,positions,DrawState::DEFAULT,true)?;
+    raster(&mut color,&mut unused_depth,pipeline,positions,state,true)?;
     *pixels=color;Ok(())
 }
 fn coverage_qualification()->bool{
