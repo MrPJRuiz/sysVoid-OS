@@ -163,6 +163,11 @@ jobs:
           target/registry-host/shader-inspect --signatures target/registry-host/signature-ps.dxil | grep -x 'output name=SV_Target index=0 system=64 component=3 register=0 mask=15 usage=0 stream=0 precision=0'
           target/registry-host/shader-inspect --signatures target/registry-host/signature-ps.dxil | grep -x 'simple_float4=true'
           if target/registry-host/shader-inspect --signatures target/registry-host/signature-bad.dxil; then exit 1; fi
+          target/registry-host/shader-inspect --link-signatures target/registry-host/signature-vs.dxil target/registry-host/signature-ps.dxil | grep -x 'simple_float4_link=true'
+          if target/registry-host/shader-inspect --link-signatures target/registry-host/signature-ps.dxil target/registry-host/signature-vs.dxil; then exit 1; fi
+          if target/registry-host/shader-inspect --link-signatures target/registry-host/signature-bad.dxil target/registry-host/signature-ps.dxil; then exit 1; fi
+          if target/registry-host/shader-inspect --link-signatures target/registry-host/signature-vs.dxil; then exit 1; fi
+          if target/registry-host/shader-inspect --link-signatures target/registry-host/signature-vs.dxil target/registry-host/signature-ps.dxil extra; then exit 1; fi
           printf 'float identity(float x) { return x + 1.0f; }\n' > target/registry-host/shader-sample.hlsl
           clang -cc1 -triple dxil-pc-shadermodel6.0-library -x hlsl -emit-llvm-bc -o target/registry-host/shader-sample.bc target/registry-host/shader-sample.hlsl
           target/registry-host/shader-inspect --bitcode target/registry-host/shader-sample.bc
@@ -369,6 +374,11 @@ jobs:
           target/registry-host/shader-inspect --signatures target/registry-host/signature-ps.dxil | grep -x 'output name=SV_Target index=0 system=64 component=3 register=0 mask=15 usage=0 stream=0 precision=0'
           target/registry-host/shader-inspect --signatures target/registry-host/signature-ps.dxil | grep -x 'simple_float4=true'
           if target/registry-host/shader-inspect --signatures target/registry-host/signature-bad.dxil; then exit 1; fi
+          target/registry-host/shader-inspect --link-signatures target/registry-host/signature-vs.dxil target/registry-host/signature-ps.dxil | grep -x 'simple_float4_link=true'
+          if target/registry-host/shader-inspect --link-signatures target/registry-host/signature-ps.dxil target/registry-host/signature-vs.dxil; then exit 1; fi
+          if target/registry-host/shader-inspect --link-signatures target/registry-host/signature-bad.dxil target/registry-host/signature-ps.dxil; then exit 1; fi
+          if target/registry-host/shader-inspect --link-signatures target/registry-host/signature-vs.dxil; then exit 1; fi
+          if target/registry-host/shader-inspect --link-signatures target/registry-host/signature-vs.dxil target/registry-host/signature-ps.dxil extra; then exit 1; fi
           printf 'float identity(float x) { return x + 1.0f; }\n' > target/registry-host/shader-sample.hlsl
           clang -cc1 -triple dxil-pc-shadermodel6.0-library -x hlsl -emit-llvm-bc -o target/registry-host/shader-sample.bc target/registry-host/shader-sample.hlsl
           target/registry-host/shader-inspect --bitcode target/registry-host/shader-sample.bc
