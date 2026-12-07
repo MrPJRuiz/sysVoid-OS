@@ -134,6 +134,12 @@ def main():
                 print(inventory.strip())
                 print(invoke([inspector, "--dxil-entry", str(binary)], marker=f"entry_stage={stage} entry_name=main").strip())
                 print(invoke([inspector, "--dxil-binding", str(binary)], marker=f"bound_entry=main shader_model=6.0 stage={stage}").strip())
+                print(invoke([inspector, "--dxil-io", str(binary)], marker="stage_io_load=1 stage_io_store=2").strip())
+                evaluation = [inspector, "--dxil-eval-io", str(binary)]
+                expected = "result=0.5,0.25,0.75,1" if name == "pixel" else "result=0.25,0.5,0.75,1"
+                print(invoke(evaluation + ["0.25", "0.5", "0.75", "1"], marker=expected).strip())
+                invoke(evaluation + ["0", "nan", "0", "1"], expected_error="DXIL stage I/O evaluation: Unsupported")
+                invoke(evaluation + ["0", "1"], expected_error="four float32 input components required")
                 # Change only the advertised shader-model minor version in the
                 # container program header. Metadata and LLVM values stay intact.
                 altered = bytearray(binary.read_bytes())
