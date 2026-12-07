@@ -207,6 +207,15 @@ pub fn inspect(bytes:&[u8],mut visit:impl FnMut(Record<'_>))->Result<Stats,Error
     Ok(decoder.stats)
 }
 
+// Minimal synthetic MODULE block containing one unabbreviated record.
+pub fn qualification()->bool{
+    let mut bytes=[66u8,67,192,222,33,12,0,0,1,0,0,0,11,130,0,0];
+    let mut verified=false;
+    let result=inspect(&bytes,|r|{verified=r.block==8&&r.code==1&&r.operands==[1]&&r.blob.is_none();});
+    if !verified||!result.is_ok_and(|s|s.modules==1&&s.records==1){return false;}
+    bytes[8]=2;
+    inspect(&bytes,|_|{}).is_err()
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -234,6 +243,7 @@ mod tests{
         w.fixed(6,3);w.vbr(3,6);w.align();for v in [1,2,3]{w.fixed(v,8);}w.align();
         w.record(3,10,&[0,u64::MAX]);w.end(f,3);w.end(m,3);w.data
     }
+    #[test]fn native_syntax_probe(){assert!(qualification());}
     #[test]fn decodes_inherited_local_array_char6_blob_and_vbr(){
         let b=fixture();let mut seen=0;
         let s=inspect(&b,|r|match (r.block,r.code){
