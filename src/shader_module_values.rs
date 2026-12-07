@@ -110,6 +110,24 @@ impl<'a> State<'a>{
         if self.types.get(ty).unwrap().kind!=Kind::Integer(32){return Err(Error::Type);}
         match self.value(id)?{Value::Integer{ty:t,bits} if t==ty=>Ok(bits),_=>Err(Error::Type)}
     }
+    fn intrinsic(&self,name:&[u8],returns:Kind,arguments:&[Kind])->Result<u64,Error>{
+        let id=self.symbols[..self.count].iter().position(|s|s.len!=0&&&s.bytes[..s.len]==name).ok_or(Error::Reference)?;
+        let Value::Function{signature,declaration:true,cc:0}=self.values[id] else{return Err(Error::Entry);};
+        let sig=self.types.get(signature).ok_or(Error::Type)?;
+        if sig.kind!=(Kind::Function{variadic:false})||sig.references().len()!=arguments.len()+1{return Err(Error::Type);}
+        for (&ty,expected) in sig.references().iter().zip(core::iter::once(&returns).chain(arguments.iter())){
+            if self.types.get(ty).ok_or(Error::Type)?.kind!=*expected{return Err(Error::Type);}
+        }
+        Ok(id as u64)
+    }
+    fn stage_io(&self)->Result<StageIo,Error>{
+        let i32ty=Kind::Integer(32);
+        let i8ty=Kind::Integer(8);
+        let f32ty=Kind::Float(32);
+        let load=self.intrinsic(b"dx.op.loadInput.f32",f32ty,&[i32ty,i32ty,i32ty,i8ty,i32ty])?;
+        let store=self.intrinsic(b"dx.op.storeOutput.f32",Kind::Void,&[i32ty,i32ty,i32ty,i8ty,f32ty])?;
+        Ok(StageIo{load,store})
+    }
     fn finish(&self,m:&shader_metadata::Summary,major:u8,minor:u8)->Result<Binding,Error>{
         if !self.version||self.constants||self.symtab||!self.symtab_seen||self.definitions!=1||self.bodies!=1{return Err(Error::Structure);}
         let Value::Function{signature,declaration:false,cc:0}=self.value(m.function_value_id)? else{return Err(Error::Entry);};
@@ -126,6 +144,16 @@ impl<'a> State<'a>{
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Binding{pub values:usize,pub major:u8,pub minor:u8,pub function_id:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct StageIo{pub load:u64,pub store:u64}
+pub fn inspect_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<StageIo,Error>{
+    let types=shader_types::inspect(bytes).map_err(Error::Types)?;
+    let mut state=State::new(&types);let mut error=None;
+    shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
+    if let Some(e)=error{return Err(e);}
+    state.finish(m,major,minor)?;
+    state.stage_io()
+}
 pub fn inspect(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<Binding,Error>{
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let mut state=State::new(&types);let mut error=None;
