@@ -173,3 +173,17 @@ Main advanced to `a79483f` after runs 47876738852, 47878178552 and 47878936508 e
 Main advanced to `7881f03` after run 47881872672 passed all 77 verification steps, including application-originated virtual scanout. The new bounded allocation-free signature reader interprets ISG1/OSG1 rows using the public DxilContainer.h format (https://github.com/microsoft/DirectXShaderCompiler/blob/main/include/dxc/DxilContainer/DxilContainer.h). It checks parameter count, table and string bounds, component and system value codes, stream order, register masks, and duplicate/overlapping semantics. A separate deliberately restricted float4 vertex/pixel linkage policy checks stage-specific outputs and semantic/type/mask compatibility. The hosted inspector exposes --signatures and independently generated structural containers exercise both stages and malformed offsets. The native combined graphics boot tests require a signature/linkage qualification marker. Real compiler-generated DXIL signature qualification, metadata consistency, interpolation rules, shader intrinsics and public D3D12 pipeline acceptance remain outstanding. The structural fixtures are not executable or authenticated DXIL shaders. Qualification pending.
 
 Next: compare real DXC-produced containers, then implement bounded DXIL entry-point metadata and stage intrinsic validation.
+
+
+## Offline signature linkage and real compiler qualification (staging)
+
+The offline inspector now supports `--link-signatures VERTEX PIXEL`, returning success only when both bounded SM6 signature containers parse and meet the restricted float4 linkage policy. Oversized input files are refused before parsing. Both hosted CI paths exercise matching, reversed, malformed, missing and excess input arguments. The earlier signature milestone's hosted focused checks passed; its full native qualification was still running when these changes were prepared.
+
+To compare actual compiler output with the structural reader, build the inspector and run the new explicit local-tool harness:
+
+```sh
+rustc --edition=2024 scripts/shader_inspect.rs --target x86_64-unknown-linux-gnu -o target/shader-inspect
+python3 scripts/check_dxc_signatures.py --dxc /path/to/dxc --inspector target/shader-inspect
+```
+
+The harness compiles three original SM6 HLSL fixtures, reports the selected compiler version, inspects their signatures, verifies the matching vertex/pixel pair, and requires reversed and incompatible semantic pairs to fail. DXC is not downloaded or added as an OS dependency. Real compiler qualification and the new CI run are pending; no executable DXIL semantics, interpolation, public D3D12 pipeline or hardware acceleration are claimed. Next: qualify real DXC output and resolve discrepancies before accepting entry-point metadata and stage intrinsics.
