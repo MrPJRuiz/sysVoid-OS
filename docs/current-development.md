@@ -1,26 +1,32 @@
 # Current development handoff
 
-Main remains at `57ddeba` (orientation/culling). Cumulative variable-size
-texture qualification at `78e8ae1` passed GitHub CI run 207 (47818421222),
-including the combined native gate. The previous 8192-byte/two-page buffer
-and three-resource work passed run 206 (47816773529).
+Continue on `dev/win32-d3d12-graphics-page-pool-staging`, based on texture-format commit `0541e5b`.
+Variable-size textures passed CI run 207 (47818421222). Additional-format
+qualification run 208 (47820865930) was still running at the last check.
+Main remains unchanged.
 
-Continue on `dev/win32-d3d12-texture-formats-staging`, based on `78e8ae1`.
+## Shared graphics mapping frame pool (staging)
 
-Added copy-only DXGI formats B8G8R8A8_UNORM (87), R8G8_UNORM (49) and
-R8_UNORM (61), alongside R8G8B8A8_UNORM (28). Committed resource metadata,
-tight pitches, placed footprints, layout queries and region-copy arithmetic
-use the format's explicit texel width (1, 2 or 4 bytes). Only identical
-formats may copy; no conversion, typeless reinterpretation, compressed or
-multi-plane formats are admitted. Render targets remain 32x32 RGBA8 only.
+A task reserves eight physical mapping frames at preparation (32 KiB total).
+Each resource can lease one through four frames (up to 16 KiB), selected
+independently of physical contiguity, and receives a contiguous virtual
+mapping inside its existing guarded 64 KiB slot. Leases are exclusive;
+exhaustion fails without changing existing leases or publishing a pointer.
+Unmap/release validates all entries before revocation, zeroes leased frames,
+and returns them to the pool. No kernel frame allocation occurs at syscall
+time. Two maximum-size resources can be mapped simultaneously; a third
+mapping must fit the remaining page budget. Kernel transactional backing
+arrays remain bounded and inline; this is not a general-purpose GPU heap.
+Synthetic GPU addresses reserve 16 KiB per resource, 64 KiB per generation.
+Existing 32x32 render-target and copy-only format limits are unchanged.
 
-New hosted regressions cover exact row bytes, total footprint, public
-footprint decoding, mixed-size crop chains, untouched padding, unsupported
-formats and cross-format rejection. Native footprint clients now round-trip
-five texture cases (32x32 RGBA8, 13x7 RGBA8/BGRA8, 12x7 RG8/R8) and check
-every byte of both mapped pages, using PID-specific contents.
+Hosted regressions cover fragmentation, exhaustion, failed-map retry,
+16 KiB buffer copies, range boundaries, zeroed reuse and peer isolation.
+Native footprint probes use four-page uploads/readbacks at offset 8192;
+the first case also exhausts the pool, releases a lease and verifies a
+fresh zeroed mapping without changing the other resource's readback.
+Qualification pending on the new branch.
 
-New qualification pending. Next after qualification: scalable graphics
-backing allocation, followed by larger textures and shader/pipeline work.
-The private device still does not advertise a standard feature level or
-physical GPU acceleration.
+Next after qualification: extend the bounded kernel backing allocator and
+texture dimensions; continue standard shader and device work. Native hardware
+GPU support and general Direct3D feature levels remain unavailable.
