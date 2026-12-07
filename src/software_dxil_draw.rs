@@ -3,9 +3,12 @@ use super::{Device,Handle,State,Vertex,Error,Result,SIDE,PIXELS,area,edge,Comman
 use crate::{shader_container::Container,shader_signature::StageSignatures,shader_metadata,shader_module_values::{self,IoProgram}};
 
 #[derive(Clone,Copy)]
-pub struct Pipeline{vertex:IoProgram,pixel:IoProgram}
+pub struct Pipeline{vertex:IoProgram,pixel:IoProgram,cbv:bool}
 impl Pipeline{
-    pub fn compile(vs:&[u8],ps:&[u8])->Result<Self>{
+    pub fn compile(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,false)}
+    pub fn compile_cbv(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,true)}
+    pub fn needs_cbv(&self)->bool{self.cbv}
+    fn compile_kind(vs:&[u8],ps:&[u8],cbv:bool)->Result<Self>{
         let vc=Container::parse(vs).map_err(|_|Error::Invalid)?;
         let pc=Container::parse(ps).map_err(|_|Error::Invalid)?;
         let v=StageSignatures::inspect(&vc).map_err(|_|Error::Invalid)?;
@@ -13,12 +16,13 @@ impl Pipeline{
         StageSignatures::link_simple(&v,&p).map_err(|_|Error::Invalid)?;
         let [input]=p.input.elements()else{return Err(Error::Invalid);};
         if input.system!=1||!input.name.eq_ignore_ascii_case("SV_Position"){return Err(Error::Invalid);}
-        let compile=|c:&Container<'_>,s:&StageSignatures<'_>|{
+        let compile=|c:&Container<'_>,s:&StageSignatures<'_>,resource:bool|{
             let program=c.program().map_err(|_|Error::Invalid)?;
             let m=shader_metadata::inspect(program.payload,program.stage).map_err(|_|Error::Invalid)?;
-            shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s).map_err(|_|Error::Invalid)
+            if resource{shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,s)}
+            else{shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s)}.map_err(|_|Error::Invalid)
         };
-        Ok(Self{vertex:compile(&vc,&v)?,pixel:compile(&pc,&p)?})
+        Ok(Self{vertex:compile(&vc,&v,false)?,pixel:compile(&pc,&p,cbv)?,cbv})
     }
 }
 /// Deliberately bounded CPU reference state, not public D3D12 ABI state.
@@ -84,7 +88,7 @@ impl Device{
         if !state.valid(){return Err(Error::Invalid);}
         let mut color=self.resources[i].pixels;
         let mut depth=self.resources[i].depth;
-        raster(&mut color,&mut depth,pipeline,positions,state,false)?;
+        raster(&mut color,&mut depth,pipeline,positions,state,false,None)?;
         self.resources[i].pixels=color;
         self.resources[i].depth=depth;
         self.completed=fence;Ok(())
@@ -107,7 +111,8 @@ fn sample(vertices:[Vertex;3],x:usize,y:usize)->Option<[i32;3]>{
     }
     Some(weights)
 }
-fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,rgba_target:bool)->Result<()>{
+fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,rgba_target:bool,cbv:Option<[f32;4]>)->Result<()>{
+    if pipeline.needs_cbv()!=cbv.is_some()||cbv.is_some_and(|v|v.iter().any(|x|!x.is_finite())){return Err(Error::Invalid);}
     let v=state.viewport;let sc=state.scissor;
     let mut vertices=[Vertex{x:0,y:0};3];
     let mut depths=[0.0f32;3];
@@ -132,7 +137,7 @@ fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,pos
             let index=y*SIDE+x;
             let encoded=(z.clamp(0.0,1.0)*65535.0+0.5)as u16;
             if state.depth.is_some_and(|d|!d.compare.accepts(encoded,depth[index])){continue;}
-            let rgba=pipeline.pixel.run([x as f32+0.5,y as f32+0.5,z,1.0]).map_err(|_|Error::Invalid)?
+            let rgba=pipeline.pixel.run_with_cbv([x as f32+0.5,y as f32+0.5,z,1.0],cbv).map_err(|_|Error::Invalid)?
                 .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
             scratch[index]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],if rgba_target{rgba[3]}else{0}]);
             if state.depth.is_some_and(|d|d.write){depth[index]=encoded;}
@@ -147,10 +152,13 @@ pub(crate) fn raster_rgba(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[
 /// Transactional RGBA bridge with captured viewport and scissor; depth is
 /// intentionally unavailable until a real DSV is bound to this path.
 pub(crate) fn raster_rgba_with_state(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState)->Result<()>{
+    raster_rgba_with_cbv(pixels,pipeline,positions,state,None)
+}
+pub(crate) fn raster_rgba_with_cbv(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,cbv:Option<[f32;4]>)->Result<()>{
     if !state.valid()||state.depth.is_some(){return Err(Error::Invalid);}
     let mut color=*pixels;
     let mut unused_depth=[u16::MAX;PIXELS];
-    raster(&mut color,&mut unused_depth,pipeline,positions,state,true)?;
+    raster(&mut color,&mut unused_depth,pipeline,positions,state,true,cbv)?;
     *pixels=color;Ok(())
 }
 fn coverage_qualification()->bool{
