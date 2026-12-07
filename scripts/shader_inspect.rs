@@ -3,6 +3,8 @@
 mod shader_container;
 #[path="../src/shader_bitstream.rs"]
 mod shader_bitstream;
+#[path="../src/shader_ir.rs"]
+mod shader_ir;
 use std::io::Read;
 fn main(){
     if let Err(e)=run(){eprintln!("Shader inspection refused: {e}");std::process::exit(1);}
@@ -30,5 +32,9 @@ fn run()->Result<(),String>{
 fn inspect_bitcode(bytes:&[u8])->Result<(),String>{
     let stats=shader_bitstream::inspect(bytes,|_|{}).map_err(|e|format!("LLVM bitstream: {e:?}"))?;
     println!("bitstream blocks={} records={} operands={} abbreviations={} modules={}",stats.blocks,stats.records,stats.operands,stats.abbreviations,stats.modules);
+    let ir=shader_ir::inspect(bytes).map_err(|e|format!("LLVM module inventory: {e:?}"))?;
+    println!("module version={:?} types={} integers={} floats={} pointers={} vectors={} function_types={}",ir.version,ir.types,ir.integers,ir.floats,ir.pointers,ir.vectors,ir.function_types);
+    println!("functions={} bodies={} basic_blocks={} binary_ops={} returns={} calls={} other_body_records={}",ir.function_records,ir.function_bodies,ir.basic_blocks,ir.binary_ops,ir.returns,ir.calls,ir.other_body_records);
+    println!("constant_records={} metadata_records={} dx_entry_points={} dx_shader_model={} dx_resources={}",ir.constant_records,ir.metadata_records,ir.dx_entry_points,ir.dx_shader_model,ir.dx_resources);
     Ok(())
 }
