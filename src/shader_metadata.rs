@@ -196,6 +196,14 @@ impl Graph{
             fields:[self.typed(*id)?,self.typed(*space)?,self.typed(*first)?,self.typed(*count)?,
                 self.typed(*shape)?,self.typed(*samples)?,self.typed(*tag)?,self.typed(*component)?]})
     }
+    fn texture_signatures(&self)->Result<[SignatureRow;2],Error>{
+        self.single_texture()?;
+        let entry=self.named(b"dx.entryPoints")?;
+        let [_,_,sig,_,0]=entry.fields()else{return Err(Error::Structure);};
+        let signatures=self.operand(*sig,Item::Node)?;
+        let [input,output,0]=signatures.fields()else{return Err(Error::Structure);};
+        Ok([self.signature_row(*input)?,self.signature_row(*output)?])
+    }
     fn cbuffer_signatures(&self)->Result<[SignatureRow;2],Error>{
         self.single_cbuffer()?;
         let entry=self.named(b"dx.entryPoints")?;
@@ -278,6 +286,9 @@ pub fn inspect_cbuffer(bytes:&[u8],stage:u16)->Result<CBufferRow,Error>{
 }
 pub fn inspect_texture(bytes:&[u8],stage:u16)->Result<TextureRow,Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.single_texture()
+}
+pub fn inspect_texture_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
+    let graph=read_graph(bytes)?;graph.finish(stage)?;graph.texture_signatures()
 }
 pub fn inspect_cbuffer_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.cbuffer_signatures()
