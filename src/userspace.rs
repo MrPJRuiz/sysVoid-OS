@@ -2289,8 +2289,12 @@ pub fn run_desktop_gui(frames:&mut FrameAllocator,timer_verified:bool,display:&m
 fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u64,exe:&[u8],dll:&[u8],library:crate::pe_binding::Library,#[allow(unused_mut,unused_variables)] mut capture:Option<&mut [[u32;1024]]>)->Result<(),&'static [u8]>{
     use crate::win32_env::{Blocks,TEB};
     const K:&[u8]=include_bytes!("../target/pe-fixture/win32/Kernel32.dll");
-    let mut e=[0;12288];let mut k=[0;12288];let mut u=[0;12288];
-    let plan=crate::pe_multi_process::Plan::fixed_selected(library,exe,K,dll,&mut e,&mut k,&mut u)
+    // The expanded original footprint fixture may occupy a fourth PE page.
+    // Keep the existing 12 KiB restriction for every other client and DLL.
+    let size=crate::pe::Image::parse(exe).map_err(|_| &b"DXGI EXE inspection refused"[..])?.image_size();
+    if size!=12288&&!(first==0x6601&&size==16384){return Err(b"DXGI EXE staging size refused");}
+    let mut e=[0;16384];let mut k=[0;12288];let mut u=[0;12288];
+    let plan=crate::pe_multi_process::Plan::fixed_selected(library,exe,K,dll,&mut e[..size],&mut k,&mut u)
         .map_err(|_| &b"DXGI plan refused"[..])?;
     let layout=plan.layout().map_err(|_| &b"DXGI layout refused"[..])?;
     let a=Blocks::new(first,0x7f8000010000).ok_or(&b"DXGI env A refused"[..])?;
