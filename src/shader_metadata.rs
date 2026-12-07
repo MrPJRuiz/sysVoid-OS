@@ -32,8 +32,10 @@ struct Named{name:Entry,refs:[u64;MAX_FIELDS],len:usize}
 const EMPTY_NAME:Named=Named{name:EMPTY,refs:[0;MAX_FIELDS],len:0};
 struct Graph{
     items:[Entry;MAX_NODES],count:usize,names:[Named;MAX_NAMES],name_count:usize,
-    pending:Option<Entry>,active:bool,blocks:usize,
+    pending:Option<Entry>,active:bool,blocks:usize,kinds:[bool;256],precise_kind:Option<u64>,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Precise{pub kind:u64,pub node:u64,pub ty:u64,pub value:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Summary{
     pub nodes:usize,pub named_nodes:usize,pub stage:u16,
@@ -41,12 +43,13 @@ pub struct Summary{
     pub function_type_id:u64,pub function_value_id:u64,
     pub model_major_value_id:u64,pub model_minor_value_id:u64,
     pub model_major_type_id:u64,pub model_minor_type_id:u64,
+    pub precise:Option<Precise>,
 }
 impl Summary{
     pub fn entry_name(&self)->&str{core::str::from_utf8(&self.entry_name[..self.entry_name_len]).unwrap_or("")}
 }
 impl Graph{
-    fn new()->Self{Self{items:[EMPTY;MAX_NODES],count:0,names:[EMPTY_NAME;MAX_NAMES],name_count:0,pending:None,active:false,blocks:0}}
+    fn new()->Self{Self{items:[EMPTY;MAX_NODES],count:0,names:[EMPTY_NAME;MAX_NAMES],name_count:0,pending:None,active:false,blocks:0,kinds:[false;256],precise_kind:None}}
     fn event(&mut self,event:Event<'_>)->Result<(),Error>{
         match event{
             Event::Enter{block:15,parent:Some(8)}=>{
@@ -84,7 +87,16 @@ impl Graph{
                 let mut n=EMPTY_NAME;n.name=name;n.len=f.len();n.refs[..n.len].copy_from_slice(f);
                 self.names[self.name_count]=n;self.name_count+=1;return Ok(());
             }
-            6 if f.len()>=2&&text_ok(&f[1..])=>return Ok(()),
+            6 if f.len()>=2&&text_ok(&f[1..])=>{
+                let id=usize::try_from(f[0]).map_err(|_|Error::Budget)?;
+                let seen=self.kinds.get_mut(id).ok_or(Error::Budget)?;
+                if *seen{return Err(Error::Structure);}
+                *seen=true;
+                if f[1..].iter().copied().eq(b"dx.precise".iter().map(|&b|u64::from(b))){
+                    if self.precise_kind.replace(f[0]).is_some(){return Err(Error::Structure);}
+                }
+                return Ok(());
+            },
             _=>return Err(Error::Encoding),
         };
         if self.count>=MAX_NODES{return Err(Error::Budget);}
@@ -122,12 +134,30 @@ impl Graph{
         if !name.fields().iter().all(|&c|matches!(c,48..=57|65..=90|97..=122|95))||matches!(name.fields()[0],48..=57){return Err(Error::Structure);}
         self.operand(*signatures,Item::Node)?;
         for &id in [resources,properties]{if id!=0{self.operand(id,Item::Node)?;}}
+        // DXC precise metadata is a singleton node containing i32 1.
+        // Identify its candidate by the shared DXIL version-major operand;
+        // the module-value binder must verify its actual integer type/value.
+        let mut precise=None;
+        if let Some(kind)=self.precise_kind{
+            if let Ok(version)=self.named(b"dx.version"){
+                if let [one,_]=version.fields(){
+                    if let Ok(value)=self.operand(*one,Item::Value){
+                        for (id,e) in self.items[..self.count].iter().enumerate(){
+                            if e.kind==Item::Node&&e.fields()==[*one]{
+                                if precise.is_some(){return Err(Error::Structure);}
+                                precise=Some(Precise{kind,node:id as u64,ty:value.fields[0],value:value.fields[1]});
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut entry_name=[0;MAX_STRING];
         for (out,&c) in entry_name.iter_mut().zip(name.fields()){*out=c as u8;}
         Ok(Summary{nodes:self.count,named_nodes:self.name_count,stage,entry_name,entry_name_len:name.len,
             function_type_id:function.fields[0],function_value_id:function.fields[1],
             model_major_value_id:major.fields[1],model_minor_value_id:minor.fields[1],
-            model_major_type_id:major.fields[0],model_minor_type_id:minor.fields[0]})
+            model_major_type_id:major.fields[0],model_minor_type_id:minor.fields[0],precise})
     }
 }
 pub fn inspect(bytes:&[u8],stage:u16)->Result<Summary,Error>{
