@@ -837,3 +837,25 @@ fit the actual destination buffer. Rendering and depth remain 32x32.
 Hosted tests verify full eight-page transfers, a 65-texel width with row
 padding, exact queried pitches and bounds. Native PE clients exercise 13
 texture cases and compare every readback byte. Qualification pending.
+
+## DirectX shader container inspection (staging)
+
+An independent, allocation-free Rust parser recognizes DXBC envelopes,
+DXIL shader model 6 headers, and legacy shader-model 4/5 token containers.
+It rejects malformed lengths, offset tables, overlapping/duplicate parts,
+and out-of-range DXIL bitcode. The inspection budget is 1 MiB and 32 parts;
+unknown ancillary parts are reported rather than interpreted. The parser
+neither authenticates container hashes nor validates LLVM instructions,
+metadata, signatures, or GPU executable semantics. Synthetic structural
+fixtures are not compiler-generated executable shaders. Standard shader
+execution and public pipeline creation remain unsupported.
+
+Reference format: https://github.com/microsoft/DirectXShaderCompiler/blob/main/include/dxc/DxilContainer/DxilContainer.h
+and https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst .
+Build the offline inspector with `rustc --edition=2024 scripts/shader_inspect.rs -o shader-inspect`,
+then run `./shader-inspect FILE`. Native graphics gates require a successful
+structural probe and malformed-range refusal; hosted tests include truncation,
+corruption, legacy token recognition and part ordering. Qualification pending.
+
+Next: compiler-produced shader fixtures, bounded LLVM bitstream decoding,
+semantic and signature validation, then a qualified execution subset.
