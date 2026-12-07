@@ -1170,12 +1170,85 @@ mod tests{
         d.call(m,170,[d.device,160,192,256,0])
     }
     fn create_color_texture(d:&mut Objects,m:&mut MappedMemory,width:u32,height:u32,flags:u32)->u64{
+        create_formatted_texture(d,m,width,height,flags,28)
+    }
+    fn create_formatted_texture(d:&mut Objects,m:&mut MappedMemory,width:u32,height:u32,flags:u32,format:u32)->u64{
         m.base.0[32..48].copy_from_slice(&RESOURCE);
         m.base.0[160..180].fill(0);
         for at in [160,172,176]{m.base.0[at..at+4].copy_from_slice(&1u32.to_le_bytes());}
         query_description(&mut m.base,width,height);
+        m.base.0[288..292].copy_from_slice(&format.to_le_bytes());
         m.base.0[304..308].copy_from_slice(&flags.to_le_bytes());
         d.call(m,129,[d.device,160,256,32,128])
+    }
+    #[test]fn color_formats_exact_footprints_and_raw_copy_chains(){
+        for (format,bpp) in [(28u32,4usize),(87,4),(49,2),(61,1)]{
+            let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+            assert_eq!(create_formatted_texture(&mut d,&mut m,13,7,0,format),OK);
+            assert_eq!(create_formatted_texture(&mut d,&mut m,9,5,0,format),OK);
+            assert_eq!(create_sized_heap_buffer(&mut d,&mut m,1,COMMON,8192),OK);
+            let a=d.resource(d.address(5)).unwrap();let b=d.resource(d.address(7)).unwrap();let buf=d.resource(d.address(12)).unwrap();
+            let ap=d.texture_location(a).unwrap();let bp=d.texture_location(b).unwrap();
+            assert_eq!((ap.format,ap.pitch,d.buffers[0].size),(format,13*bpp,13*7*bpp));
+            query_description(&mut m.base,13,7);
+            m.base.0[288..292].copy_from_slice(&format.to_le_bytes());
+            m.base.0[304..308].fill(0);
+            query_arguments(&mut m.base,512,15);
+            assert_eq!(d.call(&mut m,167,[16,256,1<<32,320,0]),OK);
+            assert_eq!(u32::from_le_bytes(m.base.0[136..140].try_into().unwrap()),format);
+            assert_eq!(u64::from_le_bytes(m.base.0[168..176].try_into().unwrap()),(13*bpp)as u64);
+            assert_eq!(u64::from_le_bytes(m.base.0[176..184].try_into().unwrap()),(6*256+13*bpp)as u64);
+            let src=CopyLocation{resource:buf,offset:0,pitch:256,width:13,height:7,format,buffer:true};
+            let dst=CopyLocation{resource:buf,offset:4096,pitch:256,width:9,height:5,format,buffer:true};
+            let whole=Region::checked(0,0,13,7).unwrap();
+            let crop=Region::checked(3,2,12,7).unwrap();
+            let out=Region::checked(0,0,9,5).unwrap();
+            let wrong=if format==28{87}else{28};
+            assert!(!d.buffer_texture_copy_valid(ap,CopyLocation{format:wrong,..src},whole,0,0));
+            // Public placed-footprint decoding must retain the advertised format.
+            footprint_location(&mut m.base,176,d.address(12),0,13,7,256);
+            m.base.0[200..204].copy_from_slice(&format.to_le_bytes());
+            assert_eq!(d.copy_location(&m,176),Some(src));
+            d.buffers[2].bytes.fill(0x5a);
+            for y in 0..7{for x in 0..13*bpp{d.buffers[2].bytes[y*256+x]=(x+17*y)as u8;}}
+            let before=d.buffers[2].bytes;
+            d.open=true;
+            for w in [
+                Work::Barrier{resource:a,before:COMMON,after:COPY_DEST},
+                Work::BufferTextureCopy{dst:ap,src,region:whole,x:0,y:0},
+                Work::Barrier{resource:a,before:COPY_DEST,after:COPY_SOURCE},
+                Work::Barrier{resource:b,before:COMMON,after:COPY_DEST},
+                Work::TextureCopy{dst:b,src:a,region:crop,x:0,y:0},
+                Work::Barrier{resource:b,before:COPY_DEST,after:COPY_SOURCE},
+                Work::Barrier{resource:buf,before:COPY_SOURCE,after:COPY_DEST},
+                Work::BufferTextureCopy{dst,src:bp,region:out,x:0,y:0}
+            ]{assert_eq!(d.record(w),OK);}
+            assert!(d.execute_work());
+            for j in 0..8192{
+                let expected=if j>=4096&&(j-4096)/256<5&&(j-4096)%256<9*bpp{
+                    before[((j-4096)/256+2)*256+(j-4096)%256+3*bpp]
+                }else{before[j]};
+                assert_eq!(d.buffers[2].bytes[j],expected,"format={format} byte={j}");
+            }
+            assert!(d.buffers[0].bytes[13*7*bpp..].iter().all(|&v|v==0));
+            assert!(d.buffers[1].bytes[9*5*bpp..].iter().all(|&v|v==0));
+        }
+    }
+    #[test]fn reject_unsupported_color_formats_and_cross_format_copies(){
+        for format in [0,27,45,55,71,88,103,u32::MAX]{
+            let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+            assert_eq!(create_formatted_texture(&mut d,&mut m,13,7,0,format),INVALID);
+            assert_eq!(d.refs[5],0);
+        }
+        for format in [87,49,61]{
+            let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+            assert_eq!(create_formatted_texture(&mut d,&mut m,32,32,1,format),INVALID);
+            assert_eq!(create_formatted_texture(&mut d,&mut m,8,8,0,format),OK);
+            assert_eq!(create_formatted_texture(&mut d,&mut m,8,8,0,28),OK);
+            let a=d.resource(d.address(5)).unwrap();let b=d.resource(d.address(7)).unwrap();
+            assert!(!d.texture_copy_valid(b,a,Region::checked(0,0,8,8).unwrap(),0,0));
+            assert!(!d.texture_copy_valid(a,b,Region::checked(0,0,8,8).unwrap(),0,0));
+        }
     }
     #[test]fn variable_texture_construction_and_copy_only_contract(){
         for (w,h,flags,expected) in [(1,1,0,OK),(13,7,0,OK),(32,32,0,OK),(32,32,1,OK),
