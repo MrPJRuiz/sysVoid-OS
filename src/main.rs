@@ -160,6 +160,12 @@ mod win32_d3d12_objects;
 mod shader_container;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_bitstream;
+#[cfg(feature="win32-d3d12-object-self-test")]
+mod shader_types;
+#[cfg(feature="win32-d3d12-object-self-test")]
+mod shader_arithmetic;
+#[cfg(feature="win32-d3d12-object-self-test")]
+mod shader_stage;
 #[cfg(all(any(feature = "win32-render-self-test",feature="win32-d3d12-object-self-test"), not(feature = "exception-self-test")))]
 mod software_gpu;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
@@ -346,6 +352,8 @@ fn kernel_main(
         serial::write(b"sysVoid: bounded DirectX shader container structure and malformed range rejection verified\r\n");
         if !shader_bitstream::qualification(){serial::write(b"sysVoid: LLVM bitstream structural decoding failed\r\n");halt();}
         serial::write(b"sysVoid: bounded LLVM bitstream record decoding and malformed block rejection verified\r\n");
+        if !shader_stage::qualification(){serial::write(b"sysVoid: private float4 shader stage qualification failed\r\n");halt();}
+        serial::write(b"sysVoid: private float4 shader stage input output and RGBA8 conversion verified\r\n");
     }
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
     {
