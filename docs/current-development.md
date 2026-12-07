@@ -1,31 +1,26 @@
 # Current development handoff
 
-Continue on `dev/win32-d3d12-dxil-bitstream-staging` based on `527734d`. Prior corrected graphics run 220 is still in full regression.
+Main is `527734d` (fully qualified container parser). Continue on `dev/win32-d3d12-dxil-ir-staging` based on `da58341`.
 
-## Bounded LLVM bitstream decoder (staging)
+## LLVM module and shader IR inventory (staging)
 
-Shader-container focused native run 223 (47829868961) passed all eleven steps;
-full regression remains pending. This branch adds a separate bitstream layer
-for LLVM records, not an LLVM IR interpreter or shader runtime.
+The corrected bitstream decoder at `da58341` passed all eleven focused
+steps in run 227 (47831672325); full OS regression is still running.
 
-The decoder reads nested blocks, bounded fixed and VBR integers, literal
-operands, local and BLOCKINFO-inherited abbreviations, arrays, Char6 fields
-and aligned blobs. It exposes record code, enclosing block ID, decoded
-operands and optional blob to a visitor. Output is provisional until the
-entire stream passes structural checks. Limits include 1 MiB input, 12 nested
-levels, 32 local abbreviations, 96 inherited definitions, 24 abbreviation
-operands, 4096 values per record, and bounded aggregate counts. Exactly one
-top-level module is required. Malformed widths, overflowing VBR fields,
-truncation, invalid IDs and out-of-range blocks are rejected.
+The record decoder now emits explicit block entry and exit events while
+retaining its existing record-only visitor. The new module inventory
+counts type entries, scalar/pointer/vector/function type classes, module
+function records, function bodies, declared basic blocks, selected
+instruction-record categories, constants and metadata. It checks type
+count consistency, function-body declaration ordering and resource budgets.
+DirectX named metadata strings are recognized, not resolved or trusted.
+Unknown instruction records are counted rather than executed.
 
-Reference: https://llvm.org/docs/BitCodeFormat.html . The offline inspector
-now decodes DXIL payloads or raw LLVM bitcode with `--bitcode`. CI compiles
-a small original HLSL function with Clang's DXIL-targeted frontend and
-inspects its LLVM bitcode. This input is not a DXC-validated executable
-shader. Native tests decode a minimal synthetic module and reject an
-oversized block. Hosted tests exercise abbreviation inheritance, arrays,
-Char6, blobs, truncations, mutation, nesting and operand budgets. No standard
-shader semantics, authentication, or hardware execution is claimed.
+The offline shader inspector reports this inventory for compiled LLVM
+bitcode and DXIL payloads. CI exercises the inventory tests and the
+Clang-generated original HLSL sample. This is not yet typed SSA decoding,
+control-flow validation, DXIL semantic validation or shader execution.
+Reference: https://llvm.org/docs/BitCodeFormat.html and
+https://llvm.org/doxygen/LLVMBitCodes_8h_source.html .
 
-Next: qualify this decoder, add compiler-produced DXIL containers, interpret
-module/type/function/metadata records and validate a limited shader IR.
+Next: bounded type descriptors, function signature and value-ID resolution.
