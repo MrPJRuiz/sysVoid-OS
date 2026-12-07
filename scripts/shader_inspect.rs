@@ -23,7 +23,7 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -47,7 +47,8 @@ fn run()->Result<(),String>{
     let binding=first=="--dxil-binding";
     let io=first=="--dxil-io";
     let eval_cbv=first=="--dxil-eval-cbv";
-    let eval_io=first=="--dxil-eval-io"||eval_cbv;
+    let eval_texture=first=="--dxil-eval-texture";
+    let eval_io=first=="--dxil-eval-io"||eval_cbv||eval_texture;
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
@@ -56,7 +57,7 @@ fn run()->Result<(),String>{
     let path=if raw||evaluate||records||signatures||metadata||entry||cbuffer||texture||binding||io||eval_io{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate||eval_io{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
@@ -137,6 +138,20 @@ fn run()->Result<(),String>{
             let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
             sig.simple_float4().map_err(|e|format!("restricted signature: {e:?}"))?;
             if sig.input.elements().len()!=1||sig.input.elements()[0].register!=0{return Err("one register-zero float4 input required".into());}
+            if eval_texture{
+                // Fixed 2x3 explicit test image, no implicit file or resource access.
+                if raw_inputs.len()!=28{return Err("28 float32 input and texture components required".into());}
+                let mut input=[0.0f32;4];let mut texels=[[0.0f32;4];6];
+                for (out,arg) in input.iter_mut().chain(texels.iter_mut().flatten()).zip(&raw_inputs){
+                    *out=arg.to_str().ok_or("non-UTF8 texture input")?.parse().map_err(|_|"invalid texture f32")?;
+                }
+                let p=shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("DXIL texture body: {e:?}"))?;
+                let image=shader_module_values::TextureView::new(2,3,&texels).map_err(|e|format!("DXIL texture view: {e:?}"))?;
+                let [a,b,c,d]=p.run_with_texture(input,image).map_err(|e|format!("DXIL texture evaluation: {e:?}"))?;
+                println!("result={a},{b},{c},{d}");
+                println!("Restricted offline texture load only; GPU execution remains unverified.");
+                return Ok(());
+            }
             if raw_inputs.len()!=if eval_cbv{8}else{4}{return Err(if eval_cbv{"eight float32 input and CBV components required"}else{"four float32 input components required"}.into());}
             let mut input=[0.0f32;4];
             for (out,arg) in input.iter_mut().zip(&raw_inputs){*out=arg.to_str().ok_or("non-UTF8 input")?.parse().map_err(|_|"invalid f32")?;}
