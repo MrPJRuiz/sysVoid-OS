@@ -53,12 +53,14 @@ const SIZE:usize=PA+MAX_SHADER;
 const OUT:usize=96;
 const REGS:usize=128;
 const LIST:usize=192;
+const OBJECT_BASE:u64=256;
+const OBJECT_END:u64=OBJECT_BASE+8*OBJECT_SLOTS as u64;
 const BG:u32=0x40201008;
 const TRI:[[f32;4];3]=[[-1.0,1.0,0.25,1.0],[0.0,1.0,0.25,1.0],[-1.0,0.0,0.25,1.0]];
 struct Memory([u8;SIZE]);
 impl UserMemory for Memory{
-    fn validate(&self,address:u64,len:usize,_write:bool)->bool{
-        address>=16&&address.checked_add(len as u64).is_some_and(|end|end<=SIZE as u64)
+    fn validate(&self,address:u64,len:usize,write:bool)->bool{
+        address>=16&&address.checked_add(len as u64).is_some_and(|end|end<=SIZE as u64&&(!write||end<=OBJECT_BASE||address>=OBJECT_END))
     }
     fn copy_in(&self,address:u64,out:&mut[u8])->bool{
         if !self.validate(address,out.len(),false){return false;}
@@ -85,7 +87,7 @@ impl Memory{
     }
 }
 fn object()->Option<Objects>{
-    let mut d=Objects::new(48,56);
+    let mut d=Objects::new(OBJECT_BASE,OBJECT_BASE+8);
     d.refs[0]=4;d.refs[2]=1;d.refs[4]=1;d.refs[5]=1;
     d.open=true;d.list_epoch=d.epoch;
     d.buffers[0]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -108,6 +110,9 @@ fn unchanged(d:&Objects)->bool{d.storage[0][..4096].chunks_exact(4).all(|raw|raw
 fn valid_case(vs:&[u8],ps:&[u8])->bool{
     let Some(mut d)=object()else{return false;};
     let mut m=Memory([0;SIZE]);
+    // The object-address region is readable but not guest-writable; the
+    // descriptor, vertex data and output pointers lie outside it.
+    if !m.validate(d.address(9),8,false)||m.validate(d.address(9),8,true)||!m.validate(OUT as u64,8,true){return false;}
     if !m.descriptor(ps,vs)||create(&mut d,&mut m)!=INVALID||d.dxil_pipeline.is_some()||d.pipeline_generation!=0{return false;}
     if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK||u64::from_le_bytes(m.0[OUT..OUT+8].try_into().unwrap())!=d.address(9){return false;}
     m.0[VA..].fill(0);m.vertices(TRI);
