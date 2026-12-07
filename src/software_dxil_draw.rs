@@ -22,7 +22,7 @@ impl Pipeline{
 }
 impl Device{
     /// Atomic reference draw: no clipping or varying interpolation. Only
-    /// grid-aligned, constant-depth clip vertices with w=1 are admitted.
+    /// grid-aligned clip vertices with w=1 are admitted; depth is interpolated.
     pub fn submit_dxil_triangle(&mut self,fence:u64,target:Handle,pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
         if fence<=self.completed{return Err(Error::Fence);}
         let i=self.index(target)?;
@@ -32,24 +32,41 @@ impl Device{
         self.resources[i].pixels=scratch;self.completed=fence;Ok(())
     }
 }
+// Screen-space positive winding uses the top-left ownership rule: shared
+// edges belong to exactly one adjacent triangle. Coordinates are doubled
+// so pixel centers and edges remain exact integers.
+fn top_left(a:Vertex,b:Vertex)->bool{
+    b.y<a.y||b.y==a.y&&b.x>a.x
+}
+fn sample(vertices:[Vertex;3],x:usize,y:usize)->Option<[i32;3]>{
+    let (px,py)=(2*x as i32+1,2*y as i32+1);
+    let edges=[(vertices[1],vertices[2]),(vertices[2],vertices[0]),(vertices[0],vertices[1])];
+    let mut weights=[0;3];
+    for (i,(a,b)) in edges.into_iter().enumerate(){
+        let e=edge(a,b,px,py);
+        if e<0||e==0&&!top_left(a,b){return None;}
+        weights[i]=e;
+    }
+    Some(weights)
+}
 fn raster(scratch:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
     let mut vertices=[Vertex{x:0,y:0};3];
-    let mut depth=None;
-    for (out,input) in vertices.iter_mut().zip(positions){
+    let mut depths=[0.0f32;3];
+    for (i,input) in positions.into_iter().enumerate(){
         let [x,y,z,w]=pipeline.vertex.run(input).map_err(|_|Error::Invalid)?;
-        if w!=1.0||!(-1.0..=1.0).contains(&x)||!(-1.0..=1.0).contains(&y)||!(0.0..=1.0).contains(&z)||depth.is_some_and(|d|d!=z){return Err(Error::Invalid);}
-        depth=Some(z);
+        if w!=1.0||!(-1.0..=1.0).contains(&x)||!(-1.0..=1.0).contains(&y)||!(0.0..=1.0).contains(&z){return Err(Error::Invalid);}
+        depths[i]=z;
         let sx=(x+1.0)*16.0;let sy=(1.0-y)*16.0;
         if sx!=f32::from(sx as u8)||sy!=f32::from(sy as u8){return Err(Error::Invalid);}
-        *out=Vertex{x:sx as u8,y:sy as u8};
+        vertices[i]=Vertex{x:sx as u8,y:sy as u8};
     }
-    let z=depth.ok_or(Error::Invalid)?;
-    let a=area(vertices);if a==0{return Err(Error::Invalid);}
+    let mut a=area(vertices);
+    if a==0{return Err(Error::Invalid);}
+    if a<0{vertices.swap(1,2);depths.swap(1,2);a=-a;}
     for y in 0..SIDE{for x in 0..SIDE{
-        let (px,py)=(2*x as i32+1,2*y as i32+1);
-        if [(vertices[0],vertices[1]),(vertices[1],vertices[2]),(vertices[2],vertices[0])].iter().all(|&(v,w)|{
-            let e=edge(v,w,px,py);if a>0{e>=0}else{e<=0}
-        }){
+        if let Some(weights)=sample(vertices,x,y){
+            // SV_Position.z is affine in screen space for this w=1 subset.
+            let z=(weights[0] as f32*depths[0]+weights[1] as f32*depths[1]+weights[2] as f32*depths[2])/a as f32;
             let rgba=pipeline.pixel.run([x as f32+0.5,y as f32+0.5,z,1.0]).map_err(|_|Error::Invalid)?
                 .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
             scratch[y*SIDE+x]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],0]);
@@ -57,9 +74,20 @@ fn raster(scratch:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Re
     }}
     Ok(())
 }
+fn coverage_qualification()->bool{
+    let a=Vertex{x:0,y:0};let b=Vertex{x:16,y:0};
+    let c=Vertex{x:0,y:16};let d=Vertex{x:16,y:16};
+    for y in 0..SIDE{for x in 0..SIDE{
+        let left=sample([a,b,c],x,y).is_some();
+        let right=sample([b,d,c],x,y).is_some();
+        if left&&right|| (left||right)!=(x<16&&y<16)||left!=(x+y<15){return false;}
+    }}
+    true
+}
 /// Original identity VS / xy-swizzle PS fixture oracle. Checks every pixel
 /// and verifies invalid geometry cannot update the target or fence.
 pub fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->Result<()>{
+    if !coverage_qualification(){return Err(Error::Invalid);}
     let p=Pipeline::compile(vs,ps)?;
     let fail=Pipeline::compile(vs,overflow)?;
     if fail.pixel.run([0.5,0.5,0.25,1.0]).is_err()||fail.pixel.run([1.5,0.5,0.25,1.0]).is_ok(){return Err(Error::Invalid);}
@@ -77,11 +105,29 @@ pub fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->Result<()>{
     d.submit(3,&[Command::Barrier{resource:target,from:State::RenderTarget,to:State::Present}])?;
     let image=d.present(target)?;
     for y in 0..SIDE{for x in 0..SIDE{
-        let expected=if x+y<=15{
+        let expected=if x+y<15{
             u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},64,0])
         }else{clear};
         if image[y*SIDE+x]!=expected{return Err(Error::Invalid);}
     }}
     if d.completed()!=3||d.submit_dxil_triangle(4,target,&p,positions)!=Err(Error::State){return Err(Error::Invalid);}
-    d.release(target)?;Ok(())
+    d.release(target)?;
+    let next=d.allocate(State::RenderTarget)?;
+    if next==target||d.submit_dxil_triangle(4,target,&p,positions)!=Err(Error::Handle){return Err(Error::Invalid);}
+    d.submit(4,&[Command::Clear{target:next,color:clear}])?;
+    let varying=[[-1.0,1.0,0.0,1.0],[0.0,1.0,1.0,1.0],[-1.0,0.0,0.0,1.0]];
+    d.submit_dxil_triangle(5,next,&p,varying)?;
+    let forward=d.resources[d.index(next)?].pixels;
+    for y in 0..SIDE{for x in 0..SIDE{
+        let expected=if x+y<15{
+            // z=(x+0.5)/16; independent integer round-to-nearest oracle.
+            let blue=((2*x+1)*255+16)/32;
+            u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},blue as u8,0])
+        }else{clear};
+        if forward[y*SIDE+x]!=expected{return Err(Error::Invalid);}
+    }}
+    d.submit(6,&[Command::Clear{target:next,color:clear}])?;
+    d.submit_dxil_triangle(7,next,&p,[varying[0],varying[2],varying[1]])?;
+    if d.resources[d.index(next)?].pixels!=forward||d.completed()!=7{return Err(Error::Invalid);}
+    d.release(next)?;Ok(())
 }
