@@ -1,34 +1,29 @@
 # Current development handoff
 
-Main remains at `57ddeba` (orientation/culling). The last recorded completed
-local qualification is `a1d1b3c` (57 hosted tests and native QEMU gate).
-Mapped-texture CI run 201 passed the hosted suite and earlier graphics gates,
-but the final QEMU gate stopped at `DXGI plan refused` before the expanded
-footprint client ran. The likely cause is its larger PE image. The latest
-branch permits a fourth 4 KiB image page only for that trusted fixture;
-all other executable and DLL size restrictions remain unchanged. Run 202
-for the three-resource pool was still in progress at the last inspection.
+Main remains at `57ddeba` (orientation/culling). The cumulative large-buffer
+branch at `b9e660d` passed all 65 GitHub CI steps in run 206 (47816773529),
+including the combined native QEMU gate. This qualifies the three-resource
+pool, two-page 8192-byte buffers, full 32x32 pitched transfers and expanded
+trusted footprint fixture staging. The earlier DXGI plan refusal in run 201
+and run 202 is resolved in this cumulative build.
 
-Continue on `dev/win32-d3d12-large-buffers-staging`, based on
-`dev/win32-d3d12-three-resources-staging` at `fc2f957`.
+Continue on `dev/win32-d3d12-variable-textures-staging`, based on `b9e660d`.
 
-Implemented a bounded 8192-byte graphics buffer capacity (previously 4096),
-two independently reserved physical frames per resource, and contiguous
-task-local virtual mappings of only the required pages. Full-span PTE
-preflight precedes mapping or revocation. Both pages are zeroed on release.
-Graphics synchronization prevalidates each 4096-byte chunk without changing
-the generic user-copy limit. Synthetic GPU address spacing is widened to
-avoid overlapping resource generations and slots. Rendering still uses the
-logical 4096-byte 32x32 target, not the larger backing array.
+New section: copy-only RGBA8 textures of any width and height from 1 to 32.
+Texture dimensions and render-target eligibility are captured at construction.
+Copy operations use the independent source and destination tight pitches,
+validated region bounds and existing generation/state/transaction semantics.
+Placed buffer footprints retain their 256-byte row alignment. Copy-only
+textures refuse render-target transitions, RTV creation and CPU mapping.
+Raster and depth targets deliberately retain the qualified 32x32 contract.
 
-The native footprint client now uploads and reads a complete 32x32 RGBA8
-texture with 256-byte row pitch, three simultaneously live resources and
-both CPU mappings spanning two pages. All 8192 readback bytes, including
-row padding, are checked. A hosted test exercises the exact 8064-byte
-footprint, 8193-byte rejection, page bounds and zeroing on teardown.
+Hosted coverage adds constructor/refusal cases and a mixed-pitch 13x7 to 9x5
+crop chain with complete buffer guard and rollback checks. Both native
+footprint clients now perform both 32x32 and 13x7 mapped round trips, checking
+every readback word and padding in both cases before prior regression work.
 
-Qualification pending: compile, hosted tests, PE staging correction, QEMU and kernel
-stack/frame budget. No new test pass is claimed. The pool remains three
-resources plus dedicated depth; the device remains private and software-only.
-Next after qualification: generalize bounded texture dimensions and formats,
-then increase capacity with scalable backing allocation and further shader work.
+New section qualification pending: hosted suite, PE rebuild and native gate.
+No claim of a passing new build until CI succeeds. Main is unchanged.
+Next: additional copy-only color formats, then scalable backing allocation
+and shader/pipeline compatibility. No standard feature level or hardware
+acceleration is advertised.
