@@ -296,6 +296,12 @@ fn bound_case(vs:&[u8],ps:&[u8],stale:bool,root:Option<&[u8]>)->bool{
     d.heap_kind=2;d.heap_generation=1;d.descriptors=1;
     let device=d.address(0);let list=d.address(4);let target=d.address(5);let pso=d.address(9);
     let heap=d.heap_base();
+    // Public CPU-handle getter uses the hidden Win64 return address.
+    let heap_object=d.address(6);
+    if d.call(&mut m,177,[heap_object,200,0,0,0])!=200||
+        m.0[200..208]!=heap.to_le_bytes()||
+        d.call(&mut m,177,[heap_object,OBJECT_BASE,0,0,0])!=0||
+        d.call(&mut m,177,[heap_object,SIZE as u64,0,0,0])!=0{return false;}
     if d.call(&mut m,155,[device,target,0,heap,0])!=OK{return false;}
     m.put(200,heap);
     if d.call(&mut m,156,[list,1,200,0,0])!=OK||d.call(&mut m,149,[list,pso,0,0,0])!=OK||
