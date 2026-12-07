@@ -284,6 +284,10 @@ clear_dsv:
     mov eax,162
     int 0x80
     ret
+set_stencil_ref:
+    mov eax,163
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -401,7 +405,7 @@ allocator_table:
     .quad get_device
     .quad reset_allocator
 list_table:
-    .quad query
+.quad query
     .quad addref
     .quad release
     .quad unsupported
@@ -425,7 +429,7 @@ list_table:
     .quad set_viewports
     .quad set_scissors
     .quad unsupported_work
-    .quad unsupported_work
+    .quad set_stencil_ref
     .quad set_pipeline
     .quad resource_barrier
     .quad unsupported_work
