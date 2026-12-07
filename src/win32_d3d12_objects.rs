@@ -222,7 +222,7 @@ fn copyable_layout(desc:[u8;56],base:u64)->Option<([u8;32],u32,u64,u64)>{
     let (width,height)=(wide(16),word(24));
     let format=word(32);let bpp=texel_bytes(format)? as u64;
     if word(0)!=3||!matches!(wide(8),0|65536)||!(1..=u64::from(COPY_TEXTURE_LIMIT)).contains(&width)||!(1..=COPY_TEXTURE_LIMIT).contains(&height)
-        ||word(28)!=0x10001||word(36)!=1||word(40)!=0||word(44)!=0||!matches!(word(48),0|1)||word(48)==1&&format!=28||base%512!=0{return None;}
+        ||word(28)!=0x10001||word(36)!=1||word(40)!=0||word(44)!=0||!matches!(word(48),0|1)||word(48)==1&&(format!=28||width>32||height>32)||base%512!=0{return None;}
     let row=width.checked_mul(bpp)?;let total=u64::from(height-1).checked_mul(256)?.checked_add(row)?;
     base.checked_add(total)?;
     let mut layout=[0;32];layout[..8].copy_from_slice(&base.to_le_bytes());
