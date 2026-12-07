@@ -4,7 +4,7 @@ use crate::file_calls::UserMemory;
 #[path="dxil_guest_commands.rs"]
 mod dxil_guest_commands;
 #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
-pub fn dxil_guest_qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->bool{dxil_guest_commands::qualification(vs,ps,overflow)}
+pub fn dxil_guest_qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],root11:&[u8])->bool{dxil_guest_commands::qualification(vs,ps,overflow,root10,root11)}
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
 #[path="programmed_commands.rs"]
 mod programmed_commands;
@@ -1418,6 +1418,8 @@ impl Objects{
             174 if i==4=>self.record_dxil_guest_draw(mem,b,c,d,e),
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
             175 if i==0=>{if e!=0{return INVALID;}self.create_dxil_public_pipeline(mem,b,c,d)},
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            176 if i==0=>self.create_dxil_serialized_root(mem,b,c,d,e),
             _=>NOT_IMPL,
         }
     }
