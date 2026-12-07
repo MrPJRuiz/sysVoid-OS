@@ -33,8 +33,38 @@ const VA_BASE:u64=0x100000000000;
 const CPU_BASE:u64=0x200000000000;
 const MAX_GENERATION:u64=0xffff_ffff;
 pub const RESOURCE_SLOTS:usize=3;
-pub const BUFFER_CAPACITY:usize=8192;
+pub const BUFFER_CAPACITY:usize=16384;
 const COPY_CHUNK:usize=4096;
+pub const GRAPHICS_MAPPING_PAGES:usize=BUFFER_CAPACITY/COPY_CHUNK;
+pub const GRAPHICS_POOL_PAGES:usize=8;
+// The per-task pool allocates independent physical frames to a contiguous
+// virtual lease. Capacity is bounded; no allocation after task preparation.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct GraphicsLease{pub pages:usize,pub indices:[usize;GRAPHICS_MAPPING_PAGES]}
+#[derive(Clone,Copy)]
+pub struct GraphicsPagePool{used:u16,slots:[Option<GraphicsLease>;RESOURCE_SLOTS]}
+impl GraphicsPagePool{
+    pub const fn new()->Self{Self{used:0,slots:[None;RESOURCE_SLOTS]}}
+    pub fn lease(&self,slot:usize)->Option<GraphicsLease>{self.slots.get(slot).copied().flatten()}
+    pub fn empty(&self)->bool{self.used==0&&self.slots.iter().all(Option::is_none)}
+    pub fn reserve(&mut self,slot:usize,pages:usize)->Option<GraphicsLease>{
+        if slot>=RESOURCE_SLOTS||self.slots[slot].is_some()||pages==0||pages>GRAPHICS_MAPPING_PAGES{return None;}
+        let mut lease=GraphicsLease{pages,indices:[0;GRAPHICS_MAPPING_PAGES]};
+        let mut mask=self.used;let mut count=0;
+        for i in 0..GRAPHICS_POOL_PAGES{
+            if mask&(1u16<<i)!=0{continue;}
+            lease.indices[count]=i;mask|=1u16<<i;count+=1;
+            if count==pages{self.used=mask;self.slots[slot]=Some(lease);return Some(lease);}
+        }
+        None
+    }
+    pub fn release(&mut self,slot:usize)->bool{
+        let Some(lease)=self.lease(slot)else{return false;};
+        let mask=lease.indices[..lease.pages].iter().fold(0u16,|mask,&i|mask|(1u16<<i));
+        if self.used&mask!=mask{return false;}
+        self.used&=!mask;self.slots[slot]=None;true
+    }
+}
 const RESOURCE_OBJECTS:[usize;RESOURCE_SLOTS]=[5,7,12];
 const OBJECT_SLOTS:usize=13;
 const DEPTH_SLOT:usize=usize::MAX;
@@ -294,7 +324,7 @@ impl Objects{
     }
     // These are task-local synthetic tokens, not CPU pointers or GPU mappings.
     fn va(&self,slot:usize)->u64{
-        VA_BASE+self.buffers[slot].generation*0x8000+slot as u64*0x2000
+        VA_BASE+self.buffers[slot].generation*0x10000+slot as u64*0x4000
     }
     fn resolve_va(&self,address:u64,len:usize)->Option<View>{
         if address%256!=0||len==0||len%256!=0{return None;}
@@ -1130,11 +1160,11 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
-    struct MappedMemory{base:M,pages:[[u8;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[bool;RESOURCE_SLOTS],mapped_len:[usize;RESOURCE_SLOTS]}
+    struct MappedMemory{base:M,pages:[[u8;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[bool;RESOURCE_SLOTS],mapped_len:[usize;RESOURCE_SLOTS],pool:GraphicsPagePool}
     impl MappedMemory{
-        fn new()->Self{Self{base:M([0;512]),pages:[[0;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS],mapped_len:[0;RESOURCE_SLOTS]}}
+        fn new()->Self{Self{base:M([0;512]),pages:[[0;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS],mapped_len:[0;RESOURCE_SLOTS],pool:GraphicsPagePool::new()}}
         fn span(&self,a:u64,n:usize)->Option<(usize,usize)>{
-            (0..RESOURCE_SLOTS).find_map(|slot|{let base=4096+slot as u64*16384;
+            (0..RESOURCE_SLOTS).find_map(|slot|{let base=4096+slot as u64*32768;
                 (self.active[slot]&&a>=base&&a.checked_add(n as u64).is_some_and(|e|e<=base+self.mapped_len[slot] as u64)).then_some((slot,a.wrapping_sub(base)as usize))})
         }
     }
@@ -1149,11 +1179,13 @@ mod tests{
     }
     impl ResourceMemory for MappedMemory{
         fn map_resource(&mut self,s:usize,initial:&[u8])->Option<u64>{
-            if s>=RESOURCE_SLOTS||self.active[s]||initial.len()>BUFFER_CAPACITY{return None;}
-            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;self.mapped_len[s]=initial.len().div_ceil(COPY_CHUNK)*COPY_CHUNK;Some(4096+s as u64*16384)
+            if s>=RESOURCE_SLOTS||self.active[s]||initial.is_empty()||initial.len()>BUFFER_CAPACITY{return None;}
+            self.pool.reserve(s,initial.len().div_ceil(COPY_CHUNK))?;
+            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;self.mapped_len[s]=initial.len().div_ceil(COPY_CHUNK)*COPY_CHUNK;Some(4096+s as u64*32768)
         }
         fn unmap_resource(&mut self,a:u64)->bool{
-            let Some(s)=(0..RESOURCE_SLOTS).find(|&s|a==4096+s as u64*16384&&self.active[s])else{return false;};
+            let Some(s)=(0..RESOURCE_SLOTS).find(|&s|a==4096+s as u64*32768&&self.active[s])else{return false;};
+            if !self.pool.release(s){return false;}
             self.active[s]=false;self.mapped_len[s]=0;self.pages[s].fill(0);true
         }
     }
@@ -1316,7 +1348,7 @@ mod tests{
     }
     #[test]fn full_texture_two_page_upload_and_readback(){
         let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
-        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,8193),INVALID);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,16385),INVALID);
         assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,8192),OK);
         assert_eq!(create_sized_heap_buffer(&mut d,&mut m,3,COPY_DEST,8064),OK);
         let u=d.address(5);let r=d.address(7);let t=d.address(12);
