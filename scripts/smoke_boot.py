@@ -1138,7 +1138,8 @@ def smoke(
                     if mode in ("win32-d3blend","virtio-d3present"):
                         markers += (b"sysVoid: bounded DirectX shader container structure and malformed range rejection verified",\
                                     b"sysVoid: bounded LLVM bitstream record decoding and malformed block rejection verified",\
-                                    b"sysVoid: private float4 shader stage input output and RGBA8 conversion verified")
+                                    b"sysVoid: private float4 shader stage input output and RGBA8 conversion verified",\
+                                    b"sysVoid: programmed software triangle pixel readback and transactional shader failure verified")
                     if outcome and all(marker in output for marker in markers):
                         if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames"):
                             if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") and scanout_verified!=scanout_count:
