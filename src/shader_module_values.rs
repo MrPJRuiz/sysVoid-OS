@@ -174,6 +174,20 @@ impl<'a> State<'a>{
 pub struct Binding{pub values:usize,pub major:u8,pub minor:u8,pub function_id:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct StageIo{pub load:u64,pub store:u64}
+/// Offline resource declaration type inspection. Does not resolve the
+/// metadata value IDs, authorize a binding, or execute resource instructions.
+pub fn inspect_cbuffer_types(bytes:&[u8],row:&shader_metadata::CBufferRow)->Result<(),Error>{
+    let types=shader_types::inspect(bytes).map_err(Error::Types)?;
+    let symbol=types.get(u16::try_from(row.symbol.ty).map_err(|_|Error::Type)?).ok_or(Error::Type)?;
+    if symbol.kind!=(Kind::Pointer{address_space:0,opaque:false})||symbol.references().len()!=1{return Err(Error::Type);}
+    let pointee=types.get(symbol.references()[0]).ok_or(Error::Type)?;
+    if !matches!(pointee.kind,Kind::Struct{..}){return Err(Error::Type);}
+    for field in row.fields{
+        let ty=types.get(u16::try_from(field.ty).map_err(|_|Error::Type)?).ok_or(Error::Type)?;
+        if ty.kind!=Kind::Integer(32){return Err(Error::Type);}
+    }
+    Ok(())
+}
 pub fn inspect_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<StageIo,Error>{
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let mut state=State::new(&types);let mut error=None;
