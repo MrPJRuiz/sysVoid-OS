@@ -6,6 +6,8 @@
 #[path="../src/shader_metadata.rs"] mod shader_metadata;
 #[path="../src/shader_module_values.rs"] mod shader_module_values;
 #[path="../src/software_gpu.rs"] mod software_gpu;
+#[path="../src/file_calls.rs"] mod file_calls;
+#[path="../src/win32_d3d12_objects.rs"] mod win32_d3d12_objects;
 use std::io::Read;
 
 fn read(path:&std::ffi::OsStr)->Result<Vec<u8>,String>{
@@ -21,6 +23,8 @@ fn run()->Result<(),String>{
     let [vs,ps,overflow]=args.as_slice()else{return Err("usage: check-dxil-draw VS PS OVERFLOW_PS".into());};
     let vs=read(vs)?;let ps=read(ps)?;let overflow=read(overflow)?;
     software_gpu::dxil_draw::qualification(&vs,&ps,&overflow).map_err(|e|format!("DXIL draw: {e:?}"))?;
+    if !win32_d3d12_objects::dxil_guest_qualification(&vs,&ps,&overflow){return Err("standard DXIL recorded RGBA command qualification failed".into());}
+    println!("PASS: standard DXIL recorded RGBA command ownership and rollback");
     println!("PASS: standard DXIL RGB24 triangle all 1024 pixels, depth/viewport/scissor, culling, owned pipeline lifetime, late arithmetic rollback, fence and stage rejection");
     Ok(())
 }
