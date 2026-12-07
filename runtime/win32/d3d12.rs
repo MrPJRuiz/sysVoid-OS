@@ -164,6 +164,19 @@ copy_buffer_region:
     mov eax,137
     int 0x80
     ret
+// Public CopyTextureRegion slot: pack 32-bit X/Y; Z must be zero.
+copy_texture_region:
+    cmp dword ptr [rsp+40],0
+    jne unsupported_work
+    mov eax,r9d
+    shl rax,32
+    mov r8d,r8d
+    or r8,rax
+    mov r9,[rsp+48]
+    mov r10,[rsp+56]
+    mov eax,166
+    int 0x80
+    ret
 gpu_va:
     mov eax,138
     int 0x80
@@ -438,7 +451,7 @@ list_table:
     .quad draw_indexed
     .quad unsupported_work
     .quad copy_buffer_region
-    .quad unsupported_work
+    .quad copy_texture_region
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work

@@ -365,3 +365,68 @@ Public face-state contract:
 https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_depth_stencil_desc .
 General shader execution, standard PSO creation and physical GPU acceleration
 remain future work.
+
+## Bounded RGBA8 texture-copy commands
+
+The public `ID3D12GraphicsCommandList::CopyTextureRegion` vtable slot (16,
+byte offset 128) now records bounded copies between the two committed RGBA8
+textures. It uses the published Win64 argument layout; the original thunk
+packs 32-bit destination X/Y and requires destination Z to be zero. These
+commands execute through the original synchronous software backend, not a
+physical GPU.
+
+Each source/destination location is read as the 48-byte public x64
+`D3D12_TEXTURE_COPY_LOCATION` structure. Only SUBRESOURCE_INDEX type 0 and
+subresource 0 of a live 32x32 RGBA8 texture are admitted. Padding and inactive
+union bytes are ignored. Placed footprints, buffer/texture transfers, depth
+planes, multiple mips/arrays, scaling, conversion and same-subresource copies
+are unsupported. The two locations must name distinct live texture resources.
+
+A null source box selects the complete 32x32 texture. An explicit public
+24-byte `D3D12_BOX` uses half-open X/Y bounds inside that square, front 0 and
+back 1. Destination offsets and the complete copied extent must fit the target.
+Zero width/height within those bounds records a no-op; reversed bounds and
+out-of-range offsets are rejected. Nonzero destination Z poisons the list
+through the unsupported-recording path. Invalid pointer/location/type/box
+arguments likewise fail closed without applying a copy.
+
+Source must be in COPY_SOURCE and destination in COPY_DEST at submission;
+explicit transitions are required. Texture states persist across submission
+and allocator/list resets. Every command captures location identities,
+generations, coordinates and region values at record time. Mutating the caller's
+location/box memory cannot redirect it. Texture bytes are consumed at execution,
+including changes made by preceding commands in the same list. Released or
+recreated resources invalidate old commands. Buffer copy behavior is unchanged.
+
+The complete command list is preflighted before writing. All row copies and
+clears operate on staged backing, then commit with the final texture states.
+A late state mismatch or stale generation latches device removal and leaves
+color bytes, texture states, depth and stencil unmodified. Copies neither
+blend nor change the depth/stencil planes.
+
+Qualification completed locally:
+
+- 43 hosted graphics/object tests. New tests cover unique per-texel source
+  patterns, source/destination edges, offsets, full and empty regions, caller
+  descriptor mutation, invalid locations/boxes, overflow, state refusal,
+  clear/copy and reverse-copy chains, persistent states and atomic stale/late
+  barrier failure.
+- Reproducible PE fixture rebuild/parser validation now includes a new original
+  `d3dtexturecopy.exe`; release UEFI build and combined QEMU blend/copy gate pass.
+- Two isolated native clients each perform four readback phases through the
+  real COM slot: an offset red/blue copy; a reverse copy from a nonuniform
+  source using a different box; a null-box full copy; and rollback after a
+  valid recorded copy followed by an invalid transition. Each phase checks all
+  1024 pixels. They also verify pre-submission invisibility and mutate user
+  descriptors/boxes after recording. The last phase includes a bounded empty
+  copy. Existing depth, stencil, face-policy, culling and blending clients pass.
+
+The new native pair uses IDs 0x6501/0x6502, the existing 1024-dispatch limit,
+and a 12288-byte mapped EXE. It runs under `win32-d3d12-blend-self-test`, and
+the corresponding smoke gate requires its completion marker and both normal
+exits in addition to the existing graphics gates. `main` remains at 57ddeba;
+this section follows the separate front/back stencil development branch.
+
+Public contracts:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-copytextureregion
+and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_texture_copy_location .
