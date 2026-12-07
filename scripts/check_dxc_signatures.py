@@ -89,16 +89,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="test the qualification harness without DXC")
     parser.add_argument("--structural-fixtures", type=Path, help="directory of generated structural containers")
+    parser.add_argument("--metadata", action="store_true", help="also inventory actual compiler-generated DXIL metadata records")
     parser.add_argument("--dxc", type=Path, help="path to a selected DXC executable")
     parser.add_argument("--inspector", type=Path, help="path to built shader-inspect")
     args = parser.parse_args()
     if args.self_test:
-        if args.dxc or args.inspector or args.structural_fixtures:
+        if args.dxc or args.inspector or args.structural_fixtures or args.metadata:
             parser.error("--self-test cannot be combined with tool or fixture paths")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(HarnessTests)
         return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
     if args.structural_fixtures:
-        if args.dxc or not args.inspector:
+        if args.dxc or not args.inspector or args.metadata:
             parser.error("--structural-fixtures requires --inspector and excludes --dxc")
         check_structural(str(args.inspector.resolve()), args.structural_fixtures.resolve())
         return 0
@@ -123,6 +124,12 @@ def main():
             if "simple_float4=true" not in report.splitlines():
                 raise RuntimeError(f"{name}: expected restricted float4 signature\n{report}")
             print(report.strip())
+            if args.metadata:
+                inventory = invoke([inspector, "--dxil-metadata", str(binary)])
+                if not inventory.startswith("module_metadata_records="):
+                    raise RuntimeError(f"{name}: missing DXIL metadata inventory")
+                print(f"{name} metadata records:")
+                print(inventory.strip())
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
