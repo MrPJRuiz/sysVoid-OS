@@ -1,0 +1,66 @@
+name: Real DXC signature qualification
+on:
+  push:
+    branches: [dev/win32-d3d12-real-dxc-staging]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dxc-signatures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build offline inspector and test harness
+        run: |
+          rustc --version
+          mkdir -p target/dxc-host
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o target/dxc-host/shader-inspect
+          python3 scripts/check_dxc_signatures.py --self-test
+          python3 scripts/fixtures/shader_signature_fixture.py target/dxc-host
+          python3 scripts/check_dxc_signatures.py --structural-fixtures target/dxc-host --inspector target/dxc-host/shader-inspect
+      - name: Obtain pinned immutable official DXC release
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/sysvoid-dxc"
+          mkdir -p "$work"
+          curl --fail --silent --show-error --location --max-time 60 --proto '=https' \
+            https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases/tags/v1.10.2611 \
+            -o "$work/release.json"
+          python3 - "$work" <<'PY'
+          import json, pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          release = json.loads((root / "release.json").read_text())
+          if release.get("tag_name") != "v1.10.2611" or release.get("immutable") is not True or release.get("draft") or release.get("prerelease"):
+              raise SystemExit("Expected immutable stable DXC release")
+          matches = [a for a in release["assets"] if re.fullmatch(r"linux_dxc_[A-Za-z0-9_.-]+\.x86_64\.tar\.gz", a["name"])]
+          if len(matches) != 1:
+              raise SystemExit(f"Expected one Linux x86_64 archive, found {len(matches)}")
+          asset = matches[0]
+          url = "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/" + asset["name"]
+          digest = asset.get("digest") or ""
+          if asset["browser_download_url"] != url or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+              raise SystemExit("Unexpected asset URL or missing SHA-256 digest")
+          if not 0 < asset["size"] <= 200 * 1024 * 1024:
+              raise SystemExit("Asset outside download budget")
+          (root / "url").write_text(url)
+          (root / "sha256").write_text(digest[7:] + "  dxc.tar.gz\n")
+          print(f"DXC v1.10.2611 asset {asset['name']} {digest}")
+          PY
+          cd "$work"
+          curl --fail --silent --show-error --location --max-time 120 --max-filesize 209715200 --proto '=https' \
+            "$(cat url)" -o dxc.tar.gz
+          sha256sum --check sha256
+          mkdir compiler
+          tar --extract --gzip --file dxc.tar.gz --directory compiler --no-same-owner --no-same-permissions
+          test -x compiler/bin/dxc
+      - name: Qualify compiler-generated SM6 signatures and linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/sysvoid-dxc/compiler"
+          export LD_LIBRARY_PATH="$work/lib"
+          python3 scripts/check_dxc_signatures.py --dxc "$work/bin/dxc" --inspector target/dxc-host/shader-inspect
