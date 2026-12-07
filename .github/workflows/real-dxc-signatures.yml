@@ -23,20 +23,25 @@ jobs:
           python3 scripts/check_dxc_signatures.py --structural-fixtures target/dxc-host --inspector target/dxc-host/shader-inspect
       - name: Obtain pinned immutable official DXC release
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/sysvoid-dxc"
           mkdir -p "$work"
-          curl --fail --silent --show-error --location --max-time 60 --proto '=https' \
+          curl --fail --silent --show-error --max-time 60 --proto '=https' \
+            --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' \
+            --header 'X-GitHub-Api-Version: 2022-11-28' \
             https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases/tags/v1.10.2611 \
             -o "$work/release.json"
+          unset GH_TOKEN
           python3 - "$work" <<'PY'
           import json, pathlib, re, sys
           root = pathlib.Path(sys.argv[1])
           release = json.loads((root / "release.json").read_text())
           if release.get("tag_name") != "v1.10.2611" or release.get("immutable") is not True or release.get("draft") or release.get("prerelease"):
               raise SystemExit("Expected immutable stable DXC release")
-          matches = [a for a in release["assets"] if re.fullmatch(r"linux_dxc_[A-Za-z0-9_.-]+\.x86_64\.tar\.gz", a["name"])]
+          matches = [a for a in release["assets"] if re.fullmatch(r"linux_dxc_[A-Za-z0-9_.-]+\.x86_(?:64|x64)\.tar\.gz", a["name"])]
           if len(matches) != 1:
               raise SystemExit(f"Expected one Linux x86_64 archive, found {len(matches)}")
           asset = matches[0]
