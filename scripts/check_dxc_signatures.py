@@ -241,6 +241,11 @@ def main():
                 if accepted:
                     print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
                     print(invoke(cmd, marker="single_texture2d_f32_binding=true").strip())
+                    texels = ["0"] * 20 + ["0.5","1","2","4"]
+                    texcmd = [inspector, "--dxil-eval-texture", str(binary), "1","2","3","4"]
+                    invoke(texcmd + texels, marker="result=1.5,3,5,8")
+                    invoke(texcmd + texels[:-1], expected_error="28 float32 input and texture components required")
+                    invoke(texcmd + texels[:-1] + ["NaN"], expected_error="DXIL texture evaluation: Unsupported")
                     for mode, values in (("--dxil-eval-io", ["1","2","3","4"]), ("--dxil-eval-cbv", ["1","2","3","4","1","1","1","1"])):
                         invoke([inspector, mode, str(binary)] + values,
                                expected_error=("DXIL stage I/O body: Entry", "DXIL stage I/O body: Unsupported"))
