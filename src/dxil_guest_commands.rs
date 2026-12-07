@@ -1,4 +1,4 @@
-//! Opt-in private standard DXIL command experiment, not the public D3D12 ABI.
+//! Opt-in standard DXIL command experiment and bounded public PSO entry.
 //! No guest address survives pipeline creation or draw recording.
 use super::*;
 use crate::software_gpu::dxil_draw::Pipeline;
@@ -77,6 +77,14 @@ impl Objects{
         let mut vertex=[0;MAX_SHADER];let mut pixel=[0;MAX_SHADER];
         let (v,p)=(&mut vertex[..vl as usize],&mut pixel[..pl as usize]);
         if !mem.copy_in(va,v)||!mem.copy_in(pa,p){return POINTER;}
+        if root!=0{
+            use crate::{shader_container::Container,shader_signature::StageSignatures};
+            let Ok(container)=Container::parse(v)else{return INVALID;};
+            let Ok(signature)=StageSignatures::inspect(&container)else{return INVALID;};
+            let [input]=signature.input.elements()else{return INVALID;};
+            if !input.name.eq_ignore_ascii_case("POSITION")||input.index!=0||input.system!=0||
+                input.component!=3||input.mask!=15||input.register!=0{return INVALID;}
+        }
         let Ok(program)=Pipeline::compile(v,p)else{return INVALID;};
         let Some(g)=self.pipeline_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,9,iid,out);
@@ -223,6 +231,9 @@ fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8])->bool{
         m.0[DESC+offset]=old;
         if status!=NOT_IMPL||d.pipeline_generation!=0||d.refs[9]!=0{return false;}
     }
+    m.put(DESC,0);
+    if d.call(m,175,[device,DESC as u64,16,OUT as u64,0])!=INVALID{return false;}
+    m.put(DESC,d.address(8));
     m.put(DESC+552,SIZE as u64);
     if d.call(m,175,[device,DESC as u64,16,OUT as u64,0])!=POINTER{return false;}
     m.put(DESC+552,ELEMENT as u64);
