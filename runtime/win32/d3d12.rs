@@ -132,6 +132,10 @@ descriptor_increment:
     mov eax,131
     int 0x80
     ret
+cpu_descriptor_start:
+    mov eax,177
+    int 0x80
+    ret
 heap_properties:
     mov eax,132
     int 0x80
@@ -549,7 +553,7 @@ heap_table:
     .quad unsupported
     .quad get_device
     .quad unsupported
-    .quad unsupported
+    .quad cpu_descriptor_start
     .quad unsupported
 root_table:
     .quad query
