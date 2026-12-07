@@ -666,3 +666,22 @@ readback together. The hosted test also checks capacity exhaustion, same-list
 visibility, stale destination rollback and cleanup. These changes are staged;
 compile, hosted tests and native qualification are not yet verified. Earlier
 sections describe historical two-slot implementations and their test results.
+
+## Two-page buffers and full pitched texture transfer (staging)
+
+The bounded committed-buffer maximum is now 8192 bytes. The original 32x32
+RGBA8 texture keeps a logical 4096-byte tight backing, and a full pitched
+transfer occupies 8064 bytes at offset zero (8192 with final-row padding).
+The three resource slots reserve two independent physical frames each, with
+64 KiB virtual spacing. A short mapping exposes one page, a longer mapping
+two; all reserved entries are checked before mapping or revocation. Full-page
+zeroing on release and user/RW/NX permissions remain mandatory. Graphics
+copies validate their complete range in 4096-byte chunks, preserving the
+generic user-copy cap and the existing 4096-byte diagnostic transfer limit.
+Synthetic GPU tokens now reserve 8192 bytes per slot and 32768 per generation.
+Rasterization and clear operations remain restricted to the logical image.
+
+A new hosted regression covers the complete pitched texture, exact-size
+readback, capacity rejection and teardown. The native footprint pair checks
+both mapped pages and every pixel/padding word. These are staged changes;
+compilation and native qualification are pending.
