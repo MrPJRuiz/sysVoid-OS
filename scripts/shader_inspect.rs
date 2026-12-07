@@ -5,6 +5,8 @@ mod shader_container;
 mod shader_bitstream;
 #[path="../src/shader_ir.rs"]
 mod shader_ir;
+#[path="../src/shader_types.rs"]
+mod shader_types;
 use std::io::Read;
 fn main(){
     if let Err(e)=run(){eprintln!("Shader inspection refused: {e}");std::process::exit(1);}
@@ -36,5 +38,11 @@ fn inspect_bitcode(bytes:&[u8])->Result<(),String>{
     println!("module version={:?} types={} integers={} floats={} pointers={} vectors={} function_types={}",ir.version,ir.types,ir.integers,ir.floats,ir.pointers,ir.vectors,ir.function_types);
     println!("functions={} bodies={} basic_blocks={} binary_ops={} returns={} calls={} other_body_records={}",ir.function_records,ir.function_bodies,ir.basic_blocks,ir.binary_ops,ir.returns,ir.calls,ir.other_body_records);
     println!("constant_records={} metadata_records={} dx_entry_points={} dx_shader_model={} dx_resources={}",ir.constant_records,ir.metadata_records,ir.dx_entry_points,ir.dx_shader_model,ir.dx_resources);
+    let table=shader_types::inspect(bytes).map_err(|e|format!("LLVM type references: {e:?}"))?;
+    println!("resolved_types={} resolved_function_signatures={}",table.types().len(),table.functions().len());
+    for f in table.functions(){
+        let signature=table.signature(*f).ok_or("function signature unresolved")?;
+        println!("function type={} declaration={} calling_convention={} signature={:?} type_ids={:?}",f.type_id,f.declaration,f.calling_convention,signature.kind,signature.references());
+    }
     Ok(())
 }
