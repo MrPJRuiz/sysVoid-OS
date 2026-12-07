@@ -137,7 +137,7 @@ mapped_zero:
     cmp dword ptr [rdx+rcx*4],0
     jne fail
     inc ecx
-    cmp ecx,2048
+    cmp ecx,4096
     jb mapped_zero
     mov qword ptr [rsp+288],0
     mov [rsp+296],r15
@@ -165,7 +165,7 @@ mapped_barrier:
     mov [rsp+160],r15
     lea rdx,[rsp+208]
     mov [rdx],r14
-    mov qword ptr [rdx+16],0
+    mov qword ptr [rdx+16],8192
     xor r8d,r8d
     xor r9d,r9d
     mov qword ptr [rsp+48],0
@@ -174,7 +174,7 @@ mapped_readback:
     mov [rsp+208],r15
     lea rdx,[rsp+160]
     mov [rdx],r14
-    mov qword ptr [rdx+16],0
+    mov qword ptr [rdx+16],8192
     xor r8d,r8d
     xor r9d,r9d
     mov qword ptr [rsp+48],0
@@ -211,7 +211,7 @@ mapped_fill:
     xor eax,ecx
     mov [rdx+rcx*4],eax
     inc ecx
-    cmp ecx,2048
+    cmp ecx,4096
     jb mapped_fill
 mapped_execute:
     mov rcx,rsi
@@ -226,17 +226,20 @@ mapped_execute:
     jnz fail
     cmp dword ptr [rsp+140],0
     je mapped_release
-    // Check all 8192 bytes through the live readback pointer, no private reads.
+    // Check all 16384 bytes through the live readback pointer, no private reads.
     mov rdx,[rsp+128]
     xor ecx,ecx
 mapped_check:
     xor eax,eax
+    cmp ecx,2048
+    jb mapped_check_word
     mov r8d,ecx
     and r8d,63
     shl r8d,2
     cmp r8d,[rsp+608]
     jae mapped_check_word
     mov r8d,ecx
+    sub r8d,2048
     shr r8d,6
     cmp r8d,[rsp+616]
     jae mapped_check_word
@@ -247,7 +250,7 @@ mapped_check_word:
     cmp [rdx+rcx*4],eax
     jne fail
     inc ecx
-    cmp ecx,2048
+    cmp ecx,4096
     jb mapped_check
 mapped_release:
     cmp dword ptr [rsp+140],0
@@ -1128,7 +1131,7 @@ properties:
 .p2align 3
 large_description:
     .long 1,0
-    .quad 0,8192
+    .quad 0,16384
     .long 1
     .short 1,1
     .long 0,1,0,1,0,0
