@@ -685,3 +685,23 @@ A new hosted regression covers the complete pitched texture, exact-size
 readback, capacity rejection and teardown. The native footprint pair checks
 both mapped pages and every pixel/padding word. These are staged changes;
 compilation and native qualification are pending.
+
+## Variable-size copy-only RGBA8 textures (staging)
+
+The preceding cumulative 8192-byte/three-resource section passed GitHub CI
+run 206 (47816773529), including the final combined QEMU gate, at `b9e660d`.
+
+New DEFAULT RGBA8_UNORM textures without ALLOW_RENDER_TARGET may be 1–32
+texels independently in each dimension, one mip/array/sample. Storage is
+width × height × 4 bytes with tight row pitch. ALLOW_RENDER_TARGET remains
+restricted to 32x32. Copy-only textures cannot enter RENDER_TARGET state,
+create an RTV, or be mapped. Texture and placed-buffer copies use independent
+pitches and the actual source/destination dimensions, including null source
+boxes, partial crops and edge checks. Generation checks, whole-list rollback
+and existing fixed CPU heap states remain in force. Layout-query metadata may
+still describe layouts for resources beyond current render-target support.
+
+Hosted cases cover creation limits, copy-only refusal, a 13x7 upload and
+9x5 cropped copy/readback chain, guard bytes and late-state rollback. Both
+native footprint clients add a 13x7 mapped round trip to the existing 32x32
+round trip. New qualification is pending.
