@@ -7,6 +7,9 @@ pub mod texture;
 pub mod perspective;
 #[path="software_clipping.rs"]
 pub mod clipping;
+#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
+#[path="software_shader_draw.rs"]
+pub mod shader_draw;
 pub const SIDE:usize=32;
 pub const PIXELS:usize=SIDE*SIDE;
 const SLOTS:usize=4;
