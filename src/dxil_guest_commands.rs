@@ -437,3 +437,50 @@ pub(super) fn cbv_qualification(root10:&[u8],root11:&[u8])->bool{
     }
     true
 }
+
+ // Separate upload slots exercise a captured CBV independently of vertex
+ // resource lifetime. Mode 1 releases the CBV; mode 2 overflows mid-draw.
+fn cbv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],mode:u8)->bool{
+    let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
+    if !public_create(&mut d,&mut m,vs,ps,root){return false;}
+    d.refs[6]=1;d.refs[7]=1;d.refs[12]=1;d.refs[0]+=3;
+    for (slot,size) in [(1,256),(2,512)]{
+        d.buffers[slot]=Buffer{size,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
+        let Some(span)=d.storage.plan(slot,size)else{return false;};d.storage.install(slot,span);
+    }
+    d.heap_kind=2;d.heap_generation=1;d.descriptors=1;
+    let device=d.address(0);let list=d.address(4);let target=d.address(5);let pso=d.address(9);
+    let heap=d.heap_base();m.put(200,heap);
+    if d.call(&mut m,155,[device,target,0,heap,0])!=OK||
+        d.call(&mut m,156,[list,1,200,0,0])!=OK||
+        d.call(&mut m,149,[list,pso,0,0,0])!=OK||
+        d.call(&mut m,150,[list,4,0,0,0])!=OK{return false;}
+    m.put(208,d.va(1));m.put(216,(16u64<<32)|48);
+    if d.call(&mut m,158,[list,0,1,208,0])!=OK{return false;}
+    m.vertices(TRI);
+    if d.call(&mut m,133,[d.address(7),0,REGS as u64,48,0])!=OK{return false;}
+    let cbv=d.va(2)+256;
+    if d.call(&mut m,145,[list,0,cbv,0,0])!=OK{return false;}
+    if mode==2&&d.record(Work::Clear{target:Resource{slot:0,generation:1},color:0x12345678})!=OK{return false;}
+    if d.call(&mut m,152,[list,3,1,0,0])!=OK||!unchanged(&d){return false;}
+    // Rebinding after recording cannot change the captured 256-byte window.
+    if d.call(&mut m,145,[list,0,d.va(2),0,0])!=OK{return false;}
+    let values=if mode==2{[3.0e38f32,0.5,2.0,0.5]}else{[0.25f32,0.5,2.0,0.5]};
+    for (i,v) in values.iter().enumerate(){m.0[REGS+4*i..REGS+4*i+4].copy_from_slice(&v.to_le_bytes());}
+    if d.call(&mut m,133,[d.address(12),256,REGS as u64,16,0])!=OK{return false;}
+    if mode==1&&d.call(&mut m,110,[d.address(12),0,0,0,0])!=0{return false;}
+    if mode!=0{return execute(&mut d,&mut m)==REMOVED&&d.submitted==0&&unchanged(&d)&&d.buffers[0].state==RENDER_TARGET&&d.scratch.empty();}
+    if execute(&mut d,&mut m)!=OK||d.submitted!=1||!d.scratch.empty(){return false;}
+    for y in 0..32{for x in 0..32{
+        let expected=if x+y<15{
+            // p * [.25,.5,2,.5], independently quantized from pixel centers.
+            u32::from_le_bytes([(((2*x+1)*255+4)/8).min(255)as u8,(((2*y+1)*255+2)/4).min(255)as u8,128,128])
+        }else{BG};
+        let i=4*(y*32+x);if d.storage[0][i..i+4]!=expected.to_le_bytes(){return false;}
+    }}
+    true
+}
+pub(super) fn cbv_draw_qualification(vs:&[u8],ps:&[u8],root10:&[u8],root11:&[u8])->bool{
+    cbv_draw_case(vs,ps,root10,0)&&cbv_draw_case(vs,ps,root11,0)&&
+    cbv_draw_case(vs,ps,root11,1)&&cbv_draw_case(vs,ps,root11,2)
+}
