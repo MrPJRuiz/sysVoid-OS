@@ -2,6 +2,7 @@
 use super::{Device,Handle,State,Vertex,Error,Result,SIDE,PIXELS,area,edge,Command};
 use crate::{shader_container::Container,shader_signature::StageSignatures,shader_metadata,shader_module_values::{self,IoProgram}};
 
+#[derive(Clone,Copy)]
 pub struct Pipeline{vertex:IoProgram,pixel:IoProgram}
 impl Pipeline{
     pub fn compile(vs:&[u8],ps:&[u8])->Result<Self>{
@@ -38,12 +39,26 @@ pub struct DepthState{pub compare:Compare,pub write:bool}
 pub struct Viewport{pub x:u8,pub y:u8,pub width:u8,pub height:u8,pub min_depth:f32,pub max_depth:f32}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Scissor{pub left:u8,pub top:u8,pub right:u8,pub bottom:u8}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Cull{None,Front,Back}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum FrontFace{Clockwise,CounterClockwise}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct RasterState{pub cull:Cull,pub front:FrontFace}
+impl RasterState{
+    fn rejects(self,area:i32)->bool{
+        // Positive oriented area is clockwise in the y-down framebuffer.
+        let front=match self.front{FrontFace::Clockwise=>area>0,FrontFace::CounterClockwise=>area<0};
+        match self.cull{Cull::None=>false,Cull::Front=>front,Cull::Back=>!front}
+    }
+}
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub struct DrawState{pub viewport:Viewport,pub scissor:Scissor,pub depth:Option<DepthState>}
+pub struct DrawState{pub viewport:Viewport,pub scissor:Scissor,pub depth:Option<DepthState>,pub raster:RasterState}
 impl DrawState{
     pub const DEFAULT:Self=Self{
         viewport:Viewport{x:0,y:0,width:SIDE as u8,height:SIDE as u8,min_depth:0.0,max_depth:1.0},
         scissor:Scissor{left:0,top:0,right:SIDE as u8,bottom:SIDE as u8},depth:None,
+        raster:RasterState{cull:Cull::None,front:FrontFace::Clockwise},
     };
     fn valid(self)->bool{
         let v=self.viewport;let s=self.scissor;
@@ -107,6 +122,7 @@ fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,pos
     }
     let mut a=area(vertices);
     if a==0{return Err(Error::Invalid);}
+    if state.raster.rejects(a){return Ok(());}
     if a<0{vertices.swap(1,2);depths.swap(1,2);a=-a;}
     for y in usize::from(sc.top)..usize::from(sc.bottom){for x in usize::from(sc.left)..usize::from(sc.right){
         if let Some(weights)=sample(vertices,x,y){
@@ -181,7 +197,9 @@ pub fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->Result<()>{
     if d.resources[d.index(next)?].pixels!=forward||d.completed()!=7{return Err(Error::Invalid);}
     d.release(next)?;
     qualify_depth(&p,&fail)?;
-    qualify_state(&p,&fail)
+    qualify_state(&p,&fail)?;
+    qualify_culling(&p,&fail)?;
+    qualify_objects(vs,ps,overflow)
 
 }
 
@@ -238,7 +256,7 @@ fn qualify_state(p:&Pipeline,fail:&Pipeline)->Result<()>{
     let triangle=[[-1.0,1.0,0.5,1.0],[1.0,1.0,0.5,1.0],[-1.0,-1.0,0.5,1.0]];
     let viewport=Viewport{x:4,y:6,width:16,height:16,min_depth:0.25,max_depth:0.75};
     let scissor=Scissor{left:8,top:8,right:16,bottom:14};
-    let base=DrawState{viewport,scissor,depth:Some(DepthState{compare:Compare::Always,write:false})};
+    let base=DrawState{viewport,scissor,depth:Some(DepthState{compare:Compare::Always,write:false}),..DrawState::DEFAULT};
     d.submit(1,&[Command::Clear{target:t,color:clear},Command::ClearDepth{target:t,value:32768}])?;
     let initial=d.resources[i].pixels;
     let invalid=[DrawState{viewport:Viewport{width:0,..viewport},..base},
@@ -276,4 +294,107 @@ fn qualify_state(p:&Pipeline,fail:&Pipeline)->Result<()>{
         if d.resources[i].pixels[y*SIDE+x]!=if covered{0x40ffff}else{clear}{return Err(Error::Invalid);}
     }}
     d.release(t)?;Ok(())
+}
+
+fn qualify_culling(p:&Pipeline,fail:&Pipeline)->Result<()>{
+    let mut d=Device::new(26)?;let t=d.allocate(State::RenderTarget)?;let i=d.index(t)?;
+    let tri=[[-1.0,1.0,0.25,1.0],[0.0,1.0,0.25,1.0],[-1.0,0.0,0.25,1.0]];
+    let clear=0x201008;
+    let mut fence=0u64;
+    for front in [FrontFace::Clockwise,FrontFace::CounterClockwise]{
+        for cull in [Cull::None,Cull::Front,Cull::Back]{
+            for reversed in [false,true]{
+                fence+=1;d.submit(fence,&[Command::Clear{target:t,color:clear},Command::ClearDepth{target:t,value:u16::MAX}])?;
+                let vertices=if reversed{[tri[0],tri[2],tri[1]]}else{tri};
+                let is_front=(front==FrontFace::Clockwise)!=reversed;
+                let hidden=match cull{Cull::None=>false,Cull::Front=>is_front,Cull::Back=>!is_front};
+                let state=DrawState{raster:RasterState{front,cull},depth:Some(DepthState{compare:Compare::Less,write:true}),..DrawState::DEFAULT};
+                fence+=1;d.submit_dxil_with_state(fence,t,if hidden{fail}else{p},vertices,state)?;
+                for y in 0..SIDE{for x in 0..SIDE{
+                    let covered=!hidden&&x+y<15;let k=y*SIDE+x;
+                    let rgb=if covered{u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},64,0])}else{clear};
+                    if d.resources[i].pixels[k]!=rgb||d.resources[i].depth[k]!=if covered{16384}else{u16::MAX}{return Err(Error::Invalid);}
+                }}
+                if d.completed()!=fence{return Err(Error::Invalid);}
+            }
+        }
+    }
+    d.release(t)?;Ok(())
+}
+
+// Separate typed handle namespace; owner IDs follow the existing Device contract.
+const PIPELINE_SLOTS:usize=4;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct PipelineHandle(u64);
+#[derive(Clone,Copy)]
+struct PipelineSlot{generation:u32,program:Option<Pipeline>,state:DrawState}
+pub(super) struct PipelineSlots{slots:[PipelineSlot;PIPELINE_SLOTS]}
+impl PipelineSlots{
+    pub(super) fn new()->Self{Self{slots:[PipelineSlot{generation:0,program:None,state:DrawState::DEFAULT};PIPELINE_SLOTS]}}
+    pub(super) fn clear(&mut self){for s in &mut self.slots{s.program=None;s.state=DrawState::DEFAULT;}}
+    pub(super) fn empty(&self)->bool{self.slots.iter().all(|s|s.program.is_none())}
+    fn token(&self,owner:u32,i:usize)->PipelineHandle{
+        PipelineHandle((u64::from(owner)<<32)|(u64::from(self.slots[i].generation)<<8)|(i as u64+1))
+    }
+    fn index(&self,owner:u32,h:PipelineHandle)->Result<usize>{
+        let i=((h.0&255)as usize).checked_sub(1).ok_or(Error::Handle)?;
+        if i>=PIPELINE_SLOTS||self.slots[i].program.is_none()||self.token(owner,i)!=h{return Err(Error::Handle);}
+        Ok(i)
+    }
+}
+impl Device{
+    /// Owns compiled immutable shader programs and static reference draw state.
+    /// No public COM interface or user pointer access is exposed.
+    pub fn create_dxil_pipeline(&mut self,vs:&[u8],ps:&[u8],state:DrawState)->Result<PipelineHandle>{
+        if !state.valid(){return Err(Error::Invalid);}
+        let i=self.dxil_pipelines.slots.iter().position(|s|s.program.is_none()&&s.generation<0xffffff).ok_or(Error::Capacity)?;
+        let program=Pipeline::compile(vs,ps)?;
+        let s=&mut self.dxil_pipelines.slots[i];
+        s.generation+=1;s.program=Some(program);s.state=state;
+        Ok(self.dxil_pipelines.token(self.owner,i))
+    }
+    pub fn release_dxil_pipeline(&mut self,h:PipelineHandle)->Result<()>{
+        let i=self.dxil_pipelines.index(self.owner,h)?;
+        self.dxil_pipelines.slots[i].program=None;
+        self.dxil_pipelines.slots[i].state=DrawState::DEFAULT;
+        Ok(())
+    }
+    pub fn draw_dxil_pipeline(&mut self,fence:u64,target:Handle,h:PipelineHandle,positions:[[f32;4];3])->Result<()>{
+        let i=self.dxil_pipelines.index(self.owner,h)?;
+        let slot=self.dxil_pipelines.slots[i];
+        let p=slot.program.ok_or(Error::Handle)?;
+        self.submit_dxil_with_state(fence,target,&p,positions,slot.state)
+    }
+}
+fn qualify_objects(vs:&[u8],ps:&[u8],overflow:&[u8])->Result<()>{
+    let mut d=Device::new(27)?;let mut other=Device::new(28)?;
+    let t=d.allocate(State::RenderTarget)?;let remote=other.allocate(State::RenderTarget)?;
+    let state=DrawState::DEFAULT;
+    let positions=[[-1.0,1.0,0.25,1.0],[0.0,1.0,0.25,1.0],[-1.0,0.0,0.25,1.0]];
+    if d.create_dxil_pipeline(ps,vs,state)!=Err(Error::Invalid)||!d.dxil_pipelines.empty(){return Err(Error::Invalid);}
+    let h=d.create_dxil_pipeline(vs,ps,state)?;
+    let bad=d.create_dxil_pipeline(vs,overflow,state)?;
+    let a=d.create_dxil_pipeline(vs,ps,state)?;
+    let b=d.create_dxil_pipeline(vs,ps,state)?;
+    if d.create_dxil_pipeline(vs,ps,state)!=Err(Error::Capacity){return Err(Error::Invalid);}
+    let remote_p=other.create_dxil_pipeline(vs,ps,state)?;
+    let i=d.index(t)?;let before=d.resources[i].pixels;
+    if d.draw_dxil_pipeline(1,t,remote_p,positions)!=Err(Error::Handle)||
+        other.draw_dxil_pipeline(1,remote,h,positions)!=Err(Error::Handle)||
+        d.draw_dxil_pipeline(1,t,bad,positions)!=Err(Error::Invalid)||
+        d.completed()!=0||d.resources[i].pixels!=before{return Err(Error::Invalid);}
+    d.draw_dxil_pipeline(1,t,h,positions)?;
+    d.release_dxil_pipeline(h)?;
+    let fresh=d.create_dxil_pipeline(vs,ps,state)?;
+    if fresh==h||d.draw_dxil_pipeline(2,t,h,positions)!=Err(Error::Handle)||
+        d.release_dxil_pipeline(h)!=Err(Error::Handle)||d.completed()!=1{return Err(Error::Invalid);}
+    for h in [fresh,bad,a,b]{d.release_dxil_pipeline(h)?;}
+    d.release(t)?;
+    if !d.empty(){return Err(Error::Invalid);}
+    let previous=other.create_dxil_pipeline(vs,ps,state)?;
+    other.clear();
+    if !other.empty()||other.release_dxil_pipeline(previous)!=Err(Error::Handle){return Err(Error::Invalid);}
+    let next=other.create_dxil_pipeline(vs,ps,state)?;
+    if next==previous||next==remote_p{return Err(Error::Invalid);}
+    other.release_dxil_pipeline(next)?;Ok(())
 }
