@@ -6,7 +6,7 @@ const NAME_LIMIT:usize=128;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Structure,Unsupported,Limit,Reference,Type,Entry,Version}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),Other}
+enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),Other}
 #[derive(Clone,Copy)]
 struct Symbol{bytes:[u8;NAME_LIMIT],len:usize}
 const EMPTY_SYMBOL:Symbol=Symbol{bytes:[0;NAME_LIMIT],len:0};
@@ -166,23 +166,37 @@ pub fn inspect(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Resul
 // first enforce the one-input/one-output float4 container signature policy.
 // This is an offline reference mapping, not a general DXIL evaluator.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct IoProgram{lanes:[u8;4]}
+pub struct IoProgram{outputs:[u8;4],ops:[FloatOp;32],count:usize}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum FloatOp{Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
 impl IoProgram{
-    pub fn lanes(&self)->[u8;4]{self.lanes}
+    pub fn lanes(&self)->Option<[u8;4]>{self.outputs.iter().all(|&i|i<4).then_some(self.outputs)}
     pub fn run(&self,input:[f32;4])->Result<[f32;4],Error>{
         if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
-        Ok(self.lanes.map(|i|input[i as usize]))
+        let mut values=[0.0f32;36];values[..4].copy_from_slice(&input);
+        for (i,&op) in self.ops[..self.count].iter().enumerate(){
+            let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
+            let v=match op{
+                FloatOp::Constant(bits)=>f32::from_bits(bits),
+                FloatOp::Add(a,b)=>get(a)?+get(b)?,
+                FloatOp::Sub(a,b)=>get(a)?-get(b)?,
+                FloatOp::Mul(a,b)=>get(a)?*get(b)?,
+            };
+            if !v.is_finite(){return Err(Error::Unsupported);}
+            values[i+4]=v;
+        }
+        Ok(self.outputs.map(|i|values[i as usize]))
     }
 }
 struct Body<'a,'t>{
     state:&'a mut State<'t>,io:StageIo,active:bool,seen:bool,declared:bool,
     local:bool,local_seen:bool,ty:Option<u16>,calls:usize,returned:bool,
-    outputs:[u8;4],written:u8,
+    outputs:[u8;4],written:u8,ops:[FloatOp;32],op_count:usize,
 }
 impl<'a,'t> Body<'a,'t>{
     fn new(state:&'a mut State<'t>,io:StageIo)->Self{
         Self{state,io,active:false,seen:false,declared:false,local:false,local_seen:false,
-            ty:None,calls:0,returned:false,outputs:[0;4],written:0}
+            ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0}
     }
     fn relative(&self,distance:u64)->Result<Value,Error>{
         if distance==0{return Err(Error::Reference);}
@@ -225,11 +239,18 @@ impl<'a,'t> Body<'a,'t>{
         if r.code==1{
             if a.len()!=1{return Err(Error::Structure);}
             let ty=self.state.type_id(a[0])?;
-            if !matches!(self.state.types.get(ty).unwrap().kind,Kind::Integer(8|32)){return Err(Error::Type);}
+            if !matches!(self.state.types.get(ty).unwrap().kind,Kind::Integer(8|32)|Kind::Float(32)){return Err(Error::Type);}
             self.ty=Some(ty);return Ok(());
         }
         let ty=self.ty.ok_or(Error::Structure)?;
-        let Kind::Integer(w)=self.state.types.get(ty).ok_or(Error::Type)?.kind else{return Err(Error::Type);};
+        let kind=self.state.types.get(ty).ok_or(Error::Type)?.kind;
+        if kind==Kind::Float(32){
+            let bits=match(r.code,a){(2,[])=>0,(6,[bits])=>u32::try_from(*bits).map_err(|_|Error::Type)?,_=>return Err(Error::Unsupported)};
+            if !f32::from_bits(bits).is_finite(){return Err(Error::Unsupported);}
+            let id=self.emit(FloatOp::Constant(bits))?;
+            return self.state.push(Value::FloatExpr(id));
+        }
+        let Kind::Integer(w)=kind else{return Err(Error::Type);};
         let v=match(r.code,a){
             (2,[])=>Value::Integer{ty,bits:0},
             (3,[])=>Value::Undef{ty},
@@ -237,6 +258,13 @@ impl<'a,'t> Body<'a,'t>{
             _=>return Err(Error::Unsupported),
         };
         self.state.push(v)
+    }
+    fn emit(&mut self,op:FloatOp)->Result<u8,Error>{
+        if self.op_count==self.ops.len(){return Err(Error::Limit);}
+        let id=(self.op_count+4)as u8;self.ops[self.op_count]=op;self.op_count+=1;Ok(id)
+    }
+    fn float_ref(&self,distance:u64)->Result<u8,Error>{
+        match self.relative(distance)?{Value::Lane(i)|Value::FloatExpr(i)=>Ok(i),_=>Err(Error::Type)}
     }
     fn instruction(&mut self,r:Record<'_>)->Result<(),Error>{
         let a=r.operands;
@@ -246,6 +274,14 @@ impl<'a,'t> Body<'a,'t>{
             self.declared=true;return Ok(());
         }
         if r.code==10&&a.is_empty(){self.returned=true;return Ok(());}
+        if r.code==2{
+            // Accept strict binary32 operations only; no fast-math flags.
+            let [left,right,op]=a else{return Err(Error::Unsupported);};
+            let l=self.float_ref(*left)?;let r=self.float_ref(*right)?;
+            let op=match op{0=>FloatOp::Add(l,r),1=>FloatOp::Sub(l,r),2=>FloatOp::Mul(l,r),_=>return Err(Error::Unsupported)};
+            let id=self.emit(op)?;
+            return self.state.push(Value::FloatExpr(id));
+        }
         if r.code!=34||a.len()!=9||a[0]!=0||a[1]!=32768{return Err(Error::Unsupported);}
         if self.calls>=32{return Err(Error::Limit);}
         self.calls+=1;
@@ -262,7 +298,7 @@ impl<'a,'t> Body<'a,'t>{
             if self.state.types.get(ty).ok_or(Error::Type)?.kind!=Kind::Integer(32){return Err(Error::Type);}
             self.state.push(Value::Lane(column as u8))?;
         }else if callee==self.io.store&&opcode==5{
-            let Value::Lane(input)=self.relative(a[8])? else{return Err(Error::Type);};
+            let input=self.float_ref(a[8])?;
             let bit=1u8<<column;
             if self.written&bit!=0{return Err(Error::Structure);}
             self.outputs[column as usize]=input;self.written|=bit;
@@ -271,7 +307,7 @@ impl<'a,'t> Body<'a,'t>{
     }
     fn finish(&self)->Result<IoProgram,Error>{
         if !self.seen||self.active||!self.declared||!self.returned||self.written!=15{return Err(Error::Structure);}
-        Ok(IoProgram{lanes:self.outputs})
+        Ok(IoProgram{outputs:self.outputs,ops:self.ops,count:self.op_count})
     }
 }
 pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<IoProgram,Error>{
@@ -290,8 +326,16 @@ pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u
 #[cfg(test)]
 mod io_tests{
     use super::*;
+    #[test]fn arithmetic_is_ordered_and_finite(){
+        let mut ops=[FloatOp::Constant(0);32];
+        ops[0]=FloatOp::Add(0,1);ops[1]=FloatOp::Mul(4,2);ops[2]=FloatOp::Sub(5,3);
+        let p=IoProgram{outputs:[4,5,6,3],ops,count:3};
+        assert_eq!(p.run([2.0,3.0,4.0,1.0]),Ok([5.0,20.0,19.0,1.0]));
+        assert_eq!(p.run([f32::MAX,f32::MAX,4.0,1.0]),Err(Error::Unsupported));
+        assert_eq!(p.lanes(),None);
+    }
     #[test]fn float4_mapping_is_finite_and_ordered(){
-        let p=IoProgram{lanes:[1,0,2,3]};
+        let p=IoProgram{outputs:[1,0,2,3],ops:[FloatOp::Constant(0);32],count:0};
         assert_eq!(p.run([0.25,0.5,0.75,1.0]),Ok([0.5,0.25,0.75,1.0]));
         assert_eq!(p.run([0.0,f32::NAN,0.0,1.0]),Err(Error::Unsupported));
     }
