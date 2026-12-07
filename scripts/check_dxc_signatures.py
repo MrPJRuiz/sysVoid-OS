@@ -153,6 +153,21 @@ def main():
                 mismatch = root / f"{name}-version-mismatch.dxil"
                 mismatch.write_bytes(altered)
                 invoke([inspector, "--dxil-binding", str(mismatch)], expected_error="DXIL module binding: Version")
+        if args.metadata:
+            hlsl, binary = root / "arithmetic.hlsl", root / "arithmetic.dxil"
+            hlsl.write_text("""float4 main(float4 p : SV_Position) : SV_Target {
+    precise float a = p.x + p.y;
+    precise float b = a * p.z;
+    precise float c = b - p.w;
+    precise float d = p.w + 0.5f;
+    return float4(a, b, c, d);
+}
+""", encoding="ascii")
+            invoke([dxc, "-Gis", "-T", "ps_6_0", "-E", "main", "-Fo", str(binary), str(hlsl)])
+            print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
+            evaluation = [inspector, "--dxil-eval-io", str(binary)]
+            print(invoke(evaluation + ["2", "3", "4", "1"], marker="result=5,20,19,1.5").strip())
+            invoke(evaluation + ["3e38", "3e38", "4", "1"], expected_error="DXIL stage I/O evaluation: Unsupported")
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
