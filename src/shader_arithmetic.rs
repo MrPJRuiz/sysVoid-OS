@@ -43,6 +43,8 @@ impl State{
             Event::Enter{block:12,..}=>return Err(Error::Shape),
             Event::Exit{block:12}=>{if !self.body||!self.returned{return Err(Error::Shape);}self.body=false;},
             Event::Enter{block:9|10|11|16,..}=>return Err(Error::Unsupported),
+            // Module-level dictionaries do not introduce SSA values or instructions.
+            Event::Enter{block:21|22,parent:Some(8)}=>{},
             Event::Enter{block:8|0|13|14|15|17|23|25|26,..}|Event::Exit{..}=>{},
             Event::Enter{..}=>return Err(Error::Unsupported),
             Event::Record(r)=>{
