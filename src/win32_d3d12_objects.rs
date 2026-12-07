@@ -1100,6 +1100,12 @@ impl Objects{
                 self.record(Work::Copy{dst,src,dst_offset:c as usize,src_offset:src_offset as usize,len:len as usize})
             }
             138 if Self::slot(i).is_some()=>{let slot=Self::slot(i).unwrap();if self.buffers[slot].texture{0}else{self.va(slot)}},
+            // MS x64 C++ COM aggregate return: caller supplies an 8-byte
+            // result address in RDX. Return that address in RAX on success.
+            177 if i==6||i==11=>{
+                let handle=if i==6{self.heap_base()}else{self.dsv_base()};
+                if Self::output(mem,b,handle){b}else{0}
+            }
             139 if i==6=>self.heap_base(),
             139 if i==11=>self.dsv_base(),
             138 if i==10=>0,
