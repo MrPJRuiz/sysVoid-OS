@@ -97,3 +97,9 @@ Next: qualify vector arithmetic and add typed lane extraction/insertion with exp
 ## Typed vector lane operations (staging)
 
 Main advanced to `8d0e875` after the scalar, constant and fixed-vector milestones passed their complete 77-step qualification runs (237, 240, 242). This branch replaces the homogeneous per-lane evaluator with bounded per-SSA-value shapes and four-lane storage. It accepts mixed scalar/vector arguments of the supported numeric types, resolves each operand shape, and implements extractelement and insertelement for previously defined operands. Integer indices are checked before accessing a lane; failures return no partial output. Return shape and binary operand compatibility are checked. Compiler-generated fixtures exercise extraction, insertion, scalar/vector chains, constant indices and invalid dynamic indices. The CLI parses arguments according to each resolved argument type. Cross-lane shuffles, branches, calls, memory, actual DXIL pipeline integration and GPU execution remain unsupported. Qualification pending.
+
+## Constant vector shuffles (staging)
+
+Main advanced to `2d6ae93` after all 77 checks in run 245 passed. The evaluator now stores complete bounded vector constants, accepts integer data vectors and backward-referenced scalar aggregate constants, and decodes shufflevector using a compile-time i32 mask. Inputs must have matching element types and lane counts. Output width may differ from input width (two through four lanes). Each selector must be within the concatenated source vectors; dynamic, undefined, poison, and out-of-range masks are rejected. Compiler-assembled fixtures cover widening and narrowing across two vectors and poison-mask rejection. The existing offline CPU evaluator is not integrated into public D3D12 pipelines. Full qualification pending.
+
+Next: typed comparisons and select, followed by bounded control-flow validation.
