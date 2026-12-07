@@ -1022,7 +1022,7 @@ def smoke(
                 mouse_sent = False
                 scanout_requested=0
                 scanout_verified=0
-                scanout_count=3 if mode=="virtio-d3frames" else 2 if mode=="virtio-d3present" else 1
+                scanout_count=4 if mode=="virtio-d3frames" else 3 if mode=="virtio-d3present" else 1
                 while time.monotonic() < deadline:
                     if log.exists():
                         output = log.read_bytes()
@@ -1101,6 +1101,8 @@ def smoke(
                                         for x in range(64):
                                             sx,sy=x//2,y//2
                                             if mode in ("virtio-d3present","virtio-d3frames") and scanout_verified==scanout_count-1:
+                                                expected=(((sx+8)*255+16)//32,((sy+4)*255+16)//32,128) if sx>=4 and sy>=4 and sx+sy<=27 else (0,0,0)
+                                            elif mode in ("virtio-d3present","virtio-d3frames") and scanout_verified==scanout_count-2:
                                                 expected=(min(255,((sx+8)*255+16)//32),min(255,((sy+4)*255+16)//32),128) if sx>=4 and sy>=4 and sx+sy<=27 else (8,16,32)
                                             elif mode=="virtio-d3frames" and scanout_verified==1:
                                                 expected=(33,171,101) if sx>=8 and sy>=8 and sx+sy<=31 else (0,0,0)
@@ -1145,7 +1147,11 @@ def smoke(
                                     b"sysVoid: private programmed D3D12 RGBA8 backing and stale target rejection verified",\
                                     b"sysVoid: private programmed pipeline lifetime command rollback and frame capture verified")
                     if mode in ("virtio-d3present","virtio-d3frames"):
-                        markers += (b"sysVoid: captured programmable shader frame transferred without scanout reset",)
+                        markers += (b"sysVoid: captured programmable shader frame transferred without scanout reset",\
+                                    b"sysVoid: trusted scheduler captured committed PE programmed shader frame",\
+                                    b"sysVoid: captured PE programmed shader frame transferred without scanout reset",\
+                                    b"sysVoid: two isolated PE programmed shader clients verified bytecode ownership distinct RGBA pixels and stale pipeline rejection")
+                        markers += tuple(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() for pid in (0x6901,0x6902))
                     if outcome and all(marker in output for marker in markers):
                         if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames"):
                             if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") and scanout_verified!=scanout_count:
