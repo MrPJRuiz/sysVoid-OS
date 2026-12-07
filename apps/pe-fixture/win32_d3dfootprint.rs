@@ -83,7 +83,7 @@ mapped_phase:
     mov eax,0x400
 mapped_create:
     xor r8d,r8d
-    lea r9,[rip+description]
+    lea r9,[rip+large_description]
     mov [rsp+32],rax
     mov qword ptr [rsp+40],0
     lea rax,[rip+resource_iid]
@@ -110,7 +110,7 @@ mapped_zero:
     cmp dword ptr [rdx+rcx*4],0
     jne fail
     inc ecx
-    cmp ecx,1024
+    cmp ecx,2048
     jb mapped_zero
     mov qword ptr [rsp+288],0
     mov [rsp+296],r15
@@ -138,31 +138,24 @@ mapped_barrier:
     mov [rsp+160],r15
     lea rdx,[rsp+208]
     mov [rdx],r14
-    mov qword ptr [rdx+16],512
-    mov r8d,10
-    mov r9d,12
+    mov qword ptr [rdx+16],0
+    xor r8d,r8d
+    xor r9d,r9d
     mov qword ptr [rsp+48],0
     jmp mapped_footprint
 mapped_readback:
     mov [rsp+208],r15
     lea rdx,[rsp+160]
     mov [rdx],r14
-    mov qword ptr [rdx+16],1024
+    mov qword ptr [rdx+16],0
     xor r8d,r8d
     xor r9d,r9d
-    mov dword ptr [rsp+256],10
-    mov dword ptr [rsp+260],12
-    mov dword ptr [rsp+264],0
-    mov dword ptr [rsp+268],18
-    mov dword ptr [rsp+272],20
-    mov dword ptr [rsp+276],1
-    lea rax,[rsp+256]
-    mov [rsp+48],rax
+    mov qword ptr [rsp+48],0
 mapped_footprint:
     mov dword ptr [rdx+8],1
     mov dword ptr [rdx+24],28
-    mov dword ptr [rdx+28],8
-    mov dword ptr [rdx+32],8
+    mov dword ptr [rdx+28],32
+    mov dword ptr [rdx+32],32
     mov dword ptr [rdx+36],1
     mov dword ptr [rdx+40],256
     mov rcx,r13
@@ -188,7 +181,7 @@ mapped_fill:
     xor eax,ecx
     mov [rdx+rcx*4],eax
     inc ecx
-    cmp ecx,1024
+    cmp ecx,2048
     jb mapped_fill
 mapped_execute:
     mov rcx,rsi
@@ -203,28 +196,23 @@ mapped_execute:
     jnz fail
     cmp dword ptr [rsp+140],0
     je mapped_release
-    // Check all 4096 bytes through the live readback pointer, no private reads.
+    // Check all 8192 bytes through the live readback pointer, no private reads.
     mov rdx,[rsp+128]
     xor ecx,ecx
 mapped_check:
     xor eax,eax
     mov r8d,ecx
     and r8d,63
-    cmp r8d,8
-    jae mapped_check_word
-    cmp ecx,256
-    jb mapped_check_word
-    cmp ecx,768
+    cmp r8d,32
     jae mapped_check_word
     mov eax,0x8a000000
     xor eax,[rsp+136]
-    lea r8d,[rcx-128]
-    xor eax,r8d
+    xor eax,ecx
 mapped_check_word:
     cmp [rdx+rcx*4],eax
     jne fail
     inc ecx
-    cmp ecx,1024
+    cmp ecx,2048
     jb mapped_check
 mapped_release:
     cmp dword ptr [rsp+140],0
@@ -1100,6 +1088,12 @@ mapped_readback_properties:
 properties:
     .long 1,0,0,1,1
 .p2align 3
+large_description:
+    .long 1,0
+    .quad 0,8192
+    .long 1
+    .short 1,1
+    .long 0,1,0,1,0,0
 description:
     .long 1,0
     .quad 0,4096
