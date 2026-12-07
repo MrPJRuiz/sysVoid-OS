@@ -57,10 +57,20 @@ sysvoid_d3dfootprint_entry:
     mov dword ptr [rsp+624],5
     call qword ptr [rip+__imp_GetCurrentProcessId]
     mov [rsp+136],eax
+    mov dword ptr [rsp+620],0
+mapped_texture_case:
     mov rcx,rbx
     lea rdx,[rip+properties]
     xor r8d,r8d
     lea r9,[rip+texture_desc]
+    mov dword ptr [rsp+612],32
+    mov dword ptr [rsp+616],32
+    cmp dword ptr [rsp+620],0
+    je mapped_texture_create
+    lea r9,[rip+small_texture_desc]
+    mov dword ptr [rsp+612],13
+    mov dword ptr [rsp+616],7
+mapped_texture_create:
     mov qword ptr [rsp+32],0
     mov qword ptr [rsp+40],0
     lea rax,[rip+resource_iid]
@@ -154,8 +164,10 @@ mapped_readback:
 mapped_footprint:
     mov dword ptr [rdx+8],1
     mov dword ptr [rdx+24],28
-    mov dword ptr [rdx+28],32
-    mov dword ptr [rdx+32],32
+    mov eax,[rsp+612]
+    mov [rdx+28],eax
+    mov eax,[rsp+616]
+    mov [rdx+32],eax
     mov dword ptr [rdx+36],1
     mov dword ptr [rdx+40],256
     mov rcx,r13
@@ -203,7 +215,11 @@ mapped_check:
     xor eax,eax
     mov r8d,ecx
     and r8d,63
-    cmp r8d,32
+    cmp r8d,[rsp+612]
+    jae mapped_check_word
+    mov r8d,ecx
+    shr r8d,6
+    cmp r8d,[rsp+616]
     jae mapped_check_word
     mov eax,0x8a000000
     xor eax,[rsp+136]
@@ -269,6 +285,9 @@ mapped_reset:
     call qword ptr [rax+16]
     test eax,eax
     jnz fail
+    inc dword ptr [rsp+620]
+    cmp dword ptr [rsp+620],2
+    jb mapped_texture_case
     mov dword ptr [rsp+624],0
     // Existing default-heap footprint/rollback tests follow unchanged.
     mov rcx,rbx
@@ -1112,6 +1131,12 @@ alloc_iid:
     .byte 0xe4,0xde,0x02,0x61,0x59,0xaf,0x09,0x4b,0xb9,0x99,0xb4,0x4d,0x73,0xf0,0x9b,0x24
 list_iid:
     .byte 0x0f,0x0d,0x16,0x5b,0x1b,0xac,0x85,0x41,0x8b,0xa8,0xb3,0xae,0x42,0xa5,0xa4,0x55
+small_texture_desc:
+    .long 3,0
+    .quad 0,13
+    .long 7
+    .short 1,1
+    .long 28,1,0,0,0,0
 texture_desc:
     .long 3,0
     .quad 0,32
