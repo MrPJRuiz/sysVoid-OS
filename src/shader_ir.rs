@@ -65,7 +65,7 @@ impl State{
                 if !self.type_active{return Err(Error::Structure);}
                 s.types+=1;
                 if s.types>MAX_TYPES||self.type_count.is_some_and(|n|s.types>n){return Err(Error::TypeCount);}
-                match code{7=>s.integers+=1,3|4|10|13|14|15|23=>s.floats+=1,8|25=>s.pointers+=1,12=>s.vectors+=1,9|21=>s.function_types+=1,_=>{}}
+                match code{7=>s.integers+=1,3|4|10|13|14|15|26=>s.floats+=1,8|25=>s.pointers+=1,12=>s.vectors+=1,9|21=>s.function_types+=1,_=>{}}
             }
             (12,1)=>{
                 if !self.function_active||self.declared_blocks||r.operands.len()!=1||r.blob.is_some(){return Err(Error::Function);}
