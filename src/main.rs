@@ -340,6 +340,11 @@ fn kernel_main(
         let root11=include_bytes!(env!("SYSVOID_DXIL_ROOT11_FIXTURE"));
         let cbv10=include_bytes!(env!("SYSVOID_DXIL_CBV10_FIXTURE"));
         let cbv11=include_bytes!(env!("SYSVOID_DXIL_CBV11_FIXTURE"));
+        let cbv_pixel=include_bytes!(env!("SYSVOID_DXIL_CBV_PIXEL_FIXTURE"));
+        if !win32_d3d12_objects::dxil_cbv_draw_qualification(vs,cbv_pixel,cbv10,cbv11)||!kernel_stack::verify(){
+            serial::write(b"sysVoid: DXIL CBV draw qualification failed\r\n");halt();
+        }
+        serial::write(b"sysVoid: DXIL CBV rendering and transaction rollback verified\r\n");
         if !win32_d3d12_objects::dxil_cbv_qualification(cbv10,cbv11)||!kernel_stack::verify(){
             serial::write(b"sysVoid: serialized DXIL root CBV qualification failed\r\n");halt();
         }
