@@ -22,6 +22,26 @@ fn empty_root(bytes:&[u8])->Option<u32>{
     if !matches!(version,1|2)||w(4)!=0||w(12)!=0||!matches!(w(8),0|24)||!matches!(w(16),0|24)||w(20)!=1{return None;}
     Some(version)
 }
+// First resource-binding slice: one root CBV at b0, space0, visible
+// to all stages. Only canonical contiguous RTS0 layouts are supported.
+// Version 1.1 accepts explicit DATA_VOLATILE, matching synchronous reads.
+fn single_cbv_root(bytes:&[u8])->Option<u32>{
+    let c=crate::shader_container::Container::parse(bytes).ok()?;
+    let mut parts=c.parts();let p=parts.next()?;
+    if p.kind!=*b"RTS0"||parts.next().is_some()||p.data.len()<24{return None;}
+    let w=|i:usize|->Option<u32>{Some(u32::from_le_bytes(p.data.get(i..i+4)?.try_into().ok()?))};
+    let version=w(0)?;
+    let end=match version{1=>44,2=>48,_=>return None};
+    if p.data.len()!=end||bytes.len()!=44+end||w(4)?!=1||w(8)?!=24||w(12)?!=0||
+        !matches!(w(16)?,0)||w(20)?!=1{
+        // Some serializers encode the empty sampler array at the end.
+        if p.data.len()!=end||bytes.len()!=44+end||w(4)?!=1||w(8)?!=24||w(12)?!=0||
+            w(16)?!=end as u32||w(20)?!=1{return None;}
+    }
+    if w(24)?!=2||w(28)?!=0||w(32)?!=36||w(36)?!=0||w(40)?!=0{return None;}
+    if version==2&&w(44)?!=2{return None;}
+    Some(version)
+}
 impl Objects{
     pub(super) fn create_dxil_serialized_root(&mut self,mem:&mut impl ResourceMemory,blob:u64,len:u64,iid:u64,out:u64)->u64{
         if !Self::output(mem,out,0){return POINTER;}
@@ -29,10 +49,13 @@ impl Objects{
         if len==0||len>8192{return INVALID;}
         let mut raw=[0u8;8192];
         if !mem.copy_in(blob,&mut raw[..len as usize]){return POINTER;}
-        if empty_root(&raw[..len as usize]).is_none(){return NOT_IMPL;}
+        let bytes=&raw[..len as usize];
+        let layout=if empty_root(bytes).is_some(){RootLayout{count:0,kinds:[0;4]}}
+            else if single_cbv_root(bytes).is_some(){RootLayout{count:1,kinds:[1,0,0,0]}}
+            else{return NOT_IMPL;};
         let Some(g)=self.root_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,8,iid,out);
-        if status==OK{self.root=Some(RootLayout{count:0,kinds:[0;4]});self.root_generation=g;}
+        if status==OK{self.root=Some(layout);self.root_generation=g;}
         status
     }
     pub(super) fn dxil_view_valid(&self,view:View,target:Resource)->bool{
@@ -358,4 +381,46 @@ fn device_case()->bool{
 }
 pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],root11:&[u8])->bool{
     device_case()&&empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
+}
+
+ // Qualify actual serialized root CBV binding without claiming shader reads.
+ // The public PSO compiler must still refuse a resource-bearing root.
+pub(super) fn cbv_qualification(root10:&[u8],root11:&[u8])->bool{
+    if single_cbv_root(root10)!=Some(1)||single_cbv_root(root11)!=Some(2){return false;}
+    for root in [root10,root11]{
+        for n in 0..root.len(){if single_cbv_root(&root[..n]).is_some(){return false;}}
+        for (at,value) in [(48usize,2u32),(52,28),(56,1),(64,0),(68,3),(72,5),(76,24),(80,1),(84,1)]{
+            let mut bad=[0u8;92];bad[..root.len()].copy_from_slice(root);
+            bad[at..at+4].copy_from_slice(&value.to_le_bytes());
+            if single_cbv_root(&bad[..root.len()]).is_some(){return false;}
+        }
+        let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
+        m.0[16..32].copy_from_slice(&ROOT);
+        m.0[ROOT_BLOB..ROOT_BLOB+root.len()].copy_from_slice(root);
+        let device=d.address(0);let list=d.address(4);
+        if d.call(&mut m,176,[device,ROOT_BLOB as u64,root.len() as u64,16,OUT as u64])!=OK{return false;}
+        if d.root.is_none_or(|r|r.count!=1||r.kinds!=[1,0,0,0]){return false;}
+        m.0[ROOT_BLOB..ROOT_BLOB+root.len()].fill(0);
+        // Slot one: upload buffer with two aligned constant-buffer windows.
+        d.refs[7]=1;d.refs[0]+=1;
+        d.buffers[1]=Buffer{size:512,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
+        let Some(span)=d.storage.plan(1,512)else{return false;};d.storage.install(1,span);
+        if d.call(&mut m,144,[list,d.address(8),0,0,0])!=OK{return false;}
+        let va=d.va(1);
+        if d.binding_valid(d.binding)||d.call(&mut m,145,[list,0,va+256,0,0])!=OK||!d.binding_valid(d.binding){return false;}
+        let Binding::Cbv(view)=d.binding.bindings[0]else{return false;};
+        if view.resource.slot!=1||view.offset!=256||view.len!=256{return false;}
+        // Captured binding becomes invalid after release. Reallocation at
+        // the same object address must not revive the old resource token.
+        if d.call(&mut m,110,[d.address(7),0,0,0,0])!=0||d.binding_valid(d.binding){return false;}
+        d.refs[7]=1;d.refs[0]+=1;
+        d.buffers[1]=Buffer{size:512,generation:2,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
+        let Some(span)=d.storage.plan(1,512)else{return false;};d.storage.install(1,span);
+        if d.binding_valid(d.binding)||d.call(&mut m,145,[list,0,d.va(1),0,0])!=OK||!d.binding_valid(d.binding){return false;}
+        // No resource-bearing pipeline can enter the resource-free evaluator.
+        m.0[16..32].copy_from_slice(&PSO);m.put(DESC,d.address(8));
+        if d.call(&mut m,175,[device,DESC as u64,16,OUT as u64,0])!=INVALID||d.refs[9]!=0{return false;}
+        if d.call(&mut m,145,[list,0,d.va(1)+1,0,0])==OK{return false;}
+    }
+    true
 }
