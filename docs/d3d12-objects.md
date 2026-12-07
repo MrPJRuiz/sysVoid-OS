@@ -648,3 +648,21 @@ creation/feature-level support and physical GPU acceleration remain future work.
 Public contracts:
 https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12resource-map
 and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type .
+
+## Three simultaneous graphics resources (staging)
+
+The private pool now admits three 4096-byte buffers or 32x32 RGBA8 textures
+in addition to the separate depth resource. A third immutable COM identity
+is appended after the existing object identities. Allocation fails closed
+when all three slots are live. Generation-checked synthetic address intervals
+are spaced by 16 KiB; each slot occupies at most 4 KiB. Recorded copies and
+draws explicitly select their source/destination slot, preserving complete
+submission rollback. Each task reserves three disjoint 4 KiB RW/user/NX
+mapping frames, separated by 64 KiB in virtual memory, with zeroing and
+revocation on release/exit.
+
+New hosted and native footprint tests exercise a live upload, texture and
+readback together. The hosted test also checks capacity exhaustion, same-list
+visibility, stale destination rollback and cleanup. These changes are staged;
+compile, hosted tests and native qualification are not yet verified. Earlier
+sections describe historical two-slot implementations and their test results.
