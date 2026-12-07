@@ -274,6 +274,16 @@ set_scissors:
     mov eax,160
     int 0x80
     ret
+create_dsv:
+    mov eax,161
+    int 0x80
+    ret
+clear_dsv:
+    movd r9d,xmm3
+    lea r10,[rsp+40]
+    mov eax,162
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -299,6 +309,10 @@ root:
     .quad root_table
 pipeline:
     .quad pipeline_table
+depth_texture:
+    .quad buffer_table
+dsv_heap:
+    .quad heap_table
 device_table:
     .quad query
     .quad addref
@@ -321,7 +335,7 @@ device_table:
     .quad unsupported
     .quad unsupported
     .quad create_rtv
-    .quad unsupported
+    .quad create_dsv
     .quad unsupported
     .quad unsupported
     .quad copy_descriptors_simple
@@ -434,7 +448,7 @@ list_table:
     .quad set_vertex_buffers
     .quad unsupported_work
     .quad set_render_targets
-    .quad unsupported_work
+    .quad clear_dsv
     .quad clear_rtv
     .quad unsupported_work
     .quad unsupported_work

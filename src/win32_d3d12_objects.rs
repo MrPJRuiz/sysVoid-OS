@@ -23,6 +23,8 @@ const PSO:[u8;16]=[0xf3,0x30,0x5a,0x76,0x24,0xf6,0x6f,0x4c,0xa8,0x28,0xac,0xe9,0
 const REMOVED:u64=0x887a0005;
 const COMMON:u32=0;
 const RENDER_TARGET:u32=4;
+const DEPTH_WRITE:u32=16;
+const DSV_BASE:u64=0x300000000000;
 const COPY_DEST:u32=0x400;
 const COPY_SOURCE:u32=0x800;
 const COMMANDS:usize=16;
@@ -66,7 +68,7 @@ impl Region{
     }
 }
 #[derive(Clone,Copy)]
-enum Work{None,Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,ClearDepth{generation:u64,value:u16},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -85,9 +87,9 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;10],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;10],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -102,12 +104,12 @@ impl Objects{
         true
     }
     pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
-    pub fn empty(&self)->bool{self.refs==[0;10]}
+    pub fn empty(&self)->bool{self.refs==[0;12]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
     fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
-    fn live(&self,a:u64)->Option<usize>{(0..10).find(|&i|self.refs[i]>0&&self.address(i)==a)}
-    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,9=>id==PSO||id==CHILD||id==PAGEABLE,_=>false}}
+    fn live(&self,a:u64)->Option<usize>{(0..12).find(|&i|self.refs[i]>0&&self.address(i)==a)}
+    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,9=>id==PSO||id==CHILD||id==PAGEABLE,10=>id==RESOURCE||id==CHILD||id==PAGEABLE,11=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
     fn add(&mut self,mem:&mut impl UserMemory,i:usize,out:u64)->u64{
         let addr=self.address(i);
         if !mem.validate(addr,8,false)||mem.validate(addr,8,true){return INVALID;}
@@ -163,12 +165,21 @@ impl Objects{
         let r=self.rtvs[self.descriptor_slot(h)?]?;
         (self.current(r)&&self.buffers[r.slot].texture).then_some(r)
     }
-    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;self.vertex_view=None;self.viewport=Region::FULL;self.scissor=Region::FULL;}
+    fn depth_live(&self,g:u64)->bool{self.refs[10]!=0&&self.depth_generation==g}
+    fn dsv_base(&self)->u64{DSV_BASE+self.dsv_generation*256}
+    fn dsv_slot(&self,h:u64)->Option<usize>{
+        if self.refs[11]==0{return None;}
+        let offset=h.checked_sub(self.dsv_base())?;
+        if offset%32!=0||offset/32>=u64::from(self.dsv_count){return None;}
+        Some((offset/32)as usize)
+    }
+    fn dsv(&self,h:u64)->Option<u64>{let g=self.dsvs[self.dsv_slot(h)?]?;self.depth_live(g).then_some(g)}
+    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;self.vertex_view=None;self.viewport=Region::FULL;self.scissor=Region::FULL;self.depth_bound=None;}
     fn record(&mut self,w:Work)->u64{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
     }
-    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE|RENDER_TARGET)}
+    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE|RENDER_TARGET|DEPTH_WRITE)}
     fn binding_valid(&self,state:RootState)->bool{
         let Some(layout)=self.root else{return false;};
         self.refs[8]!=0&&state.generation==self.root_generation&&(0..layout.count).all(|i|match (layout.kinds[i],state.bindings[i]){
@@ -189,10 +200,12 @@ impl Objects{
         // Buffer states decay to COMMON at each synchronous submission boundary.
         // Preflight the complete list, including live generations, before writing bytes.
         let mut states=core::array::from_fn::<u32,2,_>(|i|if self.buffers[i].texture{self.buffers[i].state}else{COMMON});
+        let mut depth_state=self.depth_state;let mut initialized=self.depth_initialized;
         for &w in &self.work[..self.count]{match w{
             Work::None=>return false,
+            Work::ClearDepth{generation,..}=>{if !self.depth_live(generation)||depth_state!=DEPTH_WRITE{return false;}initialized=true;}
             Work::Clear{target,..}=>{if !self.current(target)||!self.buffers[target.slot].texture||states[target.slot]!=RENDER_TARGET{return false;}}
-            Work::Draw{binding,pipeline,target,indices,vertices,..}=>{
+            Work::Draw{binding,pipeline,target,indices,vertices,depth,..}=>{
                 if !self.draw_valid(binding,pipeline,target)||states[target.slot]!=if self.buffers[target.slot].texture{RENDER_TARGET}else{COMMON}{return false;}
                 let Binding::Cbv(v)=binding.bindings[0]else{return false;};
                 if states[v.resource.slot]==COPY_DEST{return false;}
@@ -201,6 +214,7 @@ impl Objects{
                         ||!matches!(index.len,6|12){return false;}
                 }
                 if let Some(v)=vertices{if !self.current(v.resource)||v.resource.slot==target.slot||states[v.resource.slot]==COPY_DEST{return false;}}
+                if let Some(g)=depth{if !self.depth_live(g)||depth_state!=DEPTH_WRITE||!initialized||!self.buffers[target.slot].texture{return false;}}
                 if !self.buffers[target.slot].texture{states[target.slot]=COPY_DEST;}
             }
             Work::CheckBindings(state)=>{
@@ -208,7 +222,8 @@ impl Objects{
                 for b in state.bindings{if let Binding::Cbv(v)=b{if states[v.resource.slot]==COPY_DEST{return false;}}}
             }
             Work::Barrier{resource:r,before,after}=>{
-                if !self.current(r)||states[r.slot]!=before||(!self.buffers[r.slot].texture&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
+                if r.slot==2{if !self.depth_live(r.generation)||depth_state!=before||!matches!(after,COMMON|DEPTH_WRITE){return false;}depth_state=after;continue;}
+                if before==DEPTH_WRITE||after==DEPTH_WRITE||!self.current(r)||states[r.slot]!=before||(!self.buffers[r.slot].texture&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
                 states[r.slot]=after;
             }
             Work::Copy{dst,src,dst_offset,src_offset,len}=>{
@@ -221,17 +236,19 @@ impl Objects{
         }}
         // Stage all writes so malformed vertex data discovered after a copy
         // cannot partially commit the submission.
-        let mut staged=self.buffers;
+        let mut staged=self.buffers;let mut staged_depth=self.depth;
         for &w in &self.work[..self.count]{
+            if let Work::ClearDepth{value,..}=w{staged_depth.fill(value);}
             if let Work::Clear{target,color}=w{for out in staged[target.slot].bytes.chunks_exact_mut(4){out.copy_from_slice(&color.to_le_bytes());}}
-            if let Work::Draw{binding,target,indices,vertices,viewport,scissor,..}=w{
+            if let Work::Draw{binding,target,indices,vertices,viewport,scissor,depth:depth_binding,..}=w{
                 let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
                 let v=vertices.unwrap_or(v);
                 let input=&staged[v.resource.slot].bytes[v.offset..v.offset+v.len];
                 use crate::software_gpu::depth::{Vertex,Program,valid,raster};
                 if rgb>0xffffff{return false;}
                 let program=Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
-                let mut pixels=[0u32;1024];let mut depth=[u16::MAX;1024];
+                let mut pixels=[0u32;1024];let mut depth=if depth_binding.is_some(){staged_depth}else{[u16::MAX;1024]};
+                let prior_depth=depth;
                 if staged[target.slot].texture{for (p,b) in pixels.iter_mut().zip(staged[target.slot].bytes.chunks_exact(4)){*p=u32::from_le_bytes(b.try_into().unwrap());}}
                 let mut ids=[0usize,1,2,0,0,0];let mut count=3;
                 if let Some(index)=indices{
@@ -250,7 +267,8 @@ impl Objects{
                 }
                 let texture=staged[target.slot].texture;
                 for (j,(out,pixel)) in staged[target.slot].bytes.chunks_exact_mut(4).zip(pixels).enumerate(){if !viewport.contains(j%32,j/32)||!scissor.contains(j%32,j/32){continue;}
-                    let p=if texture&&depth[j]!=u16::MAX{pixel|0xff000000}else{pixel};out.copy_from_slice(&p.to_le_bytes());}
+                    if depth_binding.is_some(){staged_depth[j]=depth[j];}
+                    let p=if texture&&depth[j]!=prior_depth[j]{pixel|0xff000000}else{pixel};out.copy_from_slice(&p.to_le_bytes());}
             }
             if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
                 let (a,b)=staged.split_at_mut(1);
@@ -259,7 +277,7 @@ impl Objects{
             }
         }
         for i in 0..2{if staged[i].texture{staged[i].state=states[i];}}
-        self.buffers=staged;true
+        self.buffers=staged;self.depth=staged_depth;self.depth_state=depth_state;self.depth_initialized=initialized;true
     }
     pub fn call(&mut self,mem:&mut impl UserMemory,op:u64,args:[u64;5])->u64{
         let [a,b,c,d,e]=args;
@@ -293,6 +311,8 @@ impl Objects{
                     if let Some(slot)=Self::slot(i){self.buffers[slot].bytes.fill(0);self.buffers[slot].size=0;}
                     if i==6{self.descriptors=0;self.views=[None;8];self.rtvs=[None;8];}
                     if i==8{self.root=None;}
+                    if i==10{self.depth.fill(0);self.depth_state=COMMON;self.depth_initialized=false;}
+                    if i==11{self.dsv_count=0;self.dsvs=[None;8];}
                     if i==4{
                         self.open=false;self.poisoned=false;self.list_epoch=0;self.reset_work();
                         self.refs[3]-=1;if self.refs[3]==0{self.refs[0]-=1;}
@@ -397,6 +417,14 @@ impl Objects{
                 let texture=word(0)==3;
                 let n=if texture{4096}else{wide(16)};
                 if h!=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0]||!matches!(wide(8),0|65536)||word(28)!=0x10001||word(36)!=1||word(40)!=0{return INVALID;}
+                if texture&&word(32)==55{
+                    // D16_UNORM depth-only, single mip/sample, COMMON initial state.
+                    if wide(16)!=32||word(24)!=32||word(44)!=0||word(48)!=2{return INVALID;}
+                    let Some(g)=self.depth_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
+                    let status=self.create_child(mem,10,d,e);
+                    if status==OK{self.depth_generation=g;self.depth.fill(0);self.depth_state=COMMON;self.depth_initialized=false;}
+                    return status;
+                }
                 if texture{
                     // 32x32, single mip/array/sample, RGBA8_UNORM, UNKNOWN layout, ALLOW_RENDER_TARGET.
                     if wide(16)!=32||word(24)!=32||word(32)!=28||word(44)!=0||word(48)!=1{return INVALID;}
@@ -414,13 +442,19 @@ impl Objects{
                 if !mem.copy_in(b,&mut desc){return POINTER;}
                 let count=u32::from_le_bytes(desc[4..8].try_into().unwrap());
                 let kind=u32::from_le_bytes(desc[..4].try_into().unwrap());
+                if kind==3{
+                    if desc[8..]!=[0;8]||!(1..=8).contains(&count){return INVALID;}
+                    let Some(g)=self.dsv_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
+                    let status=self.create_child(mem,11,c,d);
+                    if status==OK{self.dsv_generation=g;self.dsv_count=count;self.dsvs=[None;8];}return status;
+                }
                 if !matches!(kind,0|2)||desc[8..]!=[0;8]||!(1..=8).contains(&count){return INVALID;}
                 let Some(generation)=self.heap_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,6,c,d);
                 if status==OK{self.descriptors=count;self.heap_kind=kind;self.heap_generation=generation;self.views=[None;8];self.rtvs=[None;8];}status
             }
-            131 if i==0=>if matches!(b,0|2){32}else{0},
-            132 if Self::slot(i).is_some()=>{
+            131 if i==0=>if matches!(b,0|2|3){32}else{0},
+            132 if Self::slot(i).is_some()||i==10=>{
                 let heap=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0];
                 if (b!=0&&!mem.validate(b,20,true))||(c!=0&&!mem.validate(c,4,true)){return POINTER;}
                 if b!=0&&!mem.copy_out(b,&heap){return POINTER;}
@@ -443,6 +477,7 @@ impl Objects{
             }
             // Diagnostic descriptor count; no CPU/GPU handles or views yet.
             135 if i==6=>u64::from(self.descriptors),
+            135 if i==11=>u64::from(self.dsv_count),
             136 if i==4=>{
                 // Copy the entire bounded transition array before recording it.
                 // Only legacy transition barriers for the whole buffer are supported.
@@ -453,7 +488,7 @@ impl Objects{
                 for (j,rec) in raw[..32*n].chunks_exact(32).enumerate(){
                     let word=|p:usize|u32::from_le_bytes(rec[p..p+4].try_into().unwrap());
                     let addr=u64::from_le_bytes(rec[8..16].try_into().unwrap());
-                    let Some(resource)=self.resource(addr)else{self.poisoned=true;return INVALID;};
+                    let resource=if self.live(addr)==Some(10){Resource{slot:2,generation:self.depth_generation}}else if let Some(r)=self.resource(addr){r}else{self.poisoned=true;return INVALID;};
                     let before=word(20);let after=word(24);
                     if word(0)!=0||word(4)!=0||!matches!(word(16),0|u32::MAX)||before==after||!Self::valid_state(before)||!Self::valid_state(after){
                         self.poisoned=true;return INVALID;
@@ -478,6 +513,8 @@ impl Objects{
             }
             138 if Self::slot(i).is_some()=>{let slot=Self::slot(i).unwrap();if self.buffers[slot].texture{0}else{self.va(slot)}},
             139 if i==6=>self.heap_base(),
+            139 if i==11=>self.dsv_base(),
+            138 if i==10=>0,
             // CreateConstantBufferView: consume the 16-byte public descriptor.
             140 if i==0=>{
                 if self.removed{return REMOVED;}
@@ -568,13 +605,13 @@ impl Objects{
                 if !self.recordable(){return self.bind_error();}
                 let Some(target)=self.resource(b)else{return self.bind_error();};
                 if self.buffers[target.slot].size!=4096||self.buffers[target.slot].texture{return self.bind_error();}
-                self.target=Some(target);OK
+                self.target=Some(target);self.depth_bound=None;OK
             }
             152 if i==4=>{
                 let Some(target)=self.target else{return self.bind_error();};
                 if !self.recordable()||self.topology!=4||[b,c,d,e]!=[3,1,0,0]
                     ||!self.draw_valid(self.binding,self.pipeline_bound,target){return self.bind_error();}
-                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:None,vertices:self.vertex_view,viewport:self.viewport,scissor:self.scissor})
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:None,vertices:self.vertex_view,viewport:self.viewport,scissor:self.scissor,depth:self.depth_bound})
             }
             // IASetIndexBuffer: published 16-byte view, R16_UINT only.
             153 if i==4=>{
@@ -600,7 +637,7 @@ impl Objects{
                 let len=b as usize*2;
                 if start.checked_add(len).is_none_or(|end|end>view.len){return self.bind_error();}
                 let indices=View{resource:view.resource,offset:view.offset+start,len};
-                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:Some(indices),vertices:self.vertex_view,viewport:self.viewport,scissor:self.scissor})
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:Some(indices),vertices:self.vertex_view,viewport:self.viewport,scissor:self.scissor,depth:self.depth_bound})
             }
             // Default RTV only, from a live RGBA8 texture to an RTV heap.
             155 if i==0=>{
@@ -612,10 +649,11 @@ impl Objects{
             }
             // OMSetRenderTargets: one handle, no depth/stencil view.
             156 if i==4=>{
-                if !self.recordable()||b!=1||d>1||e!=0{return self.bind_error();}
+                if !self.recordable()||b!=1||d>1{return self.bind_error();}
                 let mut h=[0;8];if !mem.copy_in(c,&mut h){return self.bind_error();}
                 let Some(target)=self.rtv(u64::from_le_bytes(h))else{return self.bind_error();};
-                self.target=Some(target);OK
+                let depth=if e==0{None}else{let mut h=[0;8];if !mem.copy_in(e,&mut h){return self.bind_error();}let Some(g)=self.dsv(u64::from_le_bytes(h))else{return self.bind_error();};Some(g)};
+                self.target=Some(target);self.depth_bound=depth;OK
             }
             // Whole-view clear. Exact 0/1 float channels, alpha must be 1;
             // decode IEEE bits without enabling floating-point kernel state.
@@ -655,6 +693,22 @@ impl Objects{
                 let Some(v)=Region::rect(raw)else{return self.bind_error();};
                 self.scissor=v;OK
             }
+            161 if i==0=>{
+                if self.removed{return REMOVED;}
+                if self.live(b)!=Some(10)||c!=0{self.removed=true;return INVALID;}
+                let Some(slot)=self.dsv_slot(d)else{self.removed=true;return INVALID;};
+                self.dsvs[slot]=Some(self.depth_generation);OK
+            }
+            // ClearDepthStencilView: depth-only, full view, exact 0 or 1.
+            // The thunk marshals the float bit pattern from XMM3 and the stack tail.
+            162 if i==4=>{
+                if !self.recordable()||c!=1{return self.bind_error();}
+                let Some(generation)=self.dsv(b)else{return self.bind_error();};
+                let mut raw=[0;24];if !mem.copy_in(e,&mut raw){return self.bind_error();}
+                if raw[0]!=0||raw[8..12]!=[0;4]||raw[16..24]!=[0;8]{return self.bind_error();}
+                let value=match d{0=>0,0x3f800000=>u16::MAX,_=>return self.bind_error()};
+                self.record(Work::ClearDepth{generation,value})
+            }
             _=>NOT_IMPL,
         }
     }
@@ -668,10 +722,33 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
+    #[test]fn persistent_depth_and_scissor_rollback(){
+        let mut d=Objects::new(48,56);
+        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
+        d.depth_generation=1;d.depth_state=DEPTH_WRITE;
+        d.buffers[0].bytes[..12].copy_from_slice(&[4,4,10,0,24,4,10,0,4,24,10,0]);
+        let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
+        let binding=|rgb|RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(rgb),Binding::Empty,Binding::Empty]};
+        let draw=|rgb,scissor|Work::Draw{binding:binding(rgb),pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor,depth:Some(1)};
+        assert_eq!(d.record(Work::ClearDepth{generation:1,value:u16::MAX}),OK);
+        assert_eq!(d.record(draw(0xff,Region::checked(0,0,12,32).unwrap())),OK);
+        assert!(d.execute_work());assert_eq!(d.depth[8*32+8],10);assert_eq!(d.depth[8*32+16],u16::MAX);
+        d.reset_work();d.buffers[0].bytes[2]=20;d.buffers[0].bytes[6]=20;d.buffers[0].bytes[10]=20;
+        assert_eq!(d.record(draw(0xff00,Region::FULL)),OK);assert!(d.execute_work());
+        let pixel=|d:&Objects,x:usize,y:usize|u32::from_le_bytes(d.buffers[1].bytes[4*(y*32+x)..4*(y*32+x)+4].try_into().unwrap());
+        assert_eq!(pixel(&d,8,8),0xff0000ff);assert_eq!(pixel(&d,16,8),0xff00ff00);
+        let saved=d.depth;let color=d.buffers[1].bytes;
+        d.reset_work();assert_eq!(d.record(Work::ClearDepth{generation:1,value:0}),OK);
+        assert_eq!(d.record(Work::ClearDepth{generation:2,value:0}),OK);
+        assert!(!d.execute_work());assert_eq!(d.depth,saved);assert_eq!(d.buffers[1].bytes,color);
+    }
     #[test]fn viewport_scissor_snapshot_and_clipped_pixels(){
         let mut d=Objects::new(48,56);
         let mut m=M([0;512]);
-        d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -683,7 +760,7 @@ mod tests{
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
         assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:d.viewport,scissor:d.scissor}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:d.viewport,scissor:d.scissor,depth:None}),OK);
         d.viewport=Region::FULL;d.scissor=Region::FULL;
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (12..17).contains(&x)&&(8..15).contains(&y)&&x+y<=25{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
@@ -693,7 +770,7 @@ mod tests{
     }
     #[test]fn texture_clear_draw_and_state_rollback(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,..Buffer::EMPTY};
@@ -703,14 +780,14 @@ mod tests{
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
         assert_eq!(d.record(Work::Barrier{resource:target,before:COMMON,after:RENDER_TARGET}),OK);
         assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:Some(vertices),viewport:Region::FULL,scissor:Region::FULL}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:Some(vertices),viewport:Region::FULL,scissor:Region::FULL,depth:None}),OK);
         assert!(d.execute_work());assert_eq!(d.buffers[1].state,RENDER_TARGET);
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
     }
     #[test]fn indexed_draw_uses_indices_and_rejects_invalid_index(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
@@ -719,7 +796,7 @@ mod tests{
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let indices=d.resolve_range(d.va(0)+256,12).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:Some(indices),vertices:None,viewport:Region::FULL,scissor:Region::FULL}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:Some(indices),vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None}),OK);
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (4..24).contains(&x)&&(4..24).contains(&y){0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;d.buffers[0].bytes[266]=64;
@@ -727,14 +804,14 @@ mod tests{
     }
     #[test]fn draw_transaction_rasterizes_and_rolls_back(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
         d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None}),OK);
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;
@@ -745,7 +822,7 @@ mod tests{
     }
     #[test]fn root_binding_snapshot_and_lifetime(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
-        d.refs=[3,0,0,0,1,1,0,0,1,0];d.open=true;d.root_generation=1;
+        d.refs=[3,0,0,0,1,1,0,0,1,0,0,0];d.open=true;d.root_generation=1;
         let raw=*b"SVROOT01\x02\x01\x02\0\0\0\0\0";
         d.root=RootLayout::parse(raw);assert!(d.root.is_some());
         let mut bad=raw;bad[10]=3;assert!(RootLayout::parse(bad).is_none());
@@ -763,7 +840,7 @@ mod tests{
     #[test]fn descriptor_generation_bounds_and_live_views(){
         let mut d=Objects::new(48,56);
         let mut m=M([0;512]);
-        d.refs=[3,0,0,0,0,1,1,0,0,0];
+        d.refs=[3,0,0,0,0,1,1,0,0,0,0,0];
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.descriptors=4;d.heap_generation=1;
         let va=d.call(&mut m,138,[88,0,0,0,0]);
@@ -785,7 +862,7 @@ mod tests{
     }
     #[test]fn command_transactions_and_stale_generations(){
         let mut d=Objects::new(48,56);
-        d.refs=[1,0,1,1,1,1,0,1,0,0];d.open=true;d.list_epoch=1;
+        d.refs=[1,0,1,1,1,1,0,1,0,0,0,0];d.open=true;d.list_epoch=1;
         d.buffers[0]=Buffer{size:64,generation:1,..Buffer::EMPTY};d.buffers[1]=Buffer{size:64,generation:1,..Buffer::EMPTY};
         d.buffers[0].bytes[..4].copy_from_slice(b"test");
         let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();
