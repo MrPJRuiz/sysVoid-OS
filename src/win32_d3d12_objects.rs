@@ -1286,6 +1286,48 @@ mod tests{
             assert!(!d.texture_copy_valid(a,b,Region::checked(0,0,8,8).unwrap(),0,0));
         }
     }
+    #[test]fn full_64_square_texture_four_page_round_trip(){
+        for (format,bpp) in [(28u32,4usize),(87,4),(49,2),(61,1)]{
+            let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+            assert_eq!(create_formatted_texture(&mut d,&mut m,64,64,0,format),OK);
+            assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,16384),OK);
+            assert_eq!(create_sized_heap_buffer(&mut d,&mut m,3,COPY_DEST,16384),OK);
+            let t=d.resource(d.address(5)).unwrap();let u=d.resource(d.address(7)).unwrap();let v=d.resource(d.address(12)).unwrap();
+            let tex=d.texture_location(t).unwrap();
+            let src=CopyLocation{resource:u,offset:0,pitch:256,width:64,height:64,format,buffer:true};
+            let dst=CopyLocation{resource:v,..src};
+            let region=Region::checked_copy(0,0,64,64).unwrap();
+            assert!(Region::checked(0,0,64,64).is_none());
+            assert_eq!(tex.pitch,64*bpp);assert_eq!(d.buffers[0].size,4096*bpp);
+            query_description(&mut m.base,64,64);
+            m.base.0[288..292].copy_from_slice(&format.to_le_bytes());m.base.0[304..308].fill(0);
+            query_arguments(&mut m.base,0,15);
+            assert_eq!(d.call(&mut m,167,[16,256,1<<32,320,0]),OK);
+            assert_eq!(u64::from_le_bytes(m.base.0[168..176].try_into().unwrap()),(64*bpp)as u64);
+            assert_eq!(u64::from_le_bytes(m.base.0[176..184].try_into().unwrap()),(63*256+64*bpp)as u64);
+            assert_eq!(d.call(&mut m,168,[d.address(7),0,0,128,0]),OK);
+            assert_eq!(d.call(&mut m,168,[d.address(12),0,0,136,0]),OK);
+            let up=u64::from_le_bytes(m.base.0[128..136].try_into().unwrap());
+            let mut payload=[0u8;16384];
+            for (i,b) in payload.iter_mut().enumerate(){*b=(i^(i>>8)^0xb5)as u8;}
+            assert!(m.write_mapping(up,&payload));
+            assert!(!d.buffer_texture_copy_valid(tex,src,region,1,0));
+            assert!(!d.buffer_texture_copy_valid(tex,CopyLocation{offset:512,..src},region,0,0));
+            d.refs[2]=1;d.refs[3]=2;d.refs[4]=1;d.open=true;d.list_epoch=d.epoch;
+            for w in [Work::Barrier{resource:t,before:COMMON,after:COPY_DEST},
+                Work::BufferTextureCopy{dst:tex,src,region,x:0,y:0},
+                Work::Barrier{resource:t,before:COPY_DEST,after:COPY_SOURCE},
+                Work::BufferTextureCopy{dst,src:tex,region,x:0,y:0}]{
+                assert_eq!(d.record(w),OK);
+            }
+            d.open=false;m.base.0[400..408].copy_from_slice(&d.address(4).to_le_bytes());
+            let q=d.address(2);assert_eq!(d.call(&mut m,125,[q,1,400,0,0]),OK);
+            for i in 0..16384{
+                assert_eq!(m.pages[2][i],if i%256<64*bpp{payload[i]}else{0},"format={format} byte={i}");
+            }
+            assert!(d.clear(&mut m));assert!(m.pool.empty());
+        }
+    }
     #[test]fn variable_texture_construction_and_copy_only_contract(){
         for (w,h,flags,expected) in [(1,1,0,OK),(13,7,0,OK),(32,32,0,OK),(32,32,1,OK),
             (33,7,0,OK),(7,33,0,OK),(64,64,0,OK),(0,7,0,INVALID),(65,7,0,INVALID),(7,65,0,INVALID),(64,64,1,INVALID),(13,7,1,INVALID),(32,32,2,INVALID)]{
