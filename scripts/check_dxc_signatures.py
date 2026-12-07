@@ -82,7 +82,7 @@ def check_structural(inspector, root):
     invoke(link + [v], expected_error="missing pixel container")
     invoke(link + [v, p, "extra"], expected_error="usage: shader-inspect --link-signatures VERTEX PIXEL")
     invoke([inspector, "--signatures", bad], expected_error="signature: Name")
-    invoke([inspector, "--dxil-entry", v], expected_error="DXIL entry metadata: Structure")
+    invoke([inspector, "--dxil-entry", v], expected_error="DXIL entry metadata: Bitstream(Block)")
     print("Structural signature/linkage gate passed; compiler output and execution not tested.")
 
 
