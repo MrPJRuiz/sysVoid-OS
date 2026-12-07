@@ -198,9 +198,15 @@ root_create:
     test eax,eax
     jnz fail
     mov rcx,[rsp+376]
-    call qword ptr [rip+__imp_SvExperimentalCpuDescriptorStart]
-    mov [rsp+384],rax
-    mov r9,rax
+    lea rdx,[rsp+384]
+    mov rax,[rcx]
+    call qword ptr [rax+72]
+    lea rdx,[rsp+384]
+    cmp rax,rdx
+    jne fail
+    mov r9,[rsp+384]
+    test r9,r9
+    jz fail
     mov rcx,rbx
     mov rdx,r14
     xor r8d,r8d
@@ -301,6 +307,103 @@ record:
     // The vertex-buffer descriptor must be captured by value.
     mov qword ptr [rsp+400],-1
     mov qword ptr [rsp+408],-1
+    // Query the actual row pitch and placed footprint at base offset zero.
+    mov rcx,rbx
+    lea rdx,[rip+target_desc]
+    xor r8d,r8d
+    mov r9d,1
+    mov qword ptr [rsp+32],0
+    lea rax,[rsp+512]
+    mov [rsp+40],rax
+    lea rax,[rsp+544]
+    mov [rsp+48],rax
+    lea rax,[rsp+552]
+    mov [rsp+56],rax
+    lea rax,[rsp+560]
+    mov [rsp+64],rax
+    mov rax,[rbx]
+    call qword ptr [rax+304]
+    cmp qword ptr [rsp+512],0
+    jne fail
+    cmp dword ptr [rsp+520],28
+    jne fail
+    cmp dword ptr [rsp+524],32
+    jne fail
+    cmp dword ptr [rsp+528],32
+    jne fail
+    cmp dword ptr [rsp+532],1
+    jne fail
+    cmp dword ptr [rsp+536],256
+    jne fail
+    cmp dword ptr [rsp+544],32
+    jne fail
+    cmp qword ptr [rsp+552],128
+    jne fail
+    cmp qword ptr [rsp+560],8064
+    jne fail
+    // Allocate the entire padded footprint in a readback heap.
+    mov rcx,rbx
+    lea rdx,[rip+readback_properties]
+    xor r8d,r8d
+    lea r9,[rip+readback_desc]
+    mov qword ptr [rsp+32],1024
+    mov qword ptr [rsp+40],0
+    lea rax,[rip+resource_iid]
+    mov [rsp+48],rax
+    lea rax,[rsp+424]
+    mov [rsp+56],rax
+    mov rax,[rbx]
+    call qword ptr [rax+216]
+    test eax,eax
+    jnz fail
+    // Transition rendered texture to COPY_SOURCE, then record the copy.
+    mov dword ptr [rsp+340],4
+    mov dword ptr [rsp+344],2048
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+320]
+    mov rax,[r13]
+    call qword ptr [rax+208]
+    lea rdi,[rsp+640]
+    xor eax,eax
+    mov ecx,12
+    rep stosq
+    mov rax,[rsp+424]
+    mov [rsp+640],rax
+    mov dword ptr [rsp+648],1
+    lea rsi,[rsp+512]
+    lea rdi,[rsp+656]
+    mov ecx,4
+    rep movsq
+    mov [rsp+688],r14
+    mov rcx,r13
+    lea rdx,[rsp+640]
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    lea rax,[rsp+688]
+    mov [rsp+40],rax
+    mov qword ptr [rsp+48],0
+    mov rax,[r13]
+    call qword ptr [rax+128]
+    // Copy locations are snapshots as well.
+    mov qword ptr [rsp+640],0
+    mov qword ptr [rsp+688],0
+    // Map before submission; the destination must still be all zero.
+    mov rcx,[rsp+424]
+    xor edx,edx
+    xor r8d,r8d
+    lea r9,[rsp+432]
+    mov rax,[rcx]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rdi,[rsp+432]
+    mov ecx,1024
+    xor eax,eax
+    repe scasq
+    jne fail
+    // Queue submission publishes the bytes into the existing mapping.
     mov rcx,r13
     mov rax,[r13]
     call qword ptr [rax+72]
@@ -319,14 +422,11 @@ record:
     jnz fail
     xor edi,edi
 row:
-    mov rcx,r14
-    mov edx,edi
-    shl edx,7
-    lea r8,[rsp+192]
-    mov r9d,128
-    call qword ptr [rip+__imp_SvReadExperimentalBuffer]
-    test eax,eax
-    jnz fail
+    mov rdx,[rsp+432]
+    mov eax,edi
+    shl eax,8
+    add rdx,rax
+    mov [rsp+440],rdx
     xor ecx,ecx
 pixel:
     xor eax,eax
@@ -347,14 +447,29 @@ blue:
     je check
     xor eax,0x00c00000
 check:
-    cmp [rsp+192+rcx*4],eax
+    mov rdx,[rsp+440]
+    cmp [rdx+rcx*4],eax
     jne fail
     inc ecx
     cmp ecx,32
     jb pixel
+    // Verify the entire unused 128-byte row padding remained zero.
+    mov rdx,[rsp+440]
+    mov ecx,16
+padding:
+    cmp qword ptr [rdx+128],0
+    jne fail
+    add rdx,8
+    dec ecx
+    jnz padding
     inc edi
     cmp edi,32
     jb row
+    mov rcx,[rsp+424]
+    xor edx,edx
+    lea r8,[rip+empty_range]
+    mov rax,[rcx]
+    call qword ptr [rax+72]
     mov rcx,r15
     mov rax,[r15]
     call qword ptr [rax+16]
@@ -385,6 +500,17 @@ properties:
     .long 1,0,0,1,1
 upload_properties:
     .long 2,0,0,1,1
+readback_properties:
+    .long 3,0,0,1,1
+.p2align 3
+empty_range:
+    .quad 0,0
+readback_desc:
+    .long 1,0
+    .quad 0,8192
+    .long 1
+    .short 1,1
+    .long 0,1,0,1,0,0
 .p2align 3
 description:
     .long 1,0
