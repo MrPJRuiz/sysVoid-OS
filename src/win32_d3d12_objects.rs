@@ -1,5 +1,10 @@
 //! Opt-in D3D12-shaped COM object experiment. Never advertises a feature level.
 use crate::file_calls::UserMemory;
+#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+#[path="dxil_guest_commands.rs"]
+mod dxil_guest_commands;
+#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+pub fn dxil_guest_qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->bool{dxil_guest_commands::qualification(vs,ps,overflow)}
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
 #[path="programmed_commands.rs"]
 mod programmed_commands;
@@ -310,7 +315,7 @@ impl CopyLocation{
     fn texture(resource:Resource)->Self{Self{resource,offset:0,pitch:128,width:32,height:32,format:28,buffer:false}}
 }
 #[derive(Clone,Copy)]
-enum Work{None,#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]Programmed{target:Resource,pipeline:u64,positions:[[u32;4];3],vertex_uniform:[u32;4],pixel_uniform:[u32;4]},BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]Dxil{target:Resource,pipeline:u64,positions:[[u32;4];3]},#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]Programmed{target:Resource,pipeline:u64,positions:[[u32;4];3],vertex_uniform:[u32;4],pixel_uniform:[u32;4]},BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -348,7 +353,7 @@ pub trait ResourceMemory:UserMemory{
     fn map_resource(&mut self,_slot:usize,_initial:&[u8])->Option<u64>{None}
     fn unmap_resource(&mut self,_address:u64)->bool{false}
 }
-pub struct Objects{#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]guest_pipeline:Option<GuestPipeline>,device:u64,fence:u64,refs:[u32;OBJECT_SLOTS],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;RESOURCE_SLOTS],storage:BackingStore,scratch:BackingStore,depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_pipeline:Option<crate::software_gpu::dxil_draw::Pipeline>,#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]guest_pipeline:Option<GuestPipeline>,device:u64,fence:u64,refs:[u32;OBJECT_SLOTS],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;RESOURCE_SLOTS],storage:BackingStore,scratch:BackingStore,depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 /// Native qualification uses real object backing and generation validation,
 /// but does not create a public pipeline or expose a new guest API.
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
@@ -392,7 +397,7 @@ impl Objects{
         // inspect guard bytes. Give those fixture-only slots full leases.
         #[cfg(test)]
         for slot in 0..RESOURCE_SLOTS{let span=storage.plan(slot,BUFFER_CAPACITY).unwrap();storage.install(slot,span);}
-        Self{#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]guest_pipeline:None,device,fence,refs:[0;OBJECT_SLOTS],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;RESOURCE_SLOTS],storage,scratch:BackingStore::new(),depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+        Self{#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_pipeline:None,#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]guest_pipeline:None,device,fence,refs:[0;OBJECT_SLOTS],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;RESOURCE_SLOTS],storage,scratch:BackingStore::new(),depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -526,6 +531,8 @@ impl Objects{
         })
     }
     fn draw_valid(&self,binding:RootState,pipeline:u64,target:Resource)->bool{
+        #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+        if self.dxil_pipeline.is_some(){return false;}
         #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
         if self.guest_pipeline.is_some(){return false;}
         if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.pipeline_root!=binding.generation
@@ -595,6 +602,8 @@ impl Objects{
         let mut depth_state=self.depth_state;let mut initialized=self.depth_initialized;let mut stencil_initialized=self.stencil_initialized;
         for &w in &self.work[..self.count]{match w{
             Work::None=>return false,
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            Work::Dxil{target,pipeline,..}=>{if !self.dxil_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET{return false;}}
             #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
             Work::Programmed{target,pipeline,..}=>{if !self.guest_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET{return false;}}
             Work::BufferTextureCopy{dst,src,region,x,y}=>{
@@ -651,6 +660,14 @@ impl Objects{
         #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
         let mut compiled=None;
         for &w in &self.work[..self.count]{
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            if let Work::Dxil{target,positions,..}=w{
+                let Some(p)=self.dxil_pipeline.as_ref()else{return false;};
+                let mut pixels=[0u32;1024];
+                for (p,raw) in pixels.iter_mut().zip(staged[target.slot][..4096].chunks_exact(4)){*p=u32::from_le_bytes(raw.try_into().unwrap());}
+                if crate::software_gpu::dxil_draw::raster_rgba(&mut pixels,p,positions.map(|r|r.map(f32::from_bits))).is_err(){return false;}
+                for (raw,p) in staged[target.slot][..4096].chunks_exact_mut(4).zip(pixels){raw.copy_from_slice(&p.to_le_bytes());}
+            }
             #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
             if let Work::Programmed{target,positions,vertex_uniform,pixel_uniform,..}=w{
                 use crate::shader_stage::{Stage,StageProgram};
@@ -839,6 +856,8 @@ impl Objects{
                     if i==8{self.root=None;}
                     #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
                     if i==9{self.guest_pipeline=None;}
+                    #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+                    if i==9{self.dxil_pipeline=None;}
                     if i==10{self.depth.fill(0);self.depth_state=COMMON;self.depth_initialized=false;self.stencil.fill(0);self.stencil_initialized=false;self.stencil_enabled=false;}
                     if i==11{self.dsv_count=0;self.dsvs=[None;8];}
                     if i==4{
@@ -1364,6 +1383,10 @@ impl Objects{
                 if self.work[..self.count].iter().filter(|w|matches!(w,Work::Programmed{..})).count()>=4{return self.bind_error();}
                 self.record(Work::Programmed{target,pipeline,positions:[regs[0],regs[1],regs[2]],vertex_uniform:regs[3],pixel_uniform:regs[4]})
             },
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            173 if i==0=>{if e!=0{return INVALID;}self.create_dxil_guest_pipeline(mem,b,c,d)},
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            174 if i==4=>self.record_dxil_guest_draw(mem,b,c,d,e),
             _=>NOT_IMPL,
         }
     }
