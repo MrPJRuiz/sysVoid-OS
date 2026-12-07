@@ -22,6 +22,7 @@ const ROOT:[u8;16]=[0x66,0x6b,0x4a,0xc5,0xdf,0x72,0xe8,0x4e,0x8b,0xe5,0xa9,0x46,
 const PSO:[u8;16]=[0xf3,0x30,0x5a,0x76,0x24,0xf6,0x6f,0x4c,0xa8,0x28,0xac,0xe9,0x48,0x62,0x24,0x45];
 const REMOVED:u64=0x887a0005;
 const COMMON:u32=0;
+const RENDER_TARGET:u32=4;
 const COPY_DEST:u32=0x400;
 const COPY_SOURCE:u32=0x800;
 const COMMANDS:usize=16;
@@ -29,12 +30,12 @@ const VA_BASE:u64=0x100000000000;
 const CPU_BASE:u64=0x200000000000;
 const MAX_GENERATION:u64=0xffff_ffff;
 #[derive(Clone,Copy)]
-struct Buffer{bytes:[u8;4096],size:usize,generation:u64}
-impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0};}
+struct Buffer{bytes:[u8;4096],size:usize,generation:u64,texture:bool,state:u32}
+impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0,texture:false,state:COMMON};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy)]
-enum Work{None,Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -53,9 +54,9 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;10],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_generation:u64,views:[Option<View>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;10],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;10],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_generation:0,views:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_bound:0,topology:0,target:None,index_view:None,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;10],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -110,7 +111,7 @@ impl Objects{
         if len==0{return None;}
         for slot in 0..2{
             let r=Resource{slot,generation:self.buffers[slot].generation};
-            if !self.current(r){continue;}
+            if !self.current(r)||self.buffers[slot].texture{continue;}
             if let Some(offset)=address.checked_sub(self.va(slot)){
                 if offset.checked_add(len as u64).is_some_and(|end|end<=self.buffers[slot].size as u64){
                     return Some(View{resource:r,offset:offset as usize,len});
@@ -126,12 +127,17 @@ impl Objects{
         if offset%32!=0||offset/32>=u64::from(self.descriptors){return None;}
         Some((offset/32) as usize)
     }
-    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;}
+    fn rtv(&self,h:u64)->Option<Resource>{
+        if self.heap_kind!=2{return None;}
+        let r=self.rtvs[self.descriptor_slot(h)?]?;
+        (self.current(r)&&self.buffers[r.slot].texture).then_some(r)
+    }
+    fn reset_work(&mut self){self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;self.vertex_view=None;}
     fn record(&mut self,w:Work)->u64{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
     }
-    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE)}
+    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE|RENDER_TARGET)}
     fn binding_valid(&self,state:RootState)->bool{
         let Some(layout)=self.root else{return false;};
         self.refs[8]!=0&&state.generation==self.root_generation&&(0..layout.count).all(|i|match (layout.kinds[i],state.bindings[i]){
@@ -151,29 +157,31 @@ impl Objects{
     fn execute_work(&mut self)->bool{
         // Buffer states decay to COMMON at each synchronous submission boundary.
         // Preflight the complete list, including live generations, before writing bytes.
-        let mut states=[COMMON;2];
+        let mut states=core::array::from_fn::<u32,2,_>(|i|if self.buffers[i].texture{self.buffers[i].state}else{COMMON});
         for &w in &self.work[..self.count]{match w{
             Work::None=>return false,
-            Work::Draw{binding,pipeline,target,indices}=>{
-                if !self.draw_valid(binding,pipeline,target)||states[target.slot]!=COMMON{return false;}
+            Work::Clear{target,..}=>{if !self.current(target)||!self.buffers[target.slot].texture||states[target.slot]!=RENDER_TARGET{return false;}}
+            Work::Draw{binding,pipeline,target,indices,vertices}=>{
+                if !self.draw_valid(binding,pipeline,target)||states[target.slot]!=if self.buffers[target.slot].texture{RENDER_TARGET}else{COMMON}{return false;}
                 let Binding::Cbv(v)=binding.bindings[0]else{return false;};
                 if states[v.resource.slot]==COPY_DEST{return false;}
                 if let Some(index)=indices{
                     if !self.current(index.resource)||index.resource.slot==target.slot||states[index.resource.slot]==COPY_DEST
                         ||!matches!(index.len,6|12){return false;}
                 }
-                states[target.slot]=COPY_DEST;
+                if let Some(v)=vertices{if !self.current(v.resource)||v.resource.slot==target.slot||states[v.resource.slot]==COPY_DEST{return false;}}
+                if !self.buffers[target.slot].texture{states[target.slot]=COPY_DEST;}
             }
             Work::CheckBindings(state)=>{
                 if !self.binding_valid(state){return false;}
                 for b in state.bindings{if let Binding::Cbv(v)=b{if states[v.resource.slot]==COPY_DEST{return false;}}}
             }
             Work::Barrier{resource:r,before,after}=>{
-                if !self.current(r)||states[r.slot]!=before{return false;}
+                if !self.current(r)||states[r.slot]!=before||(!self.buffers[r.slot].texture&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
                 states[r.slot]=after;
             }
             Work::Copy{dst,src,dst_offset,src_offset,len}=>{
-                if !self.current(dst)||!self.current(src)||dst.slot==src.slot||len==0
+                if !self.current(dst)||!self.current(src)||dst.slot==src.slot||len==0||self.buffers[dst.slot].texture||self.buffers[src.slot].texture
                     ||dst_offset.checked_add(len).is_none_or(|n|n>self.buffers[dst.slot].size)
                     ||src_offset.checked_add(len).is_none_or(|n|n>self.buffers[src.slot].size)
                     ||!matches!(states[dst.slot],COMMON|COPY_DEST)||!matches!(states[src.slot],COMMON|COPY_SOURCE){return false;}
@@ -184,13 +192,16 @@ impl Objects{
         // cannot partially commit the submission.
         let mut staged=self.buffers;
         for &w in &self.work[..self.count]{
-            if let Work::Draw{binding,target,indices,..}=w{
+            if let Work::Clear{target,color}=w{for out in staged[target.slot].bytes.chunks_exact_mut(4){out.copy_from_slice(&color.to_le_bytes());}}
+            if let Work::Draw{binding,target,indices,vertices,..}=w{
                 let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
+                let v=vertices.unwrap_or(v);
                 let input=&staged[v.resource.slot].bytes[v.offset..v.offset+v.len];
                 use crate::software_gpu::depth::{Vertex,Program,valid,raster};
                 if rgb>0xffffff{return false;}
                 let program=Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
                 let mut pixels=[0u32;1024];let mut depth=[u16::MAX;1024];
+                if staged[target.slot].texture{for (p,b) in pixels.iter_mut().zip(staged[target.slot].bytes.chunks_exact(4)){*p=u32::from_le_bytes(b.try_into().unwrap());}}
                 let mut ids=[0usize,1,2,0,0,0];let mut count=3;
                 if let Some(index)=indices{
                     let raw=&staged[index.resource.slot].bytes[index.offset..index.offset+index.len];
@@ -203,7 +214,8 @@ impl Objects{
                     if !valid(vertices){return false;}
                     raster(&mut pixels,&mut depth,vertices,program);
                 }
-                for (out,pixel) in staged[target.slot].bytes.chunks_exact_mut(4).zip(pixels){out.copy_from_slice(&pixel.to_le_bytes());}
+                let texture=staged[target.slot].texture;
+                for (j,(out,pixel)) in staged[target.slot].bytes.chunks_exact_mut(4).zip(pixels).enumerate(){let p=if texture&&depth[j]!=u16::MAX{pixel|0xff000000}else{pixel};out.copy_from_slice(&p.to_le_bytes());}
             }
             if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
                 let (a,b)=staged.split_at_mut(1);
@@ -211,6 +223,7 @@ impl Objects{
                 target.bytes[dst_offset..dst_offset+len].copy_from_slice(&source.bytes[src_offset..src_offset+len]);
             }
         }
+        for i in 0..2{if staged[i].texture{staged[i].state=states[i];}}
         self.buffers=staged;true
     }
     pub fn call(&mut self,mem:&mut impl UserMemory,op:u64,args:[u64;5])->u64{
@@ -243,7 +256,7 @@ impl Objects{
                     self.refs[0]-=1;
                     if i==1{self.value=0;}
                     if let Some(slot)=Self::slot(i){self.buffers[slot].bytes.fill(0);self.buffers[slot].size=0;}
-                    if i==6{self.descriptors=0;self.views=[None;8];}
+                    if i==6{self.descriptors=0;self.views=[None;8];self.rtvs=[None;8];}
                     if i==8{self.root=None;}
                     if i==4{
                         self.open=false;self.poisoned=false;self.list_epoch=0;self.reset_work();
@@ -346,15 +359,18 @@ impl Objects{
                 if !mem.copy_in(b,&mut h)||!mem.copy_in(c,&mut desc){return POINTER;}
                 let word=|p:usize|u32::from_le_bytes(desc[p..p+4].try_into().unwrap());
                 let wide=|p:usize|u64::from_le_bytes(desc[p..p+8].try_into().unwrap());
-                let n=wide(16);
-                if h!=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0]
-                    ||word(0)!=1||!matches!(wide(8),0|65536)||!(1..=4096).contains(&n)
-                    ||word(24)!=1||word(28)!=0x10001||word(32)!=0||word(36)!=1||word(40)!=0||word(44)!=1||word(48)!=0{return INVALID;}
+                let texture=word(0)==3;
+                let n=if texture{4096}else{wide(16)};
+                if h!=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0]||!matches!(wide(8),0|65536)||word(28)!=0x10001||word(36)!=1||word(40)!=0{return INVALID;}
+                if texture{
+                    // 32x32, single mip/array/sample, RGBA8_UNORM, UNKNOWN layout, ALLOW_RENDER_TARGET.
+                    if wide(16)!=32||word(24)!=32||word(32)!=28||word(44)!=0||word(48)!=1{return INVALID;}
+                }else if word(0)!=1||!(1..=4096).contains(&n)||word(24)!=1||word(32)!=0||word(44)!=1||word(48)!=0{return INVALID;}
                 let Some(index)=[5,7].into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
                 let slot=Self::slot(index).unwrap();
                 let Some(generation)=self.buffers[slot].generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,index,d,e);
-                if status==OK{self.buffers[slot]=Buffer{bytes:[0;4096],size:n as usize,generation};}status
+                if status==OK{self.buffers[slot]=Buffer{bytes:[0;4096],size:n as usize,generation,texture,state:COMMON};}status
             }
             130 if i==0=>{
                 let mut desc=[0;16];
@@ -362,12 +378,13 @@ impl Objects{
                 if self.removed{return REMOVED;}
                 if !mem.copy_in(b,&mut desc){return POINTER;}
                 let count=u32::from_le_bytes(desc[4..8].try_into().unwrap());
-                if desc[..4]!=[0;4]||desc[8..]!=[0;8]||!(1..=8).contains(&count){return INVALID;}
+                let kind=u32::from_le_bytes(desc[..4].try_into().unwrap());
+                if !matches!(kind,0|2)||desc[8..]!=[0;8]||!(1..=8).contains(&count){return INVALID;}
                 let Some(generation)=self.heap_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,6,c,d);
-                if status==OK{self.descriptors=count;self.heap_generation=generation;self.views=[None;8];}status
+                if status==OK{self.descriptors=count;self.heap_kind=kind;self.heap_generation=generation;self.views=[None;8];self.rtvs=[None;8];}status
             }
-            131 if i==0=>if b==0{32}else{0},
+            131 if i==0=>if matches!(b,0|2){32}else{0},
             132 if Self::slot(i).is_some()=>{
                 let heap=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0];
                 if (b!=0&&!mem.validate(b,20,true))||(c!=0&&!mem.validate(c,4,true)){return POINTER;}
@@ -382,6 +399,7 @@ impl Objects{
                 let Some(end)=offset.checked_add(n)else{return INVALID;};
                 if n==0||end>buffer.size{return INVALID;}
                 if op==133{
+                    if buffer.texture{return INVALID;}
                     let mut tmp=[0;4096];
                     if !mem.copy_in(c,&mut tmp[..n]){return POINTER;}
                     buffer.bytes[offset..end].copy_from_slice(&tmp[..n]);
@@ -423,11 +441,12 @@ impl Objects{
                 }
                 self.record(Work::Copy{dst,src,dst_offset:c as usize,src_offset:src_offset as usize,len:len as usize})
             }
-            138 if Self::slot(i).is_some()=>self.va(Self::slot(i).unwrap()),
+            138 if Self::slot(i).is_some()=>{let slot=Self::slot(i).unwrap();if self.buffers[slot].texture{0}else{self.va(slot)}},
             139 if i==6=>self.heap_base(),
             // CreateConstantBufferView: consume the 16-byte public descriptor.
             140 if i==0=>{
                 if self.removed{return REMOVED;}
+                if self.heap_kind!=0{self.removed=true;return INVALID;}
                 let mut raw=[0;16];
                 if !mem.copy_in(b,&mut raw){self.removed=true;return POINTER;}
                 let address=u64::from_le_bytes(raw[..8].try_into().unwrap());
@@ -440,7 +459,7 @@ impl Objects{
             141 if i==0=>{
                 if self.removed{return REMOVED;}
                 let (Some(dst),Some(src))=(self.descriptor_slot(c),self.descriptor_slot(d))else{self.removed=true;return INVALID;};
-                if e!=0||b==0||b>8{self.removed=true;return INVALID;}
+                if self.heap_kind!=0||e!=0||b==0||b>8{self.removed=true;return INVALID;}
                 let n=b as usize;
                 if dst+n>self.descriptors as usize||src+n>self.descriptors as usize||dst<src+n&&src<dst+n{
                     self.removed=true;return INVALID;
@@ -513,14 +532,14 @@ impl Objects{
             151 if i==4=>{
                 if !self.recordable(){return self.bind_error();}
                 let Some(target)=self.resource(b)else{return self.bind_error();};
-                if self.buffers[target.slot].size!=4096{return self.bind_error();}
+                if self.buffers[target.slot].size!=4096||self.buffers[target.slot].texture{return self.bind_error();}
                 self.target=Some(target);OK
             }
             152 if i==4=>{
                 let Some(target)=self.target else{return self.bind_error();};
                 if !self.recordable()||self.topology!=4||[b,c,d,e]!=[3,1,0,0]
                     ||!self.draw_valid(self.binding,self.pipeline_bound,target){return self.bind_error();}
-                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:None})
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:None,vertices:self.vertex_view})
             }
             // IASetIndexBuffer: published 16-byte view, R16_UINT only.
             153 if i==4=>{
@@ -546,7 +565,47 @@ impl Objects{
                 let len=b as usize*2;
                 if start.checked_add(len).is_none_or(|end|end>view.len){return self.bind_error();}
                 let indices=View{resource:view.resource,offset:view.offset+start,len};
-                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:Some(indices)})
+                self.record(Work::Draw{binding:self.binding,pipeline:self.pipeline_bound,target,indices:Some(indices),vertices:self.vertex_view})
+            }
+            // Default RTV only, from a live RGBA8 texture to an RTV heap.
+            155 if i==0=>{
+                if self.removed{return REMOVED;}
+                let Some(target)=self.resource(b)else{self.removed=true;return INVALID;};
+                let Some(slot)=self.descriptor_slot(d)else{self.removed=true;return INVALID;};
+                if self.heap_kind!=2||c!=0||!self.buffers[target.slot].texture{self.removed=true;return INVALID;}
+                self.rtvs[slot]=Some(target);OK
+            }
+            // OMSetRenderTargets: one handle, no depth/stencil view.
+            156 if i==4=>{
+                if !self.recordable()||b!=1||d>1||e!=0{return self.bind_error();}
+                let mut h=[0;8];if !mem.copy_in(c,&mut h){return self.bind_error();}
+                let Some(target)=self.rtv(u64::from_le_bytes(h))else{return self.bind_error();};
+                self.target=Some(target);OK
+            }
+            // Whole-view clear. Exact 0/1 float channels, alpha must be 1;
+            // decode IEEE bits without enabling floating-point kernel state.
+            157 if i==4=>{
+                if !self.recordable()||d!=0||e!=0{return self.bind_error();}
+                let Some(target)=self.rtv(b)else{return self.bind_error();};
+                let mut raw=[0;16];if !mem.copy_in(c,&mut raw){return self.bind_error();}
+                let mut color=0xff000000u32;
+                for (j,channel) in raw.chunks_exact(4).enumerate(){
+                    let bits=u32::from_le_bytes(channel.try_into().unwrap());
+                    if bits==0x3f800000{if j<3{color|=255<<(8*j);}}
+                    else if bits!=0||j==3{return self.bind_error();}
+                }
+                self.record(Work::Clear{target,color})
+            }
+            // IASetVertexBuffers: slot zero, one tightly packed private vertex view.
+            158 if i==4=>{
+                if !self.recordable()||b!=0||c!=1{return self.bind_error();}
+                let mut raw=[0;16];if !mem.copy_in(d,&mut raw){return self.bind_error();}
+                let va=u64::from_le_bytes(raw[..8].try_into().unwrap());
+                let len=u32::from_le_bytes(raw[8..12].try_into().unwrap())as usize;
+                let stride=u32::from_le_bytes(raw[12..].try_into().unwrap());
+                if stride!=4||va%4!=0||len%4!=0{return self.bind_error();}
+                let Some(view)=self.resolve_range(va,len)else{return self.bind_error();};
+                self.vertex_view=Some(view);OK
             }
             _=>NOT_IMPL,
         }
@@ -561,6 +620,23 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
+    #[test]fn texture_clear_draw_and_state_rollback(){
+        let mut d=Objects::new(48,56);
+        d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        d.buffers[1]=Buffer{size:4096,generation:1,texture:true,..Buffer::EMPTY};
+        d.buffers[0].bytes[256..268].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
+        let v=d.resolve_va(d.va(0),256).unwrap();let vertices=d.resolve_range(d.va(0)+256,12).unwrap();
+        let target=d.resource(104).unwrap();
+        let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
+        assert_eq!(d.record(Work::Barrier{resource:target,before:COMMON,after:RENDER_TARGET}),OK);
+        assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:Some(vertices)}),OK);
+        assert!(d.execute_work());assert_eq!(d.buffers[1].state,RENDER_TARGET);
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
+        let saved=d.buffers[1].bytes;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+    }
     #[test]fn indexed_draw_uses_indices_and_rejects_invalid_index(){
         let mut d=Objects::new(48,56);
         d.refs=[4,0,0,0,1,1,0,1,1,1];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
@@ -572,7 +648,7 @@ mod tests{
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let indices=d.resolve_range(d.va(0)+256,12).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:Some(indices)}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:Some(indices),vertices:None}),OK);
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (4..24).contains(&x)&&(4..24).contains(&y){0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;d.buffers[0].bytes[266]=64;
@@ -587,7 +663,7 @@ mod tests{
         d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
-        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None}),OK);
+        assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None}),OK);
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
         let saved=d.buffers[1].bytes;

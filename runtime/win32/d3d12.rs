@@ -248,6 +248,24 @@ draw_indexed:
     mov eax,154
     int 0x80
     ret
+create_rtv:
+    mov eax,155
+    int 0x80
+    ret
+set_render_targets:
+    mov r10,[rsp+40]
+    mov eax,156
+    int 0x80
+    ret
+clear_rtv:
+    mov r10,[rsp+40]
+    mov eax,157
+    int 0x80
+    ret
+set_vertex_buffers:
+    mov eax,158
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -294,7 +312,7 @@ device_table:
     .quad create_cbv
     .quad unsupported
     .quad unsupported
-    .quad unsupported
+    .quad create_rtv
     .quad unsupported
     .quad unsupported
     .quad unsupported
@@ -405,11 +423,11 @@ list_table:
     .quad unsupported_work
     .quad unsupported_work
     .quad set_index_buffer
+    .quad set_vertex_buffers
     .quad unsupported_work
+    .quad set_render_targets
     .quad unsupported_work
-    .quad unsupported_work
-    .quad unsupported_work
-    .quad unsupported_work
+    .quad clear_rtv
     .quad unsupported_work
     .quad unsupported_work
     .quad unsupported_work

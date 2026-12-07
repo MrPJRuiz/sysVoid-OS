@@ -128,6 +128,8 @@ def main():
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_d3dframes_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"d3dframes.exe"}',str(win32/'d3dframes.obj'),str(win32/'Kernel32.lib'),str(win32/'d3d12.lib')],check=True,cwd=ROOT)
     subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_d3dindexed.rs'),'-o',str(win32/'d3dindexed.obj')],check=True,cwd=ROOT)
     subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_d3dindexed_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"d3dindexed.exe"}',str(win32/'d3dindexed.obj'),str(win32/'Kernel32.lib'),str(win32/'d3d12.lib')],check=True,cwd=ROOT)
+    subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_d3drtv.rs'),'-o',str(win32/'d3drtv.obj')],check=True,cwd=ROOT)
+    subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_d3drtv_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/"d3drtv.exe"}',str(win32/'d3drtv.obj'),str(win32/'Kernel32.lib'),str(win32/'d3d12.lib')],check=True,cwd=ROOT)
     probes = {
         'invalid': '    ud2',
         'divide': '    xor edx, edx\n    mov eax, 1\n    xor ecx, ecx\n    div ecx\n    ud2',
