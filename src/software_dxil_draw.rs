@@ -84,7 +84,7 @@ impl Device{
         if !state.valid(){return Err(Error::Invalid);}
         let mut color=self.resources[i].pixels;
         let mut depth=self.resources[i].depth;
-        raster(&mut color,&mut depth,pipeline,positions,state)?;
+        raster(&mut color,&mut depth,pipeline,positions,state,false)?;
         self.resources[i].pixels=color;
         self.resources[i].depth=depth;
         self.completed=fence;Ok(())
@@ -107,7 +107,7 @@ fn sample(vertices:[Vertex;3],x:usize,y:usize)->Option<[i32;3]>{
     }
     Some(weights)
 }
-fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState)->Result<()>{
+fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,rgba_target:bool)->Result<()>{
     let v=state.viewport;let sc=state.scissor;
     let mut vertices=[Vertex{x:0,y:0};3];
     let mut depths=[0.0f32;3];
@@ -134,11 +134,18 @@ fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,pos
             if state.depth.is_some_and(|d|!d.compare.accepts(encoded,depth[index])){continue;}
             let rgba=pipeline.pixel.run([x as f32+0.5,y as f32+0.5,z,1.0]).map_err(|_|Error::Invalid)?
                 .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
-            scratch[index]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],0]);
+            scratch[index]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],if rgba_target{rgba[3]}else{0}]);
             if state.depth.is_some_and(|d|d.write){depth[index]=encoded;}
         }
     }}
     Ok(())
+}
+/// Atomic RGBA8 bridge for an already validated, supervisor-owned texture.
+pub(crate) fn raster_rgba(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
+    let mut color=*pixels;
+    let mut unused_depth=[u16::MAX;PIXELS];
+    raster(&mut color,&mut unused_depth,pipeline,positions,DrawState::DEFAULT,true)?;
+    *pixels=color;Ok(())
 }
 fn coverage_qualification()->bool{
     let a=Vertex{x:0,y:0};let b=Vertex{x:16,y:0};
