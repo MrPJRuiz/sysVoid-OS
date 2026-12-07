@@ -52,11 +52,17 @@ pub enum Command{
 }
 #[derive(Clone,Copy)]
 struct Chain{images:[Handle;2],back:usize,front:Option<usize>}
-pub struct Device{owner:u32,resources:[Resource;SLOTS],completed:u64,chain:Option<Chain>}
+pub struct Device{owner:u32,resources:[Resource;SLOTS],completed:u64,chain:Option<Chain>,
+    #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+    dxil_pipelines:dxil_draw::PipelineSlots,
+}
 impl Device{
     pub fn new(owner:u32)->Result<Self>{
         if owner==0{return Err(Error::Invalid);}
-        Ok(Self{owner,resources:[Resource::EMPTY;SLOTS],completed:0,chain:None})
+        Ok(Self{owner,resources:[Resource::EMPTY;SLOTS],completed:0,chain:None,
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            dxil_pipelines:dxil_draw::PipelineSlots::new(),
+        })
     }
     fn token(&self,i:usize)->Handle{
         Handle((u64::from(self.owner)<<32)|(u64::from(self.resources[i].generation)<<8)|(i as u64+1))
@@ -104,8 +110,15 @@ impl Device{
         self.release(c.images[0])?;self.release(c.images[1])?;Ok(())
     }
     pub fn completed(&self)->u64{self.completed}
-    pub fn clear(&mut self){self.chain=None;for r in &mut self.resources{r.pixels.fill(0);r.depth.fill(u16::MAX);r.state=None;}}
-    pub fn empty(&self)->bool{self.resources.iter().all(|r|r.state.is_none())}
+    pub fn clear(&mut self){self.chain=None;for r in &mut self.resources{r.pixels.fill(0);r.depth.fill(u16::MAX);r.state=None;}
+        #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+        self.dxil_pipelines.clear();
+    }
+    pub fn empty(&self)->bool{
+        #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+        if !self.dxil_pipelines.empty(){return false;}
+        self.resources.iter().all(|r|r.state.is_none())
+    }
     pub fn present(&self,h:Handle)->Result<&[u32;PIXELS]>{
         let i=self.index(h)?;
         if self.resources[i].state!=Some(State::Present){return Err(Error::State);}
