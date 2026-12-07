@@ -8,11 +8,14 @@ pub const MAX_LANES:usize=4;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Unsupported,Shape,Reference,Budget,Arguments}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Op{Add,Sub,Mul,And,Or,Xor}
+enum Op{Add,Sub,Mul,And,Or,Xor,Extract,Insert(usize)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Shape{pub width:u32,pub float:bool,pub lanes:usize}
+impl Shape{fn scalar(self)->Self{Self{lanes:1,..self}}fn mask(self)->u64{if self.width==64{u64::MAX}else{(1u64<<self.width)-1}}fn valid(self,v:u64)->bool{v&!self.mask()==0&&(!self.float||f32::from_bits(v as u32).is_finite())}}
 #[derive(Clone,Copy)]
 struct Instruction{op:Op,left:usize,right:usize}
 const EMPTY:Instruction=Instruction{op:Op::Add,left:0,right:0};
-pub struct Program{width:u32,float:bool,lanes:usize,args:usize,constants:[u64;VALUES],constant_count:usize,ops:[Instruction;OPS],count:usize,result:usize}
+pub struct Program{width:u32,float:bool,lanes:usize,args:usize,constants:[u64;VALUES],constant_count:usize,shapes:[Option<Shape>;VALUES],ops:[Instruction;OPS],count:usize,result:usize}
 impl Program{
     pub fn width(&self)->u32{self.width}
     pub fn is_float(&self)->bool{self.float}
@@ -20,43 +23,69 @@ impl Program{
     pub fn constants(&self)->usize{self.constant_count}
     pub fn arguments(&self)->usize{self.args}
     pub fn instructions(&self)->usize{self.count}
+    fn return_shape(&self)->Shape{Shape{width:self.width,float:self.float,lanes:self.lanes}}
+    fn shape(&self,id:usize)->Option<Shape>{
+        self.shapes.get(id).copied().flatten().or_else(||(id>0&&id<=self.args).then(||self.return_shape()))
+    }
+    pub fn argument_shape(&self,arg:usize)->Option<Shape>{if arg<self.args{self.shape(arg+1)}else{None}}
     pub fn run(&self,args:&[u64])->Result<u64,Error>{
         if self.lanes!=1{return Err(Error::Arguments);}
-        self.run_lane(args)
+        Ok(self.run_flat(args)?[0])
     }
-    /// Arguments are flattened by argument, then by lane. No partial output
-    /// is returned if any lane fails validation or produces a nonfinite value.
     pub fn run_vector(&self,args:&[u64])->Result<[u64;MAX_LANES],Error>{
-        if self.lanes<2||args.len()!=self.args*self.lanes{return Err(Error::Arguments);}
-        let mut result=[0;MAX_LANES];let mut lane_args=[0;16];
-        for lane in 0..self.lanes{
-            for arg in 0..self.args{lane_args[arg]=args[arg*self.lanes+lane];}
-            result[lane]=self.run_lane(&lane_args[..self.args])?;
-        }
-        Ok(result)
+        if self.lanes<2{return Err(Error::Arguments);}
+        self.run_flat(args)
     }
-    fn run_lane(&self,args:&[u64])->Result<u64,Error>{
-        if args.len()!=self.args{return Err(Error::Arguments);}
-        let mask=if self.width==64{u64::MAX}else{(1u64<<self.width)-1};
-        let mut values=[0u64;VALUES];for (v,&a) in values[1..1+self.args].iter_mut().zip(args){
-            if a&!mask!=0||self.float&&!f32::from_bits(a as u32).is_finite(){return Err(Error::Arguments);}*v=a;
+    fn run_flat(&self,args:&[u64])->Result<[u64;MAX_LANES],Error>{
+        let mut values=[[0u64;MAX_LANES];VALUES];let mut offset=0;
+        for arg in 0..self.args{
+            let shape=self.argument_shape(arg).ok_or(Error::Shape)?;
+            let end=offset+shape.lanes;let input=args.get(offset..end).ok_or(Error::Arguments)?;
+            if input.iter().any(|&v|!shape.valid(v)){return Err(Error::Arguments);}
+            values[1+arg][..shape.lanes].copy_from_slice(input);offset=end;
         }
+        if offset!=args.len(){return Err(Error::Arguments);}
         let base=1+self.args+self.constant_count;
-        values[1+self.args..base].copy_from_slice(&self.constants[..self.constant_count]);
+        for i in 0..self.constant_count{
+            let shape=self.shape(1+self.args+i).ok_or(Error::Shape)?;
+            values[1+self.args+i][..shape.lanes].fill(self.constants[i]);
+        }
         for (i,inst) in self.ops[..self.count].iter().enumerate(){
-            let a=values[inst.left];let b=values[inst.right];
-            values[base+i]=if self.float{
-                let a=f32::from_bits(a as u32);let b=f32::from_bits(b as u32);
-                let v=match inst.op{Op::Add=>a+b,Op::Sub=>a-b,Op::Mul=>a*b,_=>return Err(Error::Unsupported)};
-                if !v.is_finite(){return Err(Error::Unsupported);}u64::from(v.to_bits())
-            }else{(match inst.op{Op::Add=>a.wrapping_add(b),Op::Sub=>a.wrapping_sub(b),Op::Mul=>a.wrapping_mul(b),Op::And=>a&b,Op::Or=>a|b,Op::Xor=>a^b})&mask};
+            let shape=self.shape(base+i).ok_or(Error::Shape)?;
+            let a=values[inst.left];let b=values[inst.right];let mut result=[0;MAX_LANES];
+            match inst.op{
+                Op::Extract=>{
+                    let n=usize::try_from(b[0]).map_err(|_|Error::Arguments)?;
+                    if n>=self.shape(inst.left).ok_or(Error::Shape)?.lanes{return Err(Error::Arguments);}
+                    result[0]=a[n];
+                },
+                Op::Insert(index)=>{
+                    let n=usize::try_from(values[index][0]).map_err(|_|Error::Arguments)?;
+                    if n>=shape.lanes{return Err(Error::Arguments);}
+                    result=a;result[n]=b[0];
+                },
+                op=>for lane in 0..shape.lanes{
+                    let a=a[lane];let b=b[lane];
+                    result[lane]=if shape.float{
+                        let a=f32::from_bits(a as u32);let b=f32::from_bits(b as u32);
+                        let v=match op{Op::Add=>a+b,Op::Sub=>a-b,Op::Mul=>a*b,_=>return Err(Error::Unsupported)};
+                        if !v.is_finite(){return Err(Error::Unsupported);}u64::from(v.to_bits())
+                    }else{(match op{Op::Add=>a.wrapping_add(b),Op::Sub=>a.wrapping_sub(b),Op::Mul=>a.wrapping_mul(b),Op::And=>a&b,Op::Or=>a|b,Op::Xor=>a^b,_=>return Err(Error::Unsupported)})&shape.mask()};
+                }
+            }
+            values[base+i]=result;
         }
         Ok(values[self.result])
     }
 }
-struct State{p:Program,version:Option<u64>,function:bool,body:bool,entered:bool,blocks:bool,returned:bool,type_id:u16,const_active:bool,const_typed:bool,const_seen:bool}
+struct State{p:Program,version:Option<u64>,function:bool,body:bool,entered:bool,blocks:bool,returned:bool,type_id:u16,const_active:bool,const_typed:bool,const_seen:bool,types:[Option<Shape>;512],constant_shape:Option<Shape>}
 impl State{
-    fn new(width:u32,args:usize)->Self{Self{p:Program{width,float:false,lanes:1,args,constants:[0;VALUES],constant_count:0,ops:[EMPTY;OPS],count:0,result:0},version:None,function:false,body:false,entered:false,blocks:false,returned:false,type_id:0,const_active:false,const_typed:false,const_seen:false}}
+    fn new(width:u32,args:usize)->Self{Self{p:Program{width,float:false,lanes:1,args,constants:[0;VALUES],constant_count:0,shapes:[None;VALUES],ops:[EMPTY;OPS],count:0,result:0},version:None,function:false,body:false,entered:false,blocks:false,returned:false,type_id:0,const_active:false,const_typed:false,const_seen:false,types:[None;512],constant_shape:None}}
+    fn emit(&mut self,inst:Instruction,shape:Shape)->Result<(),Error>{
+        let next=1+self.p.args+self.p.constant_count+self.p.count;
+        if self.p.count==OPS||next>=VALUES{return Err(Error::Budget);}
+        self.p.shapes[next]=Some(shape);self.p.ops[self.p.count]=inst;self.p.count+=1;Ok(())
+    }
     fn value(&self,delta:u64)->Result<usize,Error>{
         let next=1+self.p.args+self.p.constant_count+self.p.count;
         let id=next.checked_sub(usize::try_from(delta).map_err(|_|Error::Reference)?).ok_or(Error::Reference)?;
@@ -91,17 +120,21 @@ impl State{
                     }
                 }else if r.block==11{
                     if !self.const_active||r.blob.is_some(){return Err(Error::Shape);}
-                    if let (1,[id])=(r.code,r.operands){if *id!=u64::from(self.type_id){return Err(Error::Unsupported);}self.const_typed=true;return Ok(());}
+                    if let (1,[id])=(r.code,r.operands){
+                        self.constant_shape=self.types.get(usize::try_from(*id).map_err(|_|Error::Reference)?).copied().flatten().or_else(||(*id==u64::from(self.type_id)).then(||self.p.return_shape()));
+                        if self.constant_shape.is_none(){return Err(Error::Unsupported);}self.const_typed=true;return Ok(());
+                    }
                     if !self.const_typed||1+self.p.args+self.p.constant_count>=VALUES{return Err(Error::Budget);}
                     // Vector constants are deliberately limited to whole-vector zero.
-                    if self.p.lanes!=1&&(r.code!=2||!r.operands.is_empty()){return Err(Error::Unsupported);}
-                    let value=match (r.code,r.operands,self.p.float){
+                    let shape=self.constant_shape.ok_or(Error::Shape)?;
+                    if shape.lanes!=1&&(r.code!=2||!r.operands.is_empty()){return Err(Error::Unsupported);}
+                    let value=match (r.code,r.operands,shape.float){
                         (2,[],_)=>0,
-                        (4,[v],false)=>{let n=if *v==1{i64::MIN}else if v&1!=0{-((*v>>1)as i64)}else{(*v>>1)as i64};if self.p.width<64{let bound=1i64<<(self.p.width-1);if n< -bound||n>=bound{return Err(Error::Unsupported);}(n as u64)&((1u64<<self.p.width)-1)}else{n as u64}},
+                        (4,[v],false)=>{let n=if *v==1{i64::MIN}else if v&1!=0{-((*v>>1)as i64)}else{(*v>>1)as i64};if shape.width<64{let bound=1i64<<(shape.width-1);if n< -bound||n>=bound{return Err(Error::Unsupported);}(n as u64)&((1u64<<shape.width)-1)}else{n as u64}},
                         (6,[v],true) if *v<=u32::MAX as u64&&f32::from_bits(*v as u32).is_finite()=>*v,
                         _=>return Err(Error::Unsupported)
                     };
-                    self.p.constants[self.p.constant_count]=value;self.p.constant_count+=1;
+                    self.p.shapes[1+self.p.args+self.p.constant_count]=Some(shape);self.p.constants[self.p.constant_count]=value;self.p.constant_count+=1;
                 }else if r.block==12{
                     if !self.body||self.returned||self.const_active||r.blob.is_some(){return Err(Error::Shape);}
                     match (r.code,r.operands){
@@ -109,11 +142,27 @@ impl State{
                         (2,[a,b,op]) if self.blocks=>{
                             if self.p.count==OPS||1+self.p.args+self.p.constant_count+self.p.count>=VALUES{return Err(Error::Budget);}
                             let op=match op{0=>Op::Add,1=>Op::Sub,2=>Op::Mul,10=>Op::And,11=>Op::Or,12=>Op::Xor,_=>return Err(Error::Unsupported)};
-                            if self.p.float&&!matches!(op,Op::Add|Op::Sub|Op::Mul){return Err(Error::Unsupported);}
                             let left=self.value(*a)?;let right=self.value(*b)?;
-                            self.p.ops[self.p.count]=Instruction{op,left,right};self.p.count+=1;
+                            let shape=self.p.shape(left).ok_or(Error::Shape)?;
+                            if self.p.shape(right)!=Some(shape)||shape.float&&!matches!(op,Op::Add|Op::Sub|Op::Mul){return Err(Error::Unsupported);}
+                            self.emit(Instruction{op,left,right},shape)?;
                         },
-                        (10,[a]) if self.blocks=>{self.p.result=self.value(*a)?;self.returned=true;},
+                        (6,[a,b]) if self.blocks=>{
+                            let left=self.value(*a)?;let right=self.value(*b)?;
+                            let shape=self.p.shape(left).ok_or(Error::Shape)?;let index=self.p.shape(right).ok_or(Error::Shape)?;
+                            if shape.lanes<2||index.float||index.lanes!=1{return Err(Error::Unsupported);}
+                            self.emit(Instruction{op:Op::Extract,left,right},shape.scalar())?;
+                        },
+                        (7,[a,b,c]) if self.blocks=>{
+                            let left=self.value(*a)?;let right=self.value(*b)?;let idx=self.value(*c)?;
+                            let shape=self.p.shape(left).ok_or(Error::Shape)?;let index=self.p.shape(idx).ok_or(Error::Shape)?;
+                            if shape.lanes<2||self.p.shape(right)!=Some(shape.scalar())||index.float||index.lanes!=1{return Err(Error::Unsupported);}
+                            self.emit(Instruction{op:Op::Insert(idx),left,right},shape)?;
+                        },
+                        (10,[a]) if self.blocks=>{
+                            let id=self.value(*a)?;if self.p.shape(id)!=Some(self.p.return_shape()){return Err(Error::Shape);}
+                            self.p.result=id;self.returned=true;
+                        },
                         _=>return Err(Error::Unsupported)
                     }
                 }
@@ -134,17 +183,23 @@ pub fn compile(bytes:&[u8])->Result<Program,Error>{
     let sig=table.signature(*f).ok_or(Error::Shape)?;
     if sig.kind!=(Kind::Function{variadic:false}){return Err(Error::Unsupported);}
     let (&ret,args)=sig.references().split_first().ok_or(Error::Shape)?;
-    let ty=table.get(ret).ok_or(Error::Shape)?;
-    let (kind,lanes)=match ty.kind{
-        Kind::Vector{lanes,scalable:false} if (2..=MAX_LANES as u32).contains(&lanes)=>{
-            let [element]=ty.references()else{return Err(Error::Shape);};
-            (table.get(*element).ok_or(Error::Shape)?.kind,lanes as usize)
-        },
-        kind=>(kind,1)
+    let shape_for=|id:u16|->Option<Shape>{
+        let ty=table.get(id)?;
+        let (kind,lanes)=match ty.kind{
+            Kind::Vector{lanes,scalable:false} if (2..=MAX_LANES as u32).contains(&lanes)=>{
+                let [element]=ty.references()else{return None;};(table.get(*element)?.kind,lanes as usize)
+            },
+            kind=>(kind,1)
+        };
+        let (width,float)=match kind{Kind::Integer(w) if matches!(w,8|16|32|64)=>(w,false),Kind::Float(32)=>(32,true),_=>return None};
+        Some(Shape{width,float,lanes})
     };
-    let (width,float)=match kind{Kind::Integer(w) if matches!(w,8|16|32|64)=>(w,false),Kind::Float(32)=>(32,true),_=>return Err(Error::Unsupported)};
-    if args.is_empty()||args.len()>16||args.iter().any(|&a|a!=ret){return Err(Error::Unsupported);}
-    let mut state=State::new(width,args.len());state.type_id=ret;state.p.float=float;state.p.lanes=lanes;let mut failure=None;
+    let result=shape_for(ret).ok_or(Error::Unsupported)?;
+    if args.is_empty()||args.len()>16{return Err(Error::Unsupported);}
+    let mut state=State::new(result.width,args.len());state.type_id=ret;state.p.float=result.float;state.p.lanes=result.lanes;
+    for id in 0..table.types().len(){state.types[id]=shape_for(id as u16);}
+    for (i,&arg) in args.iter().enumerate(){state.p.shapes[i+1]=Some(shape_for(arg).ok_or(Error::Unsupported)?);}
+    let mut failure=None;
     shader_bitstream::inspect_events(bytes,|e|{if failure.is_none(){failure=state.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=failure{return Err(e);}state.finish()
 }
