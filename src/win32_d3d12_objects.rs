@@ -107,7 +107,7 @@ impl BackingStore{
     }
     fn snapshot(&mut self,source:&Self){
         self.clear();self.slots=source.slots;
-        for span in self.slots.into_iter().flatten(){let range=span.range();self.bytes[range.clone()].copy_from_slice(&source[range]);}
+        for span in self.slots.into_iter().flatten(){let range=span.range();self.bytes[range.clone()].copy_from_slice(&source.bytes[range]);}
     }
     fn clear(&mut self){for slot in 0..RESOURCE_SLOTS{self.release(slot);}}
 }
@@ -637,7 +637,7 @@ impl Objects{
         }
         true})();
         if result{
-            core::mem::swap(&mut self.storage,&mut self.scratch);
+            self.storage.snapshot(&self.scratch);
             for i in 0..RESOURCE_SLOTS{if self.buffers[i].texture{self.buffers[i].state=states[i];}}
             self.depth=staged_depth;self.depth_state=depth_state;self.depth_initialized=initialized;self.stencil=staged_stencil;self.stencil_initialized=stencil_initialized;
         }
