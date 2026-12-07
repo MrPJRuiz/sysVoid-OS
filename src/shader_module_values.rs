@@ -110,6 +110,34 @@ impl<'a> State<'a>{
         if self.types.get(ty).unwrap().kind!=Kind::Integer(32){return Err(Error::Type);}
         match self.value(id)?{Value::Integer{ty:t,bits} if t==ty=>Ok(bits),_=>Err(Error::Type)}
     }
+    fn typed_integer(&self,v:shader_metadata::TypedValue,width:u32)->Result<u64,Error>{
+        let ty=self.type_id(v.ty)?;
+        if self.types.get(ty).ok_or(Error::Type)?.kind!=Kind::Integer(width){return Err(Error::Type);}
+        match self.value(v.value)?{Value::Integer{ty:t,bits} if t==ty=>Ok(bits),_=>Err(Error::Type)}
+    }
+    fn validate_signatures(&self,rows:&[shader_metadata::SignatureRow;2],sig:&crate::shader_signature::StageSignatures<'_>)->Result<(),Error>{
+        sig.simple_float4().map_err(|_|Error::Unsupported)?;
+        let [input]=sig.input.elements()else{return Err(Error::Unsupported);};
+        let [output]=sig.output.elements()else{return Err(Error::Unsupported);};
+        for (i,(row,element)) in rows.iter().zip([input,output]).enumerate(){
+            let [id,component,semantic_ref,index,interp,height,width,start,col]=row.fields;
+            let semantic=match element.system{0=>0,1=>3,64=>16,_=>return Err(Error::Unsupported)};
+            let interpolation=match (sig.stage,i,element.system){(1,0,0)=>0,(1,1,1)|(0,0,1)=>4,(0,0,0)=>2,(0,1,64)=>0,_=>return Err(Error::Unsupported)};
+            if element.register!=0||element.index!=0||element.mask!=15||
+                !row.name().eq_ignore_ascii_case(element.name)||
+                self.typed_integer(id,32)?!=0||self.typed_integer(component,8)?!=9||
+                self.typed_integer(semantic_ref,8)?!=semantic||
+                self.typed_integer(index,32)?!=0||self.typed_integer(interp,8)?!=interpolation||
+                self.typed_integer(height,32)?!=1||self.typed_integer(width,8)?!=4||
+                self.typed_integer(start,32)?!=0||self.typed_integer(col,8)?!=0{
+                return Err(Error::Entry);
+            }
+            if let Some([tag,value])=row.extension{
+                if self.typed_integer(tag,32)?!=3||self.typed_integer(value,32)?!=15{return Err(Error::Unsupported);}
+            }
+        }
+        Ok(())
+    }
     fn intrinsic(&self,name:&[u8],returns:Kind,arguments:&[Kind])->Result<u64,Error>{
         let id=self.symbols[..self.count].iter().position(|s|s.len!=0&&&s.bytes[..s.len]==name).ok_or(Error::Reference)?;
         let Value::Function{signature,declaration:true,cc:0}=self.values[id] else{return Err(Error::Entry);};
@@ -326,13 +354,15 @@ impl<'a,'t> Body<'a,'t>{
         Ok(IoProgram{outputs:self.outputs,ops:self.ops,count:self.op_count})
     }
 }
-pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<IoProgram,Error>{
+pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
     if major!=6||minor!=0{return Err(Error::Unsupported);}
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let mut state=State::new(&types);let mut error=None;
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     state.finish(m,major,minor)?;
+    let rows=shader_metadata::inspect_signatures(bytes,m.stage).map_err(|_|Error::Entry)?;
+    state.validate_signatures(&rows,sig)?;
     let io=state.stage_io()?;
     if let Some(p)=m.precise{if state.integer32(p.value,p.ty)?!=1{return Err(Error::Unsupported);}}
     let mut body=Body::new(&mut state,io,m.precise);
