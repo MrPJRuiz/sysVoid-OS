@@ -14,6 +14,7 @@ pub enum Error{Magic,Length,Bounds,Overflow,Width,Depth,Block,Abbrev,Record,Budg
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct Stats{pub blocks:usize,pub records:usize,pub operands:usize,pub abbreviations:usize,pub modules:usize}
 pub struct Record<'a>{pub block:u32,pub code:u64,pub operands:&'a[u64],pub blob:Option<&'a[u8]>}
+pub enum Event<'a>{Enter{block:u32,parent:Option<u32>},Record(Record<'a>),Exit{block:u32}}
 struct Bits<'a>{bytes:&'a[u8],pos:usize,end:usize}
 impl<'a> Bits<'a>{
     fn fixed(&mut self,n:u32)->Result<u64,Error>{
@@ -98,7 +99,7 @@ struct Decoder{
 }
 impl Decoder{
     fn new()->Self{Self{global:[EMPTY_GLOBAL;MAX_GLOBAL],globals:0,values:[0;MAX_VALUES],stats:Stats::default()}}
-    fn block(&mut self,bits:&mut Bits<'_>,id:Option<u32>,width:u32,depth:usize,visit:&mut impl FnMut(Record<'_>))->Result<(),Error>{
+    fn block(&mut self,bits:&mut Bits<'_>,id:Option<u32>,width:u32,depth:usize,visit:&mut impl FnMut(Event<'_>))->Result<(),Error>{
         if depth>MAX_DEPTH{return Err(Error::Depth);}
         if !(2..=16).contains(&width){return Err(Error::Width);}
         let mut local=[EMPTY_ABBREV;MAX_ABBREVS];let mut count=0;
@@ -129,7 +130,9 @@ impl Decoder{
                     if self.stats.blocks>MAX_BLOCKS{return Err(Error::Budget);}
                     if child==8&&id.is_none(){self.stats.modules+=1;}
                     let parent_end=bits.end;bits.end=end;
+                    visit(Event::Enter{block:child,parent:id});
                     self.block(bits,Some(child),child_width,depth+1,visit)?;
+                    visit(Event::Exit{block:child});
                     if bits.pos!=end{return Err(Error::Block);}
                     bits.end=parent_end;
                 }
@@ -189,7 +192,7 @@ impl Decoder{
                         if n!=1||blob.is_some(){return Err(Error::Record);}
                         target=Some(as_u32(self.values[0])?);
                     }
-                    visit(Record{block,code,operands:&self.values[..n],blob});
+                    visit(Event::Record(Record{block,code,operands:&self.values[..n],blob}));
                 }
             }
         }
@@ -199,6 +202,9 @@ impl Decoder{
 /// Callers must discard tentative visitor output if decoding fails. No decoded
 /// record is executable; this layer interprets only bitstream syntax.
 pub fn inspect(bytes:&[u8],mut visit:impl FnMut(Record<'_>))->Result<Stats,Error>{
+    inspect_events(bytes,|event|if let Event::Record(record)=event{visit(record);})
+}
+pub fn inspect_events(bytes:&[u8],mut visit:impl FnMut(Event<'_>))->Result<Stats,Error>{
     if bytes.len()<4||bytes.len()>MAX_BYTES||bytes.len()%4!=0{return Err(Error::Length);}
     if &bytes[..4]!=b"BC\xc0\xde"{return Err(Error::Magic);}
     let mut bits=Bits{bytes,pos:32,end:bytes.len()*8};
