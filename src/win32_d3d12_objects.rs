@@ -1163,6 +1163,78 @@ mod tests{
         m.base.0[256..260].copy_from_slice(&state.to_le_bytes());m.base.0[272..280].copy_from_slice(&32u64.to_le_bytes());m.base.0[280..288].copy_from_slice(&128u64.to_le_bytes());
         d.call(m,170,[d.device,160,192,256,0])
     }
+    fn create_color_texture(d:&mut Objects,m:&mut MappedMemory,width:u32,height:u32,flags:u32)->u64{
+        m.base.0[32..48].copy_from_slice(&RESOURCE);
+        m.base.0[160..180].fill(0);
+        for at in [160,172,176]{m.base.0[at..at+4].copy_from_slice(&1u32.to_le_bytes());}
+        query_description(&mut m.base,width,height);
+        m.base.0[304..308].copy_from_slice(&flags.to_le_bytes());
+        d.call(m,129,[d.device,160,256,32,128])
+    }
+    #[test]fn variable_texture_construction_and_copy_only_contract(){
+        for (w,h,flags,expected) in [(1,1,0,OK),(13,7,0,OK),(32,32,0,OK),(32,32,1,OK),
+            (0,7,0,INVALID),(33,7,0,INVALID),(7,33,0,INVALID),(13,7,1,INVALID),(32,32,2,INVALID)]{
+            let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+            assert_eq!(create_color_texture(&mut d,&mut m,w,h,flags),expected);
+            if expected==OK{
+                let tex=d.resource(d.address(5)).unwrap();let p=d.texture_location(tex).unwrap();
+                assert_eq!((p.width,p.height,p.pitch),(w as u8,h as u8,w as usize*4));
+                assert_eq!(d.buffers[0].size,(w*h*4)as usize);
+                assert_eq!(d.buffers[0].rt_allowed,flags==1);
+                assert_eq!(d.call(&mut m,168,[d.address(5),0,0,128,0]),INVALID);
+                d.open=true;
+                assert_eq!(d.record(Work::Barrier{resource:tex,before:COMMON,after:RENDER_TARGET}),OK);
+                assert_eq!(d.execute_work(),flags==1);
+            }else{assert_eq!(d.refs[5],0);assert_eq!(&m.base.0[128..136],&[0;8]);}
+        }
+    }
+    #[test]fn variable_texture_mixed_pitch_chain_and_rollback(){
+        let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
+        assert_eq!(create_color_texture(&mut d,&mut m,13,7,0),OK);
+        assert_eq!(create_color_texture(&mut d,&mut m,9,5,0),OK);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,1,COMMON,8192),OK);
+        let a=d.resource(d.address(5)).unwrap();let b=d.resource(d.address(7)).unwrap();let buf=d.resource(d.address(12)).unwrap();
+        let ap=d.texture_location(a).unwrap();let bp=d.texture_location(b).unwrap();
+        let src=CopyLocation{resource:buf,offset:0,pitch:256,width:13,height:7,buffer:true};
+        let dst=CopyLocation{resource:buf,offset:4096,pitch:256,width:9,height:5,buffer:true};
+        d.buffers[2].bytes.fill(0x5a);
+        for y in 0..7{for x in 0..13{
+            let j=y*256+x*4;d.buffers[2].bytes[j..j+4].copy_from_slice(&[x as u8,y as u8,0x81,0xff]);
+        }}
+        let before=d.buffers[2].bytes;
+        let whole=Region::checked(0,0,13,7).unwrap();
+        let crop=Region::checked(3,2,12,7).unwrap();
+        let out=Region::checked(0,0,9,5).unwrap();
+        assert!(!d.texture_copy_valid(b,a,whole,0,0));
+        assert!(!d.texture_copy_valid(b,a,crop,1,0));
+        assert!(!d.buffer_texture_copy_valid(bp,src,whole,0,0));
+        d.open=true;
+        for w in [
+            Work::Barrier{resource:a,before:COMMON,after:COPY_DEST},
+            Work::BufferTextureCopy{dst:ap,src,region:whole,x:0,y:0},
+            Work::Barrier{resource:a,before:COPY_DEST,after:COPY_SOURCE},
+            Work::Barrier{resource:b,before:COMMON,after:COPY_DEST},
+            Work::TextureCopy{dst:b,src:a,region:crop,x:0,y:0},
+            Work::Barrier{resource:b,before:COPY_DEST,after:COPY_SOURCE},
+            Work::Barrier{resource:buf,before:COPY_SOURCE,after:COPY_DEST},
+            Work::BufferTextureCopy{dst,src:bp,region:out,x:0,y:0}
+        ]{assert_eq!(d.record(w),OK);}
+        // An invalid trailing state transition must roll back all three images.
+        assert_eq!(d.record(Work::Barrier{resource:b,before:COPY_SOURCE,after:RENDER_TARGET}),OK);
+        assert!(!d.execute_work());assert_eq!(d.buffers[2].bytes,before);
+        assert!(d.buffers[0].bytes.iter().chain(d.buffers[1].bytes.iter()).all(|&x|x==0));
+        d.count-=1;assert!(d.execute_work());
+        for y in 0..5{for x in 0..9{
+            let j=4096+y*256+x*4;
+            assert_eq!(&d.buffers[2].bytes[j..j+4],&[(x+3)as u8,(y+2)as u8,0x81,0xff]);
+        }}
+        for j in 0..8192{
+            if j>=4096&&(j-4096)/256<5&&(j-4096)%256<36{continue;}
+            assert_eq!(d.buffers[2].bytes[j],before[j]);
+        }
+        assert!(d.buffers[0].bytes[13*7*4..].iter().all(|&v|v==0));
+        assert!(d.buffers[1].bytes[9*5*4..].iter().all(|&v|v==0));
+    }
     #[test]fn full_texture_two_page_upload_and_readback(){
         let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
         assert_eq!(create_sized_heap_buffer(&mut d,&mut m,2,GENERIC_READ,8193),INVALID);
