@@ -249,6 +249,20 @@ sysvoid_SvCreateExperimentalPipeline:
     mov eax,148
     int 0x80
     ret
+// ID3D12Device::CreateRootSignature: single-node mask only.
+create_root_signature:
+    mov eax,edx
+    mov rdx,r8
+    mov r8,r9
+    mov r9,[rsp+40]
+    mov r10,[rsp+48]
+    test eax,eax
+    jz 2f
+    xor r8d,r8d
+2:
+    mov eax,176
+    int 0x80
+    ret
 create_graphics_pipeline:
     xor r10d,r10d
     mov eax,175
@@ -378,7 +392,7 @@ device_table:
     .quad unsupported
     .quad create_descriptor_heap
     .quad descriptor_increment
-    .quad unsupported
+    .quad create_root_signature
     .quad create_cbv
     .quad unsupported
     .quad unsupported
