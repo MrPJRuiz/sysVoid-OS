@@ -108,6 +108,7 @@ fn run()->Result<(),String>{
     if cbuffer{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for resource metadata".into());}
         let row=shader_metadata::inspect_cbuffer(program.payload,program.stage).map_err(|e|format!("DXIL constant-buffer metadata: {e:?}"))?;
+        shader_module_values::inspect_cbuffer_types(program.payload,&row).map_err(|e|format!("DXIL constant-buffer metadata: {e:?}"))?;
         println!("single_cbuffer_metadata=true");
         println!("name={:?} symbol_type={} symbol_value={}",core::str::from_utf8(&row.name[..row.len]).unwrap_or(""),row.symbol.ty,row.symbol.value);
         for (name,value) in ["resource_id","space","register","range","byte_size"].into_iter().zip(row.fields){
