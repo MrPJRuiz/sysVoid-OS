@@ -11,13 +11,47 @@ sysvoid_d3ddxil_entry:
     push r14
     push r15
     push rdi
-    sub rsp,512
-    lea rcx,[rip+device_iid]
-    lea rdx,[rsp+64]
-    call qword ptr [rip+__imp_SvCreateExperimentalD3D12Device]
-    cmp eax,0
+    sub rsp,1536
+    // Public device ABI is enabled ONLY for this dedicated qualification pair.
+    xor ecx,ecx
+    mov edx,0xc000
+    lea r8,[rip+device_iid]
+    lea r9,[rsp+64]
+    mov qword ptr [rsp+64],123
+    call qword ptr [rip+__imp_D3D12CreateDevice]
+    cmp eax,0x887a0004
     jne fail
+    cmp qword ptr [rsp+64],0
+    jne fail
+    xor ecx,ecx
+    mov edx,0xb000
+    lea r8,[rip+device_iid]
+    xor r9d,r9d
+    call qword ptr [rip+__imp_D3D12CreateDevice]
+    cmp eax,1
+    jne fail
+    xor ecx,ecx
+    mov edx,0xb000
+    lea r8,[rip+device_iid]
+    lea r9,[rsp+64]
+    call qword ptr [rip+__imp_D3D12CreateDevice]
+    test eax,eax
+    jnz fail
     mov rbx,[rsp+64]
+    xor ecx,ecx
+    mov edx,0xb000
+    lea r8,[rip+device_iid]
+    lea r9,[rsp+360]
+    call qword ptr [rip+__imp_D3D12CreateDevice]
+    test eax,eax
+    jnz fail
+    cmp [rsp+360],rbx
+    jne fail
+    mov rcx,rbx
+    mov rax,[rbx]
+    call qword ptr [rax+16]
+    cmp eax,1
+    jne fail
     mov qword ptr [rsp+96],0
     mov qword ptr [rsp+104],0
     mov rcx,rbx
@@ -90,34 +124,88 @@ root_create:
     call qword ptr [rax+128]
     test eax,eax
     jnz fail
-    mov rcx,[rsp+184]
-    mov rax,[rcx]
-    call qword ptr [rax+16]
-    test eax,eax
-    jnz fail
-    // Create a bounded standard DXIL pipeline from read-only embedded DXC blobs.
-    mov rax,0x31304c4958445653
-    mov [rsp+136],rax
+    // Construct the public Win64 graphics PSO descriptor in writable memory.
+    lea rdi,[rsp+512]
+    xor eax,eax
+    mov ecx,82
+    rep stosq
+    mov rax,[rsp+184]
+    mov [rsp+512],rax
     lea rax,[rip+vertex_bytes]
-    mov [rsp+144],rax
+    mov [rsp+520],rax
     lea rdx,[rip+vertex_end]
     sub rdx,rax
-    mov [rsp+152],rdx
+    mov [rsp+528],rdx
     lea rax,[rip+pixel_bytes]
-    mov [rsp+160],rax
+    mov [rsp+536],rax
     lea rdx,[rip+pixel_end]
     sub rdx,rax
-    mov [rsp+168],rdx
+    mov [rsp+544],rdx
+    mov byte ptr [rsp+676],15
+    mov dword ptr [rsp+960],-1
+    mov dword ptr [rsp+964],3
+    mov dword ptr [rsp+968],1
+    mov dword ptr [rsp+988],1
+    lea rax,[rsp+1184]
+    mov [rsp+1064],rax
+    mov dword ptr [rsp+1072],1
+    mov dword ptr [rsp+1084],3
+    mov dword ptr [rsp+1088],1
+    mov dword ptr [rsp+1092],28
+    mov dword ptr [rsp+1128],1
+    lea rdi,[rsp+1184]
+    xor eax,eax
+    mov ecx,4
+    rep stosq
+    lea rax,[rip+position_name]
+    mov [rsp+1184],rax
+    mov dword ptr [rsp+1196],2
     mov rcx,rbx
-    lea rdx,[rsp+136]
+    lea rdx,[rsp+512]
     lea r8,[rip+pso_iid]
     lea r9,[rsp+120]
-    xor r10d,r10d
-    mov eax,173
-    int 0x80
+    mov rax,[rbx]
+    call qword ptr [rax+80]
     test eax,eax
     jnz fail
     mov r15,[rsp+120]
+    // No guest descriptor or input-element pointer may survive creation.
+    lea rdi,[rsp+512]
+    mov ecx,88
+    mov rax,-1
+    rep stosq
+    // Create an upload buffer and public RTV descriptor heap.
+    mov rcx,rbx
+    lea rdx,[rip+upload_properties]
+    xor r8d,r8d
+    lea r9,[rip+description]
+    mov qword ptr [rsp+32],0xac3
+    mov qword ptr [rsp+40],0
+    lea rax,[rip+resource_iid]
+    mov [rsp+48],rax
+    lea rax,[rsp+368]
+    mov [rsp+56],rax
+    mov rax,[rbx]
+    call qword ptr [rax+216]
+    test eax,eax
+    jnz fail
+    mov rcx,rbx
+    lea rdx,[rip+rtv_heap_desc]
+    lea r8,[rip+heap_iid]
+    lea r9,[rsp+376]
+    mov rax,[rbx]
+    call qword ptr [rax+112]
+    test eax,eax
+    jnz fail
+    mov rcx,[rsp+376]
+    call qword ptr [rip+__imp_SvExperimentalCpuDescriptorStart]
+    mov [rsp+384],rax
+    mov r9,rax
+    mov rcx,rbx
+    mov rdx,r14
+    xor r8d,r8d
+    mov rax,[rbx]
+    call qword ptr [rax+160]
     // Transition COMMON -> RENDER_TARGET.
     mov qword ptr [rsp+320],0
     mov [rsp+328],r14
@@ -144,16 +232,75 @@ root_create:
     mov dword ptr [rsp+264],0x3f000000
     mov dword ptr [rsp+280],0x3f000000
 record:
-    mov rcx,r13
-    mov rdx,r14
-    lea r8,[rsp+240]
-    mov r9,r15
-    xor r10d,r10d
-    mov eax,174
-    int 0x80
+    // Public Map/Unmap and vertex-buffer view. No private draw syscall.
+    mov rcx,[rsp+368]
+    xor edx,edx
+    xor r8d,r8d
+    lea r9,[rsp+392]
+    mov rax,[rcx]
+    call qword ptr [rax+64]
     test eax,eax
     jnz fail
-    mov dword ptr [rsp+240],0x7f800000
+    mov rdi,[rsp+392]
+    lea rsi,[rsp+240]
+    mov ecx,48
+    rep movsb
+    mov rcx,[rsp+368]
+    xor edx,edx
+    xor r8d,r8d
+    mov rax,[rcx]
+    call qword ptr [rax+72]
+    mov rcx,[rsp+368]
+    mov rax,[rcx]
+    call qword ptr [rax+88]
+    mov [rsp+400],rax
+    mov dword ptr [rsp+408],48
+    mov dword ptr [rsp+412],16
+    mov rcx,r13
+    xor edx,edx
+    mov r8d,1
+    lea r9,[rsp+400]
+    mov rax,[r13]
+    call qword ptr [rax+352]
+    mov rcx,r13
+    mov rdx,[rsp+184]
+    mov rax,[r13]
+    call qword ptr [rax+240]
+    mov rcx,r13
+    mov rdx,r15
+    mov rax,[r13]
+    call qword ptr [rax+200]
+    mov rcx,r13
+    mov edx,4
+    mov rax,[r13]
+    call qword ptr [rax+160]
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+384]
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+368]
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rip+full_viewport]
+    mov rax,[r13]
+    call qword ptr [rax+168]
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rip+full_scissor]
+    mov rax,[r13]
+    call qword ptr [rax+176]
+    mov rcx,r13
+    mov edx,3
+    mov r8d,1
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+96]
+    // The vertex-buffer descriptor must be captured by value.
+    mov qword ptr [rsp+400],-1
+    mov qword ptr [rsp+408],-1
     mov rcx,r13
     mov rax,[r13]
     call qword ptr [rax+72]
@@ -236,6 +383,8 @@ fail:
 .p2align 3
 properties:
     .long 1,0,0,1,1
+upload_properties:
+    .long 2,0,0,1,1
 .p2align 3
 description:
     .long 1,0
@@ -245,6 +394,17 @@ description:
     .long 0,1,0,1,0,0
 heap_desc:
     .long 0,4,0,0
+rtv_heap_desc:
+    .long 2,1,0,0
+heap_iid:
+    .byte 0x1d,0x47,0xfb,0x8e,0x6c,0x61,0x49,0x4f,0x90,0xf7,0x12,0x7b,0xb7,0x63,0xfa,0x51
+position_name:
+    .asciz "POSITION"
+.p2align 3
+full_viewport:
+    .float 0.0,0.0,32.0,32.0,0.0,1.0
+full_scissor:
+    .long 0,0,32,32
 device_iid:
     .byte 0xf1,0x19,0x98,0x18,0xb6,0x1d,0x57,0x4b,0xbe,0x54,0x18,0x21,0x33,0x9b,0x85,0xf7
 resource_iid:
