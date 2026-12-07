@@ -34,6 +34,7 @@ const CPU_BASE:u64=0x200000000000;
 const MAX_GENERATION:u64=0xffff_ffff;
 pub const RESOURCE_SLOTS:usize=3;
 pub const BUFFER_CAPACITY:usize=16384;
+const COPY_TEXTURE_LIMIT:u32=64;
 const COPY_CHUNK:usize=4096;
 pub const GRAPHICS_MAPPING_PAGES:usize=BUFFER_CAPACITY/COPY_CHUNK;
 pub const GRAPHICS_POOL_PAGES:usize=8;
@@ -81,6 +82,9 @@ impl Region{
     const FULL:Self=Self{left:0,top:0,right:32,bottom:32};
     fn checked(l:u32,t:u32,r:u32,b:u32)->Option<Self>{
         (l<=r&&t<=b&&r<=32&&b<=32).then_some(Self{left:l as u8,top:t as u8,right:r as u8,bottom:b as u8})
+    }
+    fn checked_copy(l:u32,t:u32,r:u32,b:u32)->Option<Self>{
+        (l<=r&&t<=b&&r<=COPY_TEXTURE_LIMIT&&b<=COPY_TEXTURE_LIMIT).then_some(Self{left:l as u8,top:t as u8,right:r as u8,bottom:b as u8})
     }
     fn contains(self,x:usize,y:usize)->bool{x>=self.left as usize&&x<self.right as usize&&y>=self.top as usize&&y<self.bottom as usize}
     // Exact nonnegative integer IEEE-754 inputs only. No kernel FPU use.
@@ -217,7 +221,7 @@ fn copyable_layout(desc:[u8;56],base:u64)->Option<([u8;32],u32,u64,u64)>{
     let wide=|at|u64::from_le_bytes(desc[at..at+8].try_into().unwrap());
     let (width,height)=(wide(16),word(24));
     let format=word(32);let bpp=texel_bytes(format)? as u64;
-    if word(0)!=3||!matches!(wide(8),0|65536)||!(1..=32).contains(&width)||!(1..=32).contains(&height)
+    if word(0)!=3||!matches!(wide(8),0|65536)||!(1..=u64::from(COPY_TEXTURE_LIMIT)).contains(&width)||!(1..=COPY_TEXTURE_LIMIT).contains(&height)
         ||word(28)!=0x10001||word(36)!=1||word(40)!=0||word(44)!=0||!matches!(word(48),0|1)||word(48)==1&&format!=28||base%512!=0{return None;}
     let row=width.checked_mul(bpp)?;let total=u64::from(height-1).checked_mul(256)?.checked_add(row)?;
     base.checked_add(total)?;
@@ -398,7 +402,7 @@ impl Objects{
         let r=self.resource(u64::from_le_bytes(raw[..8].try_into().ok()?))?;
         let location=match word(8){
             0 if word(16)==0=>self.texture_location(r)?,
-            1 if texel_bytes(word(24)).is_some()&&word(36)==1&&word(28)>0&&word(28)<=32&&word(32)>0&&word(32)<=32=>{
+            1 if texel_bytes(word(24)).is_some()&&word(36)==1&&word(28)>0&&word(28)<=COPY_TEXTURE_LIMIT&&word(32)>0&&word(32)<=COPY_TEXTURE_LIMIT=>{
                 CopyLocation{resource:r,offset:usize::try_from(u64::from_le_bytes(raw[16..24].try_into().ok()?)).ok()?,
                     pitch:word(40)as usize,width:word(28)as u8,height:word(32)as u8,format:word(24),buffer:true}
             }
@@ -411,15 +415,15 @@ impl Objects{
         let resource=&self.buffers[p.resource.slot];
         let Some(bpp)=texel_bytes(p.format)else{return false;};
         if p.buffer{
-            !resource.texture&&p.width>0&&p.width<=32&&p.height>0&&p.height<=32
+            !resource.texture&&p.width>0&&u32::from(p.width)<=COPY_TEXTURE_LIMIT&&p.height>0&&u32::from(p.height)<=COPY_TEXTURE_LIMIT
                 &&p.offset%512==0&&p.pitch>0&&p.pitch%256==0&&p.pitch>=usize::from(p.width)*bpp
                 &&p.pitch.checked_mul(usize::from(p.height-1)).and_then(|n|n.checked_add(usize::from(p.width)*bpp)).and_then(|n|p.offset.checked_add(n)).is_some_and(|end|end<=resource.size)
-        }else{resource.texture&&p.width>0&&p.width<=32&&p.height>0&&p.height<=32&&p.width==resource.width&&p.height==resource.height&&p.format==resource.format&&p.offset==0&&p.pitch==usize::from(p.width)*bpp&&resource.size==p.pitch*usize::from(p.height)}
+        }else{resource.texture&&p.width>0&&u32::from(p.width)<=COPY_TEXTURE_LIMIT&&p.height>0&&u32::from(p.height)<=COPY_TEXTURE_LIMIT&&p.width==resource.width&&p.height==resource.height&&p.format==resource.format&&p.offset==0&&p.pitch==usize::from(p.width)*bpp&&resource.size==p.pitch*usize::from(p.height)}
     }
     fn buffer_texture_copy_valid(&self,dst:CopyLocation,src:CopyLocation,r:Region,x:u8,y:u8)->bool{
         self.copy_location_valid(dst)&&self.copy_location_valid(src)&&dst.resource.slot!=src.resource.slot
             &&(dst.buffer!=src.buffer)&&dst.format==src.format
-            &&Region::checked(r.left.into(),r.top.into(),r.right.into(),r.bottom.into())==Some(r)
+            &&Region::checked_copy(r.left.into(),r.top.into(),r.right.into(),r.bottom.into())==Some(r)
             &&r.right<=src.width&&r.bottom<=src.height
             &&u32::from(x)+u32::from(r.right-r.left)<=u32::from(dst.width)
             &&u32::from(y)+u32::from(r.bottom-r.top)<=u32::from(dst.height)
@@ -427,7 +431,7 @@ impl Objects{
     fn texture_copy_valid(&self,dst:Resource,src:Resource,region:Region,x:u8,y:u8)->bool{
         let (Some(dst_p),Some(src_p))=(self.texture_location(dst),self.texture_location(src))else{return false;};
         dst.slot!=src.slot&&dst_p.format==src_p.format
-            &&Region::checked(region.left.into(),region.top.into(),region.right.into(),region.bottom.into())==Some(region)
+            &&Region::checked_copy(region.left.into(),region.top.into(),region.right.into(),region.bottom.into())==Some(region)
             &&region.right<=src_p.width&&region.bottom<=src_p.height
             &&u32::from(x)+u32::from(region.right-region.left)<=u32::from(dst_p.width)
             &&u32::from(y)+u32::from(region.bottom-region.top)<=u32::from(dst_p.height)
@@ -759,9 +763,9 @@ impl Objects{
                     return status;
                 }
                 if texture{
-                    // Supported copy-only color textures may have dimensions 1..=32.
+                    // Supported copy-only color textures may have dimensions 1..=64.
                     // Render targets retain the qualified 32x32 raster contract.
-                    if !(1..=32).contains(&wide(16))||!(1..=32).contains(&word(24))||texel_bytes(word(32)).is_none()||word(44)!=0||!matches!(word(48),0|1)
+                    if !(1..=u64::from(COPY_TEXTURE_LIMIT)).contains(&wide(16))||!(1..=COPY_TEXTURE_LIMIT).contains(&word(24))||!(1..=BUFFER_CAPACITY as u64).contains(&n)||texel_bytes(word(32)).is_none()||word(44)!=0||!matches!(word(48),0|1)
                         ||word(48)==1&&(wide(16)!=32||word(24)!=32||word(32)!=28){return INVALID;}
                 }else if word(0)!=1||!(1..=BUFFER_CAPACITY as u64).contains(&n)||word(24)!=1||word(32)!=0||word(44)!=1||word(48)!=0{return INVALID;}
                 let Some(index)=RESOURCE_OBJECTS.into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
@@ -1131,12 +1135,12 @@ impl Objects{
                 if !self.recordable(){return self.bind_error();}
                 let (Some(dst),Some(src))=(self.copy_location(mem,b),self.copy_location(mem,d))else{return self.bind_error();};
                 let (x,y)=(c as u32,(c>>32)as u32);
-                if x>32||y>32{return self.bind_error();}
+                if x>COPY_TEXTURE_LIMIT||y>COPY_TEXTURE_LIMIT{return self.bind_error();}
                 let region=if e==0{Region{left:0,top:0,right:src.width,bottom:src.height}}else{
                     let mut raw=[0;24];if !mem.copy_in(e,&mut raw){return self.bind_error();}
                     let word=|at|u32::from_le_bytes(raw[at..at+4].try_into().unwrap());
                     if word(8)!=0||word(20)!=1{return self.bind_error();}
-                    let Some(r)=Region::checked(word(0),word(4),word(12),word(16))else{return self.bind_error();};r
+                    let Some(r)=Region::checked_copy(word(0),word(4),word(12),word(16))else{return self.bind_error();};r
                 };
                 if src.buffer||dst.buffer{
                     if !self.buffer_texture_copy_valid(dst,src,region,x as u8,y as u8){return self.bind_error();}
@@ -1284,7 +1288,7 @@ mod tests{
     }
     #[test]fn variable_texture_construction_and_copy_only_contract(){
         for (w,h,flags,expected) in [(1,1,0,OK),(13,7,0,OK),(32,32,0,OK),(32,32,1,OK),
-            (0,7,0,INVALID),(33,7,0,INVALID),(7,33,0,INVALID),(13,7,1,INVALID),(32,32,2,INVALID)]{
+            (33,7,0,OK),(7,33,0,OK),(64,64,0,OK),(0,7,0,INVALID),(65,7,0,INVALID),(7,65,0,INVALID),(64,64,1,INVALID),(13,7,1,INVALID),(32,32,2,INVALID)]{
             let mut d=Objects::new(16,24);d.refs[0]=1;let mut m=MappedMemory::new();
             assert_eq!(create_color_texture(&mut d,&mut m,w,h,flags),expected);
             if expected==OK{
