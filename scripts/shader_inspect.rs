@@ -114,11 +114,11 @@ fn run()->Result<(),String>{
             if raw_inputs.len()!=4{return Err("four float32 input components required".into());}
             let mut input=[0.0f32;4];
             for (out,arg) in input.iter_mut().zip(&raw_inputs){*out=arg.to_str().ok_or("non-UTF8 input")?.parse().map_err(|_|"invalid f32")?;}
-            let p=shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor).map_err(|e|format!("DXIL stage I/O body: {e:?}"))?;
+            let p=shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("DXIL stage I/O body: {e:?}"))?;
             let [a,b,c,d]=p.run(input).map_err(|e|format!("DXIL stage I/O evaluation: {e:?}"))?;
             if let Some([i,j,k,l])=p.lanes(){println!("lanes={i},{j},{k},{l}");}else{println!("lanes=arithmetic");}
             println!("result={a},{b},{c},{d}");
-            println!("Restricted offline float4 evaluation only; metadata signature semantics and GPU execution remain unverified.");
+            println!("Restricted offline float4 evaluation only; GPU execution remains unverified.");
             return Ok(());
         }
         if io{
