@@ -1,0 +1,27 @@
+//! Hosted qualification of the exact native software DXIL device path.
+#[path="../src/shader_container.rs"] mod shader_container;
+#[path="../src/shader_signature.rs"] mod shader_signature;
+#[path="../src/shader_bitstream.rs"] mod shader_bitstream;
+#[path="../src/shader_types.rs"] mod shader_types;
+#[path="../src/shader_metadata.rs"] mod shader_metadata;
+#[path="../src/shader_module_values.rs"] mod shader_module_values;
+#[path="../src/software_gpu.rs"] mod software_gpu;
+use std::io::Read;
+
+fn read(path:&std::ffi::OsStr)->Result<Vec<u8>,String>{
+    let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+    if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Err("regular file required".into());}
+    let mut bytes=Vec::new();
+    file.take(shader_container::MAX_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>shader_container::MAX_BYTES{return Err("shader byte budget exceeded".into());}
+    Ok(bytes)
+}
+fn run()->Result<(),String>{
+    let args:Vec<_>=std::env::args_os().skip(1).collect();
+    let [vs,ps,overflow]=args.as_slice()else{return Err("usage: check-dxil-draw VS PS OVERFLOW_PS".into());};
+    let vs=read(vs)?;let ps=read(ps)?;let overflow=read(overflow)?;
+    software_gpu::dxil_draw::qualification(&vs,&ps,&overflow).map_err(|e|format!("DXIL draw: {e:?}"))?;
+    println!("PASS: standard DXIL RGB24 triangle all 1024 pixels, late arithmetic rollback, fence and stage rejection");
+    Ok(())
+}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1);}}
