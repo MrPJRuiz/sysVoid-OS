@@ -154,7 +154,7 @@ mod win32_user32;
 mod win32_gdi32;
 #[cfg(all(feature = "win32-dxgi-self-test", not(feature = "exception-self-test")))]
 mod win32_dxgi;
-#[cfg(all(feature = "win32-d3d12-object-self-test",not(feature = "exception-self-test")))]
+#[cfg(all(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"),not(feature="exception-self-test")))]
 mod win32_d3d12_objects;
 #[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
 mod shader_container;
@@ -336,6 +336,10 @@ fn kernel_main(
         if software_gpu::dxil_draw::qualification(vs,ps,overflow).is_err()||!kernel_stack::verify(){
             serial::write(b"sysVoid: standard DXIL software draw failed\r\n");halt();
         }
+        if !win32_d3d12_objects::dxil_guest_qualification(vs,ps,overflow)||!kernel_stack::verify(){
+            serial::write(b"sysVoid: standard DXIL recorded RGBA command qualification failed\r\n");halt();
+        }
+        serial::write(b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified\r\n");
         serial::write(b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified\r\n");
     }
     let timer_verified = timer::verify_interrupts();
