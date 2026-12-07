@@ -162,7 +162,7 @@ struct Task {
     #[cfg(feature = "win32-dxgi-self-test")]
     d3d12:bool,
     #[cfg(feature="win32-d3d12-object-self-test")]
-    d3objects:Option<crate::win32_d3d12_objects::Objects>,
+    d3objects:Option<crate::frame_span::FrameOwned<crate::win32_d3d12_objects::Objects>>,
     #[cfg(feature = "win32-render-self-test")]
     software:Option<crate::software_gpu::Device>,
     #[cfg(feature = "win32-files-self-test")]
@@ -2310,10 +2310,21 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
         if root==b.pages.root_address(){return Err(&b"DXGI roots overlap"[..]);}
         for task in [&mut a,&mut b]{task.context.gs_base=TEB as u64;if library==crate::pe_binding::Library::Dxgi{task.dxgi=Some(crate::win32_dxgi::Dxgi::new(0x7f8000072000,0x7f8000073000));}else if library==crate::pe_binding::Library::D3d12{task.d3d12=true;
                 #[cfg(feature="win32-d3d12-object-self-test")]
-                if matches!(first,0x5701|0x5801|0x5901|0x5a01|0x5b01|0x5c01|0x5d01|0x5e01|0x5f01|0x6001|0x6101|0x6201|0x6301|0x6401|0x6501|0x6601|0x6701|0x6801){task.pages.prepare_graphics_buffers(frames).ok_or(&b"D3D12 mapping frames unavailable"[..])?;task.d3objects=Some(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008));}
+                if matches!(first,0x5701|0x5801|0x5901|0x5a01|0x5b01|0x5c01|0x5d01|0x5e01|0x5f01|0x6001|0x6101|0x6201|0x6301|0x6401|0x6501|0x6601|0x6701|0x6801){task.pages.prepare_graphics_buffers(frames).ok_or(&b"D3D12 mapping frames unavailable"[..])?;task.d3objects=Some(frames.allocate_owned(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008)).ok_or(&b"D3D12 supervisor backing unavailable"[..])?);}
             }
             #[cfg(feature = "win32-render-self-test")]
             if library==crate::pe_binding::Library::SvRender{task.pages.prepare_win32_heap(frames).ok_or(&b"software readback heap unavailable"[..])?;task.software=Some(crate::software_gpu::Device::new(task.id as u32).map_err(|_| &b"software device refused"[..])?);}}
+        #[cfg(feature="win32-d3d12-object-self-test")]
+        if let (Some(x),Some(y))=(&a.d3objects,&b.d3objects){
+            let (x,y)=(x.span(),y.span());
+            if x.start<y.end&&y.start<x.end{return Err(b"D3D12 supervisor backing overlap");}
+            for task in [&a,&b]{
+                for span in [&x,&y]{
+                    let mut byte=[0u8;1];
+                    if task.pages.copy_from_user(span.start as u64,&mut byte){return Err(b"D3D12 supervisor backing exposed");}
+                }
+            }
+        }
         let mut service=crate::file_calls::Unavailable;
         #[cfg(feature="virtio-d3d12-present-self-test")]
         let mut sequence=1u64;
