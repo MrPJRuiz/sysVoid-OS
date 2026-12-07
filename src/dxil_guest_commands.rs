@@ -1,0 +1,143 @@
+//! Opt-in private standard DXIL command experiment, not the public D3D12 ABI.
+//! No guest address survives pipeline creation or draw recording.
+use super::*;
+use crate::software_gpu::dxil_draw::Pipeline;
+const MAX_SHADER:usize=8192;
+const MAGIC:&[u8;8]=b"SVDXIL01";
+const DRAW_LIMIT:usize=4;
+
+impl Objects{
+    pub(super) fn dxil_draw_valid(&self,target:Resource,pipeline:u64)->bool{
+        if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.dxil_pipeline.is_none()||!self.current(target){return false;}
+        let b=self.buffers[target.slot];
+        b.texture&&b.rt_allowed&&b.width==32&&b.height==32&&b.format==28&&b.size==4096&&b.heap==1&&b.mapped==0&&b.maps==0
+    }
+    pub(super) fn create_dxil_guest_pipeline(&mut self,mem:&mut impl ResourceMemory,descriptor:u64,iid:u64,out:u64)->u64{
+        if !Self::output(mem,out,0){return POINTER;}
+        if self.removed{return REMOVED;}
+        if self.refs[9]!=0{return FAIL;}
+        let mut raw=[0;40];
+        if !mem.copy_in(descriptor,&mut raw){return POINTER;}
+        if &raw[..8]!=MAGIC{return INVALID;}
+        let word=|i:usize|u64::from_le_bytes(raw[i..i+8].try_into().unwrap());
+        let (va,vl,pa,pl)=(word(8),word(16),word(24),word(32));
+        if va==0||pa==0||!(1..=MAX_SHADER as u64).contains(&vl)||!(1..=MAX_SHADER as u64).contains(&pl){return INVALID;}
+        let mut vertex=[0;MAX_SHADER];let mut pixel=[0;MAX_SHADER];
+        let (v,p)=(&mut vertex[..vl as usize],&mut pixel[..pl as usize]);
+        if !mem.copy_in(va,v)||!mem.copy_in(pa,p){return POINTER;}
+        let Ok(program)=Pipeline::compile(v,p)else{return INVALID;};
+        let Some(g)=self.pipeline_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
+        let status=self.create_child(mem,9,iid,out);
+        if status==OK{self.dxil_pipeline=Some(program);self.pipeline_generation=g;}
+        status
+    }
+    pub(super) fn record_dxil_guest_draw(&mut self,mem:&mut impl ResourceMemory,target:u64,positions:u64,pso:u64,reserved:u64)->u64{
+        if !self.recordable()||reserved!=0||self.live(pso)!=Some(9){return self.bind_error();}
+        let Some(target)=self.resource(target)else{return self.bind_error();};
+        let pipeline=self.pipeline_generation;
+        if !self.dxil_draw_valid(target,pipeline){return self.bind_error();}
+        if self.work[..self.count].iter().filter(|w|matches!(w,Work::Dxil{..})).count()>=DRAW_LIMIT{return self.bind_error();}
+        let mut raw=[0u8;48];
+        if !mem.copy_in(positions,&mut raw){return self.bind_error();}
+        let positions:[[u32;4];3]=core::array::from_fn(|i|core::array::from_fn(|j|u32::from_le_bytes(raw[16*i+4*j..16*i+4*j+4].try_into().unwrap())));
+        if positions.iter().flatten().any(|&v|!f32::from_bits(v).is_finite()){return self.bind_error();}
+        self.record(Work::Dxil{target,pipeline,positions})
+    }
+}
+
+// Shared host/native qualification. Synthetic guest memory, actual DXC
+// containers, real object dispatch and transactional backing store.
+const VA:usize=512;
+const PA:usize=VA+MAX_SHADER;
+const SIZE:usize=PA+MAX_SHADER;
+const OUT:usize=96;
+const REGS:usize=128;
+const LIST:usize=192;
+const BG:u32=0x40201008;
+const TRI:[[f32;4];3]=[[-1.0,1.0,0.25,1.0],[0.0,1.0,0.25,1.0],[-1.0,0.0,0.25,1.0]];
+struct Memory([u8;SIZE]);
+impl UserMemory for Memory{
+    fn validate(&self,address:u64,len:usize,_write:bool)->bool{
+        address>=16&&address.checked_add(len as u64).is_some_and(|end|end<=SIZE as u64)
+    }
+    fn copy_in(&self,address:u64,out:&mut[u8])->bool{
+        if !self.validate(address,out.len(),false){return false;}
+        out.copy_from_slice(&self.0[address as usize..address as usize+out.len()]);true
+    }
+    fn copy_out(&mut self,address:u64,bytes:&[u8])->bool{
+        if !self.validate(address,bytes.len(),true){return false;}
+        self.0[address as usize..address as usize+bytes.len()].copy_from_slice(bytes);true
+    }
+}
+impl ResourceMemory for Memory{}
+impl Memory{
+    fn put(&mut self,at:usize,v:u64){self.0[at..at+8].copy_from_slice(&v.to_le_bytes());}
+    fn descriptor(&mut self,vs:&[u8],ps:&[u8])->bool{
+        if vs.len()>MAX_SHADER||ps.len()>MAX_SHADER{return false;}
+        self.0[16..32].copy_from_slice(&PSO);self.0[32..40].copy_from_slice(MAGIC);
+        self.put(40,VA as u64);self.put(48,vs.len() as u64);
+        self.put(56,PA as u64);self.put(64,ps.len() as u64);
+        self.0[VA..VA+vs.len()].copy_from_slice(vs);
+        self.0[PA..PA+ps.len()].copy_from_slice(ps);true
+    }
+    fn vertices(&mut self,positions:[[f32;4];3]){
+        for (i,v) in positions.iter().flatten().enumerate(){self.0[REGS+4*i..REGS+4*i+4].copy_from_slice(&v.to_bits().to_le_bytes());}
+    }
+}
+fn object()->Option<Objects>{
+    let mut d=Objects::new(48,56);
+    d.refs[0]=4;d.refs[2]=1;d.refs[4]=1;d.refs[5]=1;
+    d.open=true;d.list_epoch=d.epoch;
+    d.buffers[0]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
+    let span=d.storage.plan(0,4096)?;d.storage.install(0,span);
+    for raw in d.storage[0][..4096].chunks_exact_mut(4){raw.copy_from_slice(&BG.to_le_bytes());}
+    Some(d)
+}
+fn create(d:&mut Objects,m:&mut Memory)->u64{
+    d.call(m,173,[d.address(0),32,16,OUT as u64,0])
+}
+fn draw(d:&mut Objects,m:&mut Memory)->u64{
+    d.call(m,174,[d.address(4),d.address(5),REGS as u64,d.address(9),0])
+}
+fn execute(d:&mut Objects,m:&mut Memory)->u64{
+    let list=d.address(4);let queue=d.address(2);
+    if d.call(m,123,[list,0,0,0,0])!=OK{return FAIL;}
+    m.put(LIST,list);d.call(m,125,[queue,1,LIST as u64,0,0])
+}
+fn unchanged(d:&Objects)->bool{d.storage[0][..4096].chunks_exact(4).all(|raw|raw==BG.to_le_bytes())}
+fn valid_case(vs:&[u8],ps:&[u8])->bool{
+    let Some(mut d)=object()else{return false;};
+    let mut m=Memory([0;SIZE]);
+    if !m.descriptor(ps,vs)||create(&mut d,&mut m)!=INVALID||d.dxil_pipeline.is_some()||d.pipeline_generation!=0{return false;}
+    if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK||u64::from_le_bytes(m.0[OUT..OUT+8].try_into().unwrap())!=d.address(9){return false;}
+    m.0[VA..].fill(0);m.vertices(TRI);
+    if draw(&mut d,&mut m)!=OK||!unchanged(&d){return false;}
+    m.0[REGS..REGS+48].fill(0xff);
+    if execute(&mut d,&mut m)!=OK||d.submitted!=1{return false;}
+    for y in 0..32{for x in 0..32{
+        let expected=if x+y<15{
+            u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},64,255])
+        }else{BG};
+        let i=4*(y*32+x);
+        if d.storage[0][i..i+4]!=expected.to_le_bytes(){return false;}
+    }}
+    let saved=d.storage[0][..4096].try_into().map(|a:&[u8;4096]|*a).unwrap();
+    let pso=d.address(9);let queue=d.address(2);
+    if d.call(&mut m,110,[pso,0,0,0,0])!=0||d.dxil_pipeline.is_some(){return false;}
+    // A new pipeline in the same object slot must not authorize old work.
+    if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK||d.pipeline_generation!=2{return false;}
+    d.call(&mut m,125,[queue,1,LIST as u64,0,0])==REMOVED&&d.submitted==1&&d.storage[0][..4096]==saved
+}
+fn failure_case(vs:&[u8],ps:&[u8])->bool{
+    let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
+    if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK{return false;}
+    let target=Resource{slot:0,generation:1};
+    if d.record(Work::Clear{target,color:0x11223344})!=OK{return false;}
+    m.vertices(TRI);
+    if draw(&mut d,&mut m)!=OK{return false;}
+    // The clear and the first covered fragment precede the overflow.
+    execute(&mut d,&mut m)==REMOVED&&d.submitted==0&&unchanged(&d)&&d.buffers[0].state==RENDER_TARGET
+}
+pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->bool{
+    valid_case(vs,ps)&&failure_case(vs,overflow)
+}
