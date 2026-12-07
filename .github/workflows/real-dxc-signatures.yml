@@ -98,13 +98,18 @@ jobs:
           "$work/bin/dxc" -T ps_6_0 -E main -Fo "$fixtures/pixel.dxil" "$fixtures/pixel.hlsl"
           printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { precise float a = p.x * 3.0e38f; return float4(a,p.y,p.z,p.w); }' > "$fixtures/overflow.hlsl"
           "$work/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/overflow.dxil" "$fixtures/overflow.hlsl"
+          printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)"' > "$fixtures/root.hlsl"
+          "$work/bin/dxc" -T rootsig_1_0 -E ROOT_SIGNATURE -Fo "$fixtures/root10.bin" "$fixtures/root.hlsl"
+          "$work/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/root11.bin" "$fixtures/root.hlsl"
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o target/dxc-host/check-dxil-draw
-          target/dxc-host/check-dxil-draw "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil"
+          target/dxc-host/check-dxil-draw "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin"
       - name: Build opt-in native DXIL EFI and boot-check images
         shell: bash
         run: |
           set -euo pipefail
           fixtures="$RUNNER_TEMP/sysvoid-dxc/native-fixtures"
+          export SYSVOID_DXIL_ROOT10_FIXTURE="$fixtures/root10.bin"
+          export SYSVOID_DXIL_ROOT11_FIXTURE="$fixtures/root11.bin"
           export SYSVOID_DXIL_OVERFLOW_FIXTURE="$fixtures/overflow.dxil"
           export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
           export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
