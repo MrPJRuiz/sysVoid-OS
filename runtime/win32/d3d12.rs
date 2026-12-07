@@ -249,6 +249,11 @@ sysvoid_SvCreateExperimentalPipeline:
     mov eax,148
     int 0x80
     ret
+create_graphics_pipeline:
+    xor r10d,r10d
+    mov eax,175
+    int 0x80
+    ret
 set_pipeline:
     mov eax,149
     int 0x80
@@ -367,7 +372,7 @@ device_table:
     .quad node_count
     .quad create_queue
     .quad create_allocator
-    .quad unsupported
+    .quad create_graphics_pipeline
     .quad unsupported
     .quad create_list
     .quad unsupported
