@@ -1127,7 +1127,9 @@ impl Objects{
                 if self.removed{return REMOVED;}
                 if c!=16{return INVALID;}
                 let mut raw=[0;16];if !mem.copy_in(b,&mut raw){return POINTER;}
-                let Some(layout)=RootLayout::parse(raw)else{return INVALID;};
+                let layout=if cfg!(any(feature="dxil-stage-self-test",dxil_stage_host))&&raw==*b"SVROOT00\0\0\0\0\0\0\0\0"{RootLayout{count:0,kinds:[0;4]}}else{
+                    let Some(layout)=RootLayout::parse(raw)else{return INVALID;};layout
+                };
                 let Some(g)=self.root_generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,8,d,e);
                 if status==OK{self.root=Some(layout);self.root_generation=g;}status
@@ -1414,6 +1416,8 @@ impl Objects{
             173 if i==0=>{if e!=0{return INVALID;}self.create_dxil_guest_pipeline(mem,b,c,d)},
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
             174 if i==4=>self.record_dxil_guest_draw(mem,b,c,d,e),
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            175 if i==0=>{if e!=0{return INVALID;}self.create_dxil_public_pipeline(mem,b,c,d)},
             _=>NOT_IMPL,
         }
     }
