@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Reproducible hosted and native DXIL qualification; no tool installation or real disk access.
+# Use the checksum-pinned DXC release identified in .github/workflows/real-dxc-signatures.yml.
+set -euo pipefail
+usage() { printf '%s\n' 'usage: bash scripts/qualify_dxil.sh DXC_ROOT [--host-only]' >&2; }
+if (( $# < 1 || $# > 2 )); then usage; exit 2; fi
+if [[ $# == 2 && $2 != --host-only ]]; then usage; exit 2; fi
+host_only=${2:-}
+compiler=$(realpath -e -- "$1")
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd "$root"
+for tool in rustc python3; do
+    command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 2; }
+done
+[[ -x "$compiler/bin/dxc" && -d "$compiler/lib" ]] || { echo 'DXC_ROOT must contain bin/dxc and lib/' >&2; exit 2; }
+export LD_LIBRARY_PATH="$compiler/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [[ $host_only != --host-only ]]; then
+    for tool in cargo qemu-system-x86_64; do
+        command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 2; }
+    done
+    code=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
+    vars=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+    [[ -f $code && -f $vars ]] || { echo 'Set OVMF_CODE and OVMF_VARS to matching firmware files' >&2; exit 2; }
+fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/sysvoid-dxil.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/fixtures"
+fixtures=$work/fixtures
+rustc --version
+"$compiler/bin/dxc" --version
+rustc --edition=2024 --test --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o "$work/shader-tests"
+RUST_MIN_STACK=8388608 "$work/shader-tests"
+rustc --edition=2024 --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o "$work/shader-inspect"
+python3 scripts/check_dxc_signatures.py --self-test
+python3 scripts/fixtures/shader_signature_fixture.py "$work"
+python3 scripts/check_dxc_signatures.py --structural-fixtures "$work" --inspector "$work/shader-inspect"
+python3 scripts/check_dxc_signatures.py --dxc "$compiler/bin/dxc" --inspector "$work/shader-inspect" --metadata
+printf '%s\n' 'float4 main(float4 p : POSITION) : SV_Position { return p; }' > "$fixtures/vertex.hlsl"
+printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { return float4(p.y,p.x,p.z,p.w); }' > "$fixtures/pixel.hlsl"
+printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { precise float a = p.x * 3.0e38f; return float4(a,p.y,p.z,p.w); }' > "$fixtures/overflow.hlsl"
+"$compiler/bin/dxc" -T vs_6_0 -E main -Fo "$fixtures/vertex.dxil" "$fixtures/vertex.hlsl"
+"$compiler/bin/dxc" -T ps_6_0 -E main -Fo "$fixtures/pixel.dxil" "$fixtures/pixel.hlsl"
+"$compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/overflow.dxil" "$fixtures/overflow.hlsl"
+rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o "$work/check-dxil-draw"
+"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil"
+echo 'PASS: hosted DXIL qualification'
+if [[ $host_only == --host-only ]]; then exit 0; fi
+export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
+export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
+export SYSVOID_DXIL_OVERFLOW_FIXTURE="$fixtures/overflow.dxil"
+cargo build --release --locked --offline --features dxil-stage-self-test --target-dir "$work/native"
+cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir "$work/boot"
+python3 scripts/smoke_boot.py "$code" "$vars" --image "$work/native/x86_64-unknown-uefi/release/sysvoid.efi" --program "$work/boot/x86_64-unknown-none/release/boot-check" --expect-dxil-stage
+echo 'PASS: native DXIL QEMU qualification'
