@@ -329,6 +329,14 @@ fn kernel_main(
         serial::write(error);
         halt();
     }
+    #[cfg(all(feature = "win32-d3d12-object-self-test", not(feature = "exception-self-test")))]
+    {
+        if !kernel_stack::verify() {
+            serial::write(b"sysVoid: post-PE graphics stack guard failed\r\n");
+            halt();
+        }
+        serial::write(b"sysVoid: post-PE graphics stack guard verified\r\n");
+    }
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
     {
         use graphics_inventory::{Driver,Family};
