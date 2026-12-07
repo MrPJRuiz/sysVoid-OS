@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging, dev/win32-d3d12-queue-staging, dev/win32-d3d12-resource-staging, dev/win32-d3d12-copy-staging, dev/win32-d3d12-view-staging, dev/win32-d3d12-root-staging, dev/win32-d3d12-draw-staging, dev/win32-d3d12-present-staging, dev/win32-d3d12-frames-staging, dev/win32-d3d12-indexed-staging, dev/win32-d3d12-rtv-staging, dev/win32-d3d12-viewport-staging, dev/win32-d3d12-depth-staging, dev/win32-d3d12-stencil-staging, dev/win32-d3d12-blend-staging, dev/win32-d3d12-indexed-blend-staging, dev/win32-d3d12-depth-state-staging, dev/win32-d3d12-stencil-state-staging, dev/win32-d3d12-cull-staging, dev/win32-d3d12-two-sided-stencil-staging, dev/win32-d3d12-texture-copy-staging, dev/win32-d3d12-footprint-staging, dev/win32-d3d12-layout-query-staging, dev/win32-d3d12-mapping-staging, dev/win32-d3d12-mapped-texture-staging, dev/win32-d3d12-three-resources-staging, dev/win32-d3d12-large-buffers-staging, dev/win32-d3d12-variable-textures-staging, dev/win32-d3d12-texture-formats-staging, dev/win32-d3d12-graphics-page-pool-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging, dev/win32-d3d12-queue-staging, dev/win32-d3d12-resource-staging, dev/win32-d3d12-copy-staging, dev/win32-d3d12-view-staging, dev/win32-d3d12-root-staging, dev/win32-d3d12-draw-staging, dev/win32-d3d12-present-staging, dev/win32-d3d12-frames-staging, dev/win32-d3d12-indexed-staging, dev/win32-d3d12-rtv-staging, dev/win32-d3d12-viewport-staging, dev/win32-d3d12-depth-staging, dev/win32-d3d12-stencil-staging, dev/win32-d3d12-blend-staging, dev/win32-d3d12-indexed-blend-staging, dev/win32-d3d12-depth-state-staging, dev/win32-d3d12-stencil-state-staging, dev/win32-d3d12-cull-staging, dev/win32-d3d12-two-sided-stencil-staging, dev/win32-d3d12-texture-copy-staging, dev/win32-d3d12-footprint-staging, dev/win32-d3d12-layout-query-staging, dev/win32-d3d12-mapping-staging, dev/win32-d3d12-mapped-texture-staging, dev/win32-d3d12-three-resources-staging, dev/win32-d3d12-large-buffers-staging, dev/win32-d3d12-variable-textures-staging, dev/win32-d3d12-texture-formats-staging, dev/win32-d3d12-graphics-page-pool-staging, dev/win32-d3d12-large-textures-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -260,7 +260,7 @@ jobs:
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/d3blend-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-d3blend
 
   graphics-pool-qualification:
-    if: github.ref == 'refs/heads/dev/win32-d3d12-graphics-page-pool-staging'
+    if: startsWith(github.ref, 'refs/heads/dev/win32-d3d12-')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
