@@ -266,6 +266,14 @@ set_vertex_buffers:
     mov eax,158
     int 0x80
     ret
+set_viewports:
+    mov eax,159
+    int 0x80
+    ret
+set_scissors:
+    mov eax,160
+    int 0x80
+    ret
 unsupported:
     mov eax,0x80004001
     ret
@@ -400,8 +408,8 @@ list_table:
     .quad unsupported_work
     .quad unsupported_work
     .quad set_topology
-    .quad unsupported_work
-    .quad unsupported_work
+    .quad set_viewports
+    .quad set_scissors
     .quad unsupported_work
     .quad unsupported_work
     .quad set_pipeline
