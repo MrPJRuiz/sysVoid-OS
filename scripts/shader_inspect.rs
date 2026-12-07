@@ -19,7 +19,22 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    if first=="--link-signatures"{
+        let vertex=args.next().ok_or("missing vertex container")?;
+        let pixel=args.next().ok_or("missing pixel container")?;
+        if args.next().is_some(){return Err("usage: shader-inspect --link-signatures VERTEX PIXEL".into());}
+        let vb=read_shader_file(vertex)?;
+        let pb=read_shader_file(pixel)?;
+        let vc=shader_container::Container::parse(&vb).map_err(|e|format!("vertex container: {e:?}"))?;
+        let pc=shader_container::Container::parse(&pb).map_err(|e|format!("pixel container: {e:?}"))?;
+        let vs=shader_signature::StageSignatures::inspect(&vc).map_err(|e|format!("vertex signature: {e:?}"))?;
+        let ps=shader_signature::StageSignatures::inspect(&pc).map_err(|e|format!("pixel signature: {e:?}"))?;
+        shader_signature::StageSignatures::link_simple(&vs,&ps).map_err(|e|format!("restricted signature linkage: {e:?}"))?;
+        println!("simple_float4_link=true");
+        println!("Signature linkage only; DXIL metadata, authentication and execution remain unverified.");
+        return Ok(());
+    }
     let signatures=first=="--signatures";
     let raw=first=="--bitcode";
     let records=first=="--records";
@@ -29,11 +44,8 @@ fn run()->Result<(),String>{
     let path=if raw||evaluate||records||signatures{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
-    let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
-    if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Err("regular file required".into());}
-    let mut bytes=Vec::new();
-    file.take(shader_container::MAX_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
         if raw_inputs.len()!=p.inputs()*4{return Err("incorrect stage input count".into());}
@@ -114,4 +126,13 @@ fn inspect_bitcode(bytes:&[u8])->Result<(),String>{
         println!("function type={} declaration={} calling_convention={} signature={:?} type_ids={:?}",f.type_id,f.declaration,f.calling_convention,signature.kind,signature.references());
     }
     Ok(())
+}
+
+fn read_shader_file(path:std::ffi::OsString)->Result<Vec<u8>,String>{
+    let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+    if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Err("regular file required".into());}
+    let mut bytes=Vec::new();
+    file.take(shader_container::MAX_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>shader_container::MAX_BYTES{return Err("shader file exceeds byte budget".into());}
+    Ok(bytes)
 }
