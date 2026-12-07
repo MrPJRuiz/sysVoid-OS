@@ -15,23 +15,25 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --eval-integer] FILE [unsigned arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32] FILE [arguments]")?;
     let raw=first=="--bitcode";
     let records=first=="--records";
-    let evaluate=first=="--eval-integer";
+    let float=first=="--eval-f32";
+    let evaluate=first=="--eval-integer"||float;
     let path=if raw||evaluate||records{args.next().ok_or("missing bitcode file")?}else{first};
     let mut inputs=Vec::new();
-    if evaluate{for arg in args.by_ref(){if inputs.len()==16{return Err("too many arguments".into());}inputs.push(arg.to_str().ok_or("non-UTF8 input")?.parse::<u64>().map_err(|_|"invalid unsigned integer")?);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --eval-integer] FILE [unsigned arguments]".into());}
+    if evaluate{for arg in args.by_ref(){if inputs.len()==16{return Err("too many arguments".into());}let value=arg.to_str().ok_or("non-UTF8 input")?;inputs.push(if float{u64::from(value.parse::<f32>().map_err(|_|"invalid f32")?.to_bits())}else{value.parse::<u64>().map_err(|_|"invalid unsigned integer")?});}}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32] FILE [arguments]".into());}
     let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
     if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Err("regular file required".into());}
     let mut bytes=Vec::new();
     file.take(shader_container::MAX_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
     if evaluate{
         let p=shader_arithmetic::compile(&bytes).map_err(|e|format!("restricted arithmetic: {e:?}"))?;
+        if p.is_float()!=float{return Err("arithmetic mode does not match function type".into());}
         let result=p.run(&inputs).map_err(|e|format!("arithmetic arguments: {e:?}"))?;
-        println!("integer width={} arguments={} instructions={}",p.width(),p.arguments(),p.instructions());
-        println!("result={result}");return Ok(());
+        println!("width={} arguments={} constants={} instructions={}",p.width(),p.arguments(),p.constants(),p.instructions());
+        if float{println!("result={}",f32::from_bits(result as u32));}else{println!("result={result}");}return Ok(());
     }
     if records{
         shader_bitstream::inspect_events(&bytes,|e|match e{
