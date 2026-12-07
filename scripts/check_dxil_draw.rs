@@ -20,10 +20,12 @@ fn read(path:&std::ffi::OsStr)->Result<Vec<u8>,String>{
 }
 fn run()->Result<(),String>{
     let args:Vec<_>=std::env::args_os().skip(1).collect();
-    let [vs,ps,overflow,root10,root11]=args.as_slice()else{return Err("usage: check-dxil-draw VS PS OVERFLOW_PS ROOT10 ROOT11".into());};
+    let [vs,ps,overflow,root10,root11,cbv10,cbv11]=args.as_slice()else{return Err("usage: check-dxil-draw VS PS OVERFLOW_PS ROOT10 ROOT11 CBV10 CBV11".into());};
     let vs=read(vs)?;let ps=read(ps)?;let overflow=read(overflow)?;
     software_gpu::dxil_draw::qualification(&vs,&ps,&overflow).map_err(|e|format!("DXIL draw: {e:?}"))?;
     let root10=read(root10)?;let root11=read(root11)?;
+    if !win32_d3d12_objects::dxil_cbv_qualification(&read(cbv10)?,&read(cbv11)?){return Err("serialized root CBV qualification failed".into());}
+    println!("PASS: genuine DXC root CBV 1.0 and 1.1 binding, alignment and generation validation");
     if !win32_d3d12_objects::dxil_guest_qualification(&vs,&ps,&overflow,&root10,&root11){return Err("standard DXIL recorded RGBA command qualification failed".into());}
     println!("PASS: experimental public device ABI, serialized DXC root signatures 1.0 and 1.1, public PSO creation and draw dispatch");
     println!("PASS: standard DXIL recorded RGBA command ownership and rollback");
