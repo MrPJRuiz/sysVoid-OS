@@ -105,6 +105,21 @@ impl BackingStore{
         else if b.end<=a.start{let (left,right)=self.bytes.split_at_mut(a.start);Some((&mut right[..a.len()],&left[b]))}
         else{None}
     }
+    // Only supervisor metadata refers to these offsets. Guest virtual
+    // mappings and generation-tagged synthetic addresses remain unchanged.
+    fn compact(&mut self){
+        let mut next=0;
+        for first in 0..BACKING_PAGES{
+            if let Some(slot)=self.slots.iter().position(|s|s.is_some_and(|x|x.first==first)){
+                let old=self.slots[slot].unwrap();
+                let new=BackingSpan{first:next,pages:old.pages};
+                if old!=new{self.bytes.copy_within(old.range(),new.range().start);self.slots[slot]=Some(new);}
+                next+=old.pages;
+            }
+        }
+        self.bytes[next*COPY_CHUNK..].fill(0);
+    }
+    fn empty(&self)->bool{self.slots.iter().all(Option::is_none)&&self.bytes.iter().all(|&x|x==0)}
     fn snapshot(&mut self,source:&Self){
         self.clear();self.slots=source.slots;
         for span in self.slots.into_iter().flatten(){let range=span.range();self.bytes[range.clone()].copy_from_slice(&source.bytes[range]);}
@@ -344,7 +359,7 @@ impl Objects{
     pub fn clear(&mut self,mem:&mut impl ResourceMemory)->bool{
         if !self.release_maps(mem){return false;}*self=Self::new(self.device,self.fence);true
     }
-    pub fn empty(&self)->bool{self.refs==[0;OBJECT_SLOTS]}
+    pub fn empty(&self)->bool{self.refs==[0;OBJECT_SLOTS]&&self.scratch.empty()&&(cfg!(test)||self.storage.empty())}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
     fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
@@ -486,6 +501,7 @@ impl Objects{
     fn bind_error(&mut self)->u64{self.poisoned=true;INVALID}
     fn stencil_policy(&self)->Option<StencilPolicy>{self.pipeline_stencil.or_else(||StencilPolicy::legacy(self.pipeline_mode))}
     fn execute_work(&mut self)->bool{
+        if self.buffers.iter().enumerate().any(|(slot,b)|b.size>self.storage[slot].len()){return false;}
         // Buffer states decay to COMMON at each synchronous submission boundary.
         // Preflight the complete list, including live generations, before writing bytes.
         let mut states=core::array::from_fn::<u32,RESOURCE_SLOTS,_>(|i|if self.buffers[i].texture||self.buffers[i].heap!=1{self.buffers[i].state}else{COMMON});
@@ -691,7 +707,7 @@ impl Objects{
                 if i!=0&&self.refs[i]==0{
                     self.refs[0]-=1;
                     if i==1{self.value=0;}
-                    if let Some(slot)=Self::slot(i){self.storage.release(slot);self.buffers[slot].size=0;}
+                    if let Some(slot)=Self::slot(i){self.storage.release(slot);self.storage.compact();self.buffers[slot].size=0;}
                     if i==6{self.descriptors=0;self.views=[None;8];self.rtvs=[None;8];}
                     if i==8{self.root=None;}
                     if i==10{self.depth.fill(0);self.depth_state=COMMON;self.depth_initialized=false;self.stencil.fill(0);self.stencil_initialized=false;self.stencil_enabled=false;}
@@ -1340,6 +1356,40 @@ mod tests{
             assert!(!d.texture_copy_valid(b,a,Region::checked(0,0,8,8).unwrap(),0,0));
             assert!(!d.texture_copy_valid(a,b,Region::checked(0,0,8,8).unwrap(),0,0));
         }
+    }
+    #[test]fn backing_spans_resize_compact_and_scrub_without_touching_peers(){
+        let mut store=BackingStore::new();let mut scratch=BackingStore::new();
+        assert!(store.empty());assert!(store.plan(0,0).is_none());assert!(store.plan(0,BUFFER_CAPACITY+1).is_none());
+        for (slot,size) in [(0,8192),(1,16384),(2,4097)]{
+            let span=store.plan(slot,size).unwrap();store.install(slot,span);store[slot].fill((slot+1)as u8);
+            assert_eq!(store[slot].len(),size.div_ceil(COPY_CHUNK)*COPY_CHUNK);
+        }
+        let old=store.slots[1].unwrap();store.release(0);store.compact();
+        assert_ne!(store.slots[1],Some(old));assert!(store[1].iter().all(|&x|x==2));assert!(store[2].iter().all(|&x|x==3));
+        assert!(store.bytes[6*COPY_CHUNK..].iter().all(|&x|x==0));
+        let span=store.plan(0,16384).unwrap();store.install(0,span);
+        assert!(store[0].iter().all(|&x|x==0));
+        scratch.snapshot(&store);let (dst,src)=scratch.pair(0,1).unwrap();dst.copy_from_slice(src);
+        assert!(store[0].iter().all(|&x|x==0));assert!(scratch[0].iter().all(|&x|x==2));
+        scratch.clear();assert!(scratch.empty());
+        assert!(store[1].iter().all(|&x|x==2));assert!(store[2].iter().all(|&x|x==3));
+        store.clear();assert!(store.empty());
+    }
+    #[test]fn committed_resource_size_leases_and_scratch_retirement(){
+        let mut d=Objects::new(16,24);d.refs[0]=1;d.storage.clear();let mut m=MappedMemory::new();
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,1,COMMON,1),OK);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,1,COMMON,4097),OK);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,1,COMMON,16384),OK);
+        assert_eq!((d.storage[0].len(),d.storage[1].len(),d.storage[2].len()),(4096,8192,16384));
+        let a=d.resource(d.address(5)).unwrap();let b=d.resource(d.address(7)).unwrap();
+        d.storage[0][0]=0x9a;d.open=true;
+        assert_eq!(d.record(Work::Copy{dst:b,src:a,dst_offset:4096,src_offset:0,len:1}),OK);
+        assert!(d.execute_work());assert!(d.scratch.empty());assert_eq!(d.storage[1][4096],0x9a);
+        assert_eq!(d.call(&mut m,110,[d.address(5),0,0,0,0]),0);
+        assert!(d.storage[0].is_empty());assert_eq!(d.storage[1][4096],0x9a);
+        assert_eq!(create_sized_heap_buffer(&mut d,&mut m,1,COMMON,8193),OK);
+        assert_eq!(d.storage[0].len(),12288);assert!(d.storage[0].iter().all(|&x|x==0));
+        assert!(!d.current(a));assert_eq!(d.storage[1][4096],0x9a);
     }
     #[test]fn full_64_square_texture_four_page_round_trip(){
         for (format,bpp) in [(28u32,4usize),(87,4),(49,2),(61,1)]{
