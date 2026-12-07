@@ -6,7 +6,7 @@ const NAME_LIMIT:usize=128;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Structure,Unsupported,Limit,Reference,Type,Entry,Version}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),Other}
+enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),CbHandle,CbRow,Other}
 #[derive(Clone,Copy)]
 struct Symbol{bytes:[u8;NAME_LIMIT],len:usize}
 const EMPTY_SYMBOL:Symbol=Symbol{bytes:[0;NAME_LIMIT],len:0};
@@ -79,6 +79,7 @@ impl<'a> State<'a>{
                     if w<64&&*raw>>w!=0{return Err(Error::Type);}
                     Value::Integer{ty,bits:bits&mask}
                 }
+                (3,Kind::Pointer{address_space:0,opaque:false},[])=>Value::Undef{ty},
                 (22,Kind::Array(n),fields) if n==fields.len()as u64=>{
                     let [element]=t.references()else{return Err(Error::Type);};
                     let Kind::Integer(w)=self.types.get(*element).ok_or(Error::Type)?.kind else{return Err(Error::Unsupported);};
@@ -148,6 +149,34 @@ impl<'a> State<'a>{
         }
         Ok(id as u64)
     }
+    fn cbv_intrinsics(&self,row:&shader_metadata::CBufferRow)->Result<[u64;2],Error>{
+        let ty=self.type_id(row.symbol.ty)?;
+        if self.value(row.symbol.value)?!=(Value::Undef{ty}){return Err(Error::Type);}
+        let mut fields=[0;5];
+        for (out,v) in fields.iter_mut().zip(row.fields){*out=self.typed_integer(v,32)?;}
+        if fields!=[0,0,0,1,16]{return Err(Error::Unsupported);}
+        let signature=|name:&[u8]|->Result<(u64,&[u16]),Error>{
+            let id=self.symbols[..self.count].iter().position(|s|s.len!=0&&&s.bytes[..s.len]==name).ok_or(Error::Reference)?;
+            let Value::Function{signature,declaration:true,cc:0}=self.values[id]else{return Err(Error::Entry);};
+            let sig=self.types.get(signature).ok_or(Error::Type)?;
+            if sig.kind!=(Kind::Function{variadic:false}){return Err(Error::Type);}
+            Ok((id as u64,sig.references()))
+        };
+        let (create,create_sig)=signature(b"dx.op.createHandle")?;
+        let (load,load_sig)=signature(b"dx.op.cbufferLoadLegacy.f32")?;
+        let [handle,op,class,range,index,nonuniform]=create_sig else{return Err(Error::Type);};
+        let [result,load_op,load_handle,reg]=load_sig else{return Err(Error::Type);};
+        let kind=|id:u16|self.types.get(id).map(|t|t.kind).ok_or(Error::Type);
+        for &id in [op,range,index,load_op,reg]{if kind(id)?!=Kind::Integer(32){return Err(Error::Type);}}
+        if kind(*class)?!=Kind::Integer(8)||kind(*nonuniform)?!=Kind::Integer(1)||handle!=load_handle{return Err(Error::Type);}
+        let h=self.types.get(*handle).ok_or(Error::Type)?;
+        let ret=self.types.get(*result).ok_or(Error::Type)?;
+        if h.kind!=(Kind::Struct{packed:false})||h.references().len()!=1||
+            kind(h.references()[0])?!=(Kind::Pointer{address_space:0,opaque:false})||
+            ret.kind!=(Kind::Struct{packed:false})||ret.references().len()!=4{return Err(Error::Type);}
+        for &id in ret.references(){if kind(id)?!=Kind::Float(32){return Err(Error::Type);}}
+        Ok([create,load])
+    }
     fn stage_io(&self)->Result<StageIo,Error>{
         let i32ty=Kind::Integer(32);
         let i8ty=Kind::Integer(8);
@@ -210,15 +239,19 @@ pub fn inspect(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Resul
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct IoProgram{outputs:[u8;4],ops:[FloatOp;32],count:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum FloatOp{Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
+enum FloatOp{CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
 impl IoProgram{
     pub fn lanes(&self)->Option<[u8;4]>{self.outputs.iter().all(|&i|i<4).then_some(self.outputs)}
     pub fn run(&self,input:[f32;4])->Result<[f32;4],Error>{
+        self.run_with_cbv(input,None)
+    }
+    pub fn run_with_cbv(&self,input:[f32;4],cbv:Option<[f32;4]>)->Result<[f32;4],Error>{
         if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
         let mut values=[0.0f32;36];values[..4].copy_from_slice(&input);
         for (i,&op) in self.ops[..self.count].iter().enumerate(){
             let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
             let v=match op{
+                FloatOp::CBuffer(lane)=>cbv.ok_or(Error::Unsupported)?[lane as usize],
                 FloatOp::Constant(bits)=>f32::from_bits(bits),
                 FloatOp::Add(a,b)=>get(a)?+get(b)?,
                 FloatOp::Sub(a,b)=>get(a)?-get(b)?,
@@ -234,12 +267,12 @@ struct Body<'a,'t>{
     state:&'a mut State<'t>,io:StageIo,active:bool,seen:bool,declared:bool,
     local:bool,local_seen:bool,ty:Option<u16>,calls:usize,returned:bool,
     outputs:[u8;4],written:u8,ops:[FloatOp;32],op_count:usize,
-    precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
+    cbv:Option<[u64;2]>,precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
 }
 impl<'a,'t> Body<'a,'t>{
     fn new(state:&'a mut State<'t>,io:StageIo,precise:Option<shader_metadata::Precise>)->Self{
         Self{state,io,active:false,seen:false,declared:false,local:false,local_seen:false,
-            ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
+            cbv:None,ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
     }
     fn relative(&self,distance:u64)->Result<Value,Error>{
         if distance==0{return Err(Error::Reference);}
@@ -288,7 +321,7 @@ impl<'a,'t> Body<'a,'t>{
         if r.code==1{
             if a.len()!=1{return Err(Error::Structure);}
             let ty=self.state.type_id(a[0])?;
-            if !matches!(self.state.types.get(ty).unwrap().kind,Kind::Integer(8|32)|Kind::Float(32)){return Err(Error::Type);}
+            if !matches!(self.state.types.get(ty).unwrap().kind,Kind::Integer(1|8|32)|Kind::Float(32)){return Err(Error::Type);}
             self.ty=Some(ty);return Ok(());
         }
         let ty=self.ty.ok_or(Error::Structure)?;
@@ -340,7 +373,13 @@ impl<'a,'t> Body<'a,'t>{
             let id=self.emit(op)?;
             return self.state.push(Value::FloatExpr(id));
         }
-        if r.code!=34||a.len()!=9||a[0]!=0||a[1]!=32768{return Err(Error::Unsupported);}
+        if r.code==26&&self.cbv.is_some(){
+            let [aggregate,lane]=a else{return Err(Error::Unsupported);};
+            if *lane>=4||self.relative(*aggregate)?!=Value::CbRow{return Err(Error::Type);}
+            let id=self.emit(FloatOp::CBuffer(*lane as u8))?;
+            return self.state.push(Value::FloatExpr(id));
+        }
+        if r.code!=34||a.len()<5||a[0]!=0||a[1]!=32768{return Err(Error::Unsupported);}
         if self.calls>=32{return Err(Error::Limit);}
         self.calls+=1;
         let callee=(self.state.count as u64).checked_sub(a[3]).ok_or(Error::Reference)?;
@@ -348,6 +387,18 @@ impl<'a,'t> Body<'a,'t>{
         let Value::Function{signature,declaration:true,cc:0}=self.state.value(callee)? else{return Err(Error::Type);};
         if u64::from(signature)!=a[2]{return Err(Error::Type);}
         let opcode=self.integer(a[4],32)?;
+        if let Some([create,load])=self.cbv{
+            if callee==create{
+                if a.len()!=9||opcode!=57||self.integer(a[5],8)?!=2||self.integer(a[6],32)?!=0||
+                    self.integer(a[7],32)?!=0||self.integer(a[8],1)?!=0{return Err(Error::Unsupported);}
+                return self.state.push(Value::CbHandle);
+            }
+            if callee==load{
+                if a.len()!=7||opcode!=59||self.relative(a[5])?!=Value::CbHandle||self.integer(a[6],32)?!=0{return Err(Error::Unsupported);}
+                return self.state.push(Value::CbRow);
+            }
+        }
+        if a.len()!=9{return Err(Error::Unsupported);}
         if self.integer(a[5],32)?!=0||self.integer(a[6],32)?!=0{return Err(Error::Unsupported);}
         let column=self.integer(a[7],8)?;
         if column>=4{return Err(Error::Reference);}
@@ -369,17 +420,30 @@ impl<'a,'t> Body<'a,'t>{
     }
 }
 pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
+    compile_io(bytes,m,major,minor,sig,false)
+}
+pub fn compile_stage_cbv(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
+    if m.stage!=0{return Err(Error::Unsupported);}
+    compile_io(bytes,m,major,minor,sig,true)
+}
+fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>,cbv:bool)->Result<IoProgram,Error>{
     if major!=6||minor!=0{return Err(Error::Unsupported);}
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let mut state=State::new(&types);let mut error=None;
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     state.finish(m,major,minor)?;
-    let rows=shader_metadata::inspect_signatures(bytes,m.stage).map_err(|_|Error::Entry)?;
+    let rows=if cbv{shader_metadata::inspect_cbuffer_signatures(bytes,m.stage)}else{shader_metadata::inspect_signatures(bytes,m.stage)}.map_err(|_|Error::Entry)?;
+    let cbv_intrinsics=if cbv{
+        let row=shader_metadata::inspect_cbuffer(bytes,m.stage).map_err(|_|Error::Entry)?;
+        inspect_cbuffer_types(bytes,&row)?;
+        Some(state.cbv_intrinsics(&row)?)
+    }else{None};
     state.validate_signatures(&rows,sig)?;
     let io=state.stage_io()?;
     if let Some(p)=m.precise{if state.integer32(p.value,p.ty)?!=1{return Err(Error::Unsupported);}}
     let mut body=Body::new(&mut state,io,m.precise);
+    body.cbv=cbv_intrinsics;
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=body.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     body.finish()
