@@ -56,8 +56,9 @@ export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
 export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
 export SYSVOID_DXIL_OVERFLOW_FIXTURE="$fixtures/overflow.dxil"
 phase=native-build
-cargo build --release --locked --offline --features dxil-stage-self-test --target-dir "$work/native"
+python3 scripts/build_pe_fixture.py
+cargo build --release --locked --offline --features dxil-pe-self-test --target-dir "$work/native"
 cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir "$work/boot"
 phase=native-qemu
-python3 scripts/smoke_boot.py "$code" "$vars" --image "$work/native/x86_64-unknown-uefi/release/sysvoid.efi" --program "$work/boot/x86_64-unknown-none/release/boot-check" --expect-dxil-stage
+python3 scripts/smoke_boot.py "$code" "$vars" --image "$work/native/x86_64-unknown-uefi/release/sysvoid.efi" --program "$work/boot/x86_64-unknown-none/release/boot-check" --expect-dxil-pe
 echo 'PASS: native DXIL QEMU qualification'
