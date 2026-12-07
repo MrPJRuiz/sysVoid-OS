@@ -8,13 +8,15 @@ import argparse
 from pathlib import Path
 import subprocess
 import tempfile
+import unittest
+from unittest.mock import patch
 
 VERTEX = """float4 main(float4 pos : POSITION) : SV_Position {
     return pos;
 }
 """
 PIXEL = """float4 main(float4 pos : SV_Position) : SV_Target {
-    return float4(pos.x, pos.y, 0.25f, 1.0f);
+    return float4(pos.y, pos.x, pos.z, pos.w);
 }
 """
 INCOMPATIBLE_PIXEL = """float4 main(float4 color : COLOR0) : SV_Target {
@@ -22,17 +24,63 @@ INCOMPATIBLE_PIXEL = """float4 main(float4 color : COLOR0) : SV_Target {
 }
 """
 
-def invoke(command, *, success=True, marker=None):
+def invoke(command, *, marker=None, expected_error=None):
+    """Only a deliberate inspector rejection counts as a negative pass."""
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
-    if (result.returncode == 0) != success or (marker and marker not in result.stdout.splitlines()):
+    expected_code = 1 if expected_error else 0
+    if (result.returncode != expected_code
+            or (marker and marker not in result.stdout.splitlines())
+            or (expected_error and (
+                result.stdout.strip()
+                or result.stderr.strip() != f"Shader inspection refused: {expected_error}"
+            ))):
         raise RuntimeError(f"unexpected result for {command}: {result.returncode}\n{result.stdout}\n{result.stderr}")
     return result.stdout
 
+
+class HarnessTests(unittest.TestCase):
+    def check_result(self, code, stdout="", stderr="", **kwargs):
+        result = subprocess.CompletedProcess(["inspector"], code, stdout, stderr)
+        with patch("subprocess.run", return_value=result):
+            return invoke(["inspector"], **kwargs)
+
+    def test_success_requires_exact_marker(self):
+        self.assertEqual(self.check_result(0, "accepted\n", marker="accepted"), "accepted\n")
+        with self.assertRaises(RuntimeError):
+            self.check_result(0, "not accepted\n", marker="accepted")
+
+    def test_only_expected_rejection_passes(self):
+        error = "restricted signature linkage: Stage"
+        diagnostic = f"Shader inspection refused: {error}\n"
+        self.assertEqual(self.check_result(1, stderr=diagnostic, expected_error=error), "")
+        for code, stdout, stderr in [
+            (-11, "", diagnostic), (101, "", diagnostic), (2, "", diagnostic),
+            (0, "", diagnostic), (1, "", "unrelated failure"),
+            (1, "partial success\n", diagnostic), (1, "", diagnostic + "panic\n"),
+        ]:
+            with self.subTest(code=code, stdout=stdout, stderr=stderr):
+                with self.assertRaises(RuntimeError):
+                    self.check_result(code, stdout, stderr, expected_error=error)
+
+    def test_timeout_is_not_rejection(self):
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(["inspector"], 60)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                invoke(["inspector"], expected_error="restricted signature linkage: Stage")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dxc", required=True, type=Path, help="path to a selected DXC executable")
-    parser.add_argument("--inspector", required=True, type=Path, help="path to built shader-inspect")
+    parser.add_argument("--self-test", action="store_true", help="test the qualification harness without DXC")
+    parser.add_argument("--dxc", type=Path, help="path to a selected DXC executable")
+    parser.add_argument("--inspector", type=Path, help="path to built shader-inspect")
     args = parser.parse_args()
+    if args.self_test:
+        if args.dxc or args.inspector:
+            parser.error("--self-test cannot be combined with tool paths")
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(HarnessTests)
+        return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
+    if not args.dxc or not args.inspector:
+        parser.error("--dxc and --inspector are required for compiler qualification")
     dxc, inspector = str(args.dxc.resolve()), str(args.inspector.resolve())
     print(invoke([dxc, "--version"]).strip())
     with tempfile.TemporaryDirectory(prefix="sysvoid-dxc-") as temporary:
@@ -47,12 +95,16 @@ def main():
             hlsl.write_text(source, encoding="ascii")
             invoke([dxc, "-T", profile, "-E", "main", "-Fo", str(binary), str(hlsl)])
             binaries[name] = str(binary)
-            print(invoke([inspector, "--signatures", str(binary)]).strip())
+            stage = 1 if profile.startswith("vs_") else 0
+            report = invoke([inspector, "--signatures", str(binary)], marker=f"signature stage={stage}")
+            if "simple_float4=true" not in report.splitlines():
+                raise RuntimeError(f"{name}: expected restricted float4 signature\n{report}")
+            print(report.strip())
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
-        invoke([inspector, "--link-signatures", p, v], success=False)
-        invoke([inspector, "--link-signatures", v, bad], success=False)
+        invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
+        invoke([inspector, "--link-signatures", v, bad], expected_error="restricted signature linkage: Unsupported")
     print("DXC structural signature/linkage qualification passed; execution not tested.")
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
