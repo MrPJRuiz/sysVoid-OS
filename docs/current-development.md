@@ -1,32 +1,29 @@
 # Current development handoff
 
-Main remains at the user-requested promotion `57ddeba` (orientation/culling).
-The mapping handoff at `a1d1b3c` records 57 hosted tests and the combined
-native QEMU gate passing. The later mapped-texture branch has pending CI.
+Main remains at `57ddeba` (orientation/culling). The last recorded completed
+local qualification is `a1d1b3c` (57 hosted tests and native QEMU gate).
+Mapped texture integration and the three-resource pool have CI running.
 
-Continue on `dev/win32-d3d12-three-resources-staging`, based on
-`dev/win32-d3d12-mapped-texture-staging` at `3b27829`.
+Continue on `dev/win32-d3d12-large-buffers-staging`, based on
+`dev/win32-d3d12-three-resources-staging` at `fc2f957`.
 
-Implemented a bounded three-resource pool (previously two): existing immutable
-COM identities remain fixed and a third identity is appended. Distinct
-source/destination slots are selected explicitly in all staged copy and draw
-paths. Depth keeps its dedicated resource and a disjoint sentinel. Synthetic
-GPU address generation spacing is widened to prevent overlap with slot two.
-Each task reserves three independently revocable guarded NX mapping pages.
+Implemented a bounded 8192-byte graphics buffer capacity (previously 4096),
+two independently reserved physical frames per resource, and contiguous
+task-local virtual mappings of only the required pages. Full-span PTE
+preflight precedes mapping or revocation. Both pages are zeroed on release.
+Graphics synchronization prevalidates each 4096-byte chunk without changing
+the generic user-copy limit. Synthetic GPU address spacing is widened to
+avoid overlapping resource generations and slots. Rendering still uses the
+logical 4096-byte 32x32 target, not the larger backing array.
 
-New hosted coverage creates upload, texture and readback simultaneously, checks
-capacity refusal, same-list copy visibility, stale generation rejection,
-transactional rollback and mapping cleanup. The native footprint client now
-keeps both CPU heap mappings and the texture live at once, verifies the
-third resource and pointer differ, checks every readback word and releases
-all three before continuing the original regression tests.
+The native footprint client now uploads and reads a complete 32x32 RGBA8
+texture with 256-byte row pitch, three simultaneously live resources and
+both CPU mappings spanning two pages. All 8192 readback bytes, including
+row padding, are checked. A hosted test exercises the exact 8064-byte
+footprint, 8193-byte rejection, page bounds and zeroing on teardown.
 
-Qualification pending: hosted Rust suite, PE rebuild and image-size verification,
-release UEFI build, native QEMU gate and stack/memory budget verification.
-No claim of passing new tests until actual results are available. Buffer
-capacity remains 4096 bytes each, textures 32x32 RGBA8, one dedicated depth
-resource, and private opt-in device creation. Physical GPU acceleration,
-general shader execution and standard D3D12 feature levels remain unsupported.
-
-Next: qualify this pool, then expand buffer size and multi-page mapping so a
-complete 32x32 pitched texture fits a single upload/readback resource.
+Qualification pending: compile, hosted tests, PE image size, QEMU and kernel
+stack/frame budget. No new test pass is claimed. The pool remains three
+resources plus dedicated depth; the device remains private and software-only.
+Next after qualification: generalize bounded texture dimensions and formats,
+then increase capacity with scalable backing allocation and further shader work.
