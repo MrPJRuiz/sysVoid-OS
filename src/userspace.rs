@@ -2452,7 +2452,7 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
     #[cfg(feature="dxil-pe-self-test")]
     {
         verify_win32_dxgi_pair(frames,timer_verified,0x6a01,include_bytes!("../target/pe-fixture/win32/d3ddxil.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
-        serial::write(b"sysVoid: two isolated PE standard DXIL clients verified public device root PSO draw methods RGBA readback and stale pipeline rejection\r\n");
+        serial::write(b"sysVoid: two isolated PE standard DXIL clients verified public device root PSO draw copy mapped RGBA readback and stale pipeline rejection\r\n");
     }
     #[cfg(feature="win32-d3d12-object-self-test")]
     {
