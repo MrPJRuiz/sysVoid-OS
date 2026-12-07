@@ -8,6 +8,7 @@ const MAX_NODES:usize=256;
 const MAX_FIELDS:usize=32;
 const MAX_STRING:usize=128;
 const MAX_NAMES:usize=32;
+const MAX_BLOCKS:usize=8;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Bitstream(shader_bitstream::Error),Budget,Structure,Encoding,Reference,Missing,Stage}
@@ -31,7 +32,7 @@ struct Named{name:Entry,refs:[u64;MAX_FIELDS],len:usize}
 const EMPTY_NAME:Named=Named{name:EMPTY,refs:[0;MAX_FIELDS],len:0};
 struct Graph{
     items:[Entry;MAX_NODES],count:usize,names:[Named;MAX_NAMES],name_count:usize,
-    pending:Option<Entry>,active:bool,seen:bool,
+    pending:Option<Entry>,active:bool,blocks:usize,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Summary{
@@ -44,12 +45,13 @@ impl Summary{
     pub fn entry_name(&self)->&str{core::str::from_utf8(&self.entry_name[..self.entry_name_len]).unwrap_or("")}
 }
 impl Graph{
-    fn new()->Self{Self{items:[EMPTY;MAX_NODES],count:0,names:[EMPTY_NAME;MAX_NAMES],name_count:0,pending:None,active:false,seen:false}}
+    fn new()->Self{Self{items:[EMPTY;MAX_NODES],count:0,names:[EMPTY_NAME;MAX_NAMES],name_count:0,pending:None,active:false,blocks:0}}
     fn event(&mut self,event:Event<'_>)->Result<(),Error>{
         match event{
             Event::Enter{block:15,parent:Some(8)}=>{
-                if self.seen||self.active{return Err(Error::Structure);}
-                self.active=true;self.seen=true;
+                if self.active{return Err(Error::Structure);}
+                if self.blocks==MAX_BLOCKS{return Err(Error::Budget);}
+                self.blocks+=1;self.active=true;
             }
             Event::Enter{..} if self.active=>return Err(Error::Structure),
             Event::Exit{block:15} if self.active=>{
@@ -100,7 +102,7 @@ impl Graph{
         self.item(n.refs[0],Item::Node)
     }
     fn finish(&self,stage:u16)->Result<Summary,Error>{
-        if self.active||self.pending.is_some()||!self.seen{return Err(Error::Structure);}
+        if self.active||self.pending.is_some()||self.blocks==0{return Err(Error::Structure);}
         for e in &self.items[..self.count]{
             if e.kind==Item::Node&&e.fields().iter().any(|&v|v>self.count as u64){return Err(Error::Reference);}
         }
@@ -160,6 +162,19 @@ mod tests{
         let mut g=fixture();g.names[1].refs[0]=6;assert_eq!(g.finish(1),Err(Error::Structure));
         let mut g=fixture();g.names[0].refs[0]=0;assert_eq!(g.finish(1),Err(Error::Reference));
         let mut g=fixture();g.items[7].fields[1]=5;assert_eq!(g.finish(1),Err(Error::Reference));
+    }
+    #[test]fn separate_module_metadata_kind_block_preserves_ids(){
+        let mut g=fixture();
+        g.event(Event::Enter{block:15,parent:Some(8)}).unwrap();
+        record(&mut g,6,&[0,100,98,103]).unwrap();
+        g.event(Event::Exit{block:15}).unwrap();
+        assert_eq!(g.finish(1).unwrap().entry_name(),"main");
+        assert_eq!(g.finish(1).unwrap().nodes,8);
+        for _ in 2..MAX_BLOCKS{
+            g.event(Event::Enter{block:15,parent:Some(8)}).unwrap();
+            g.event(Event::Exit{block:15}).unwrap();
+        }
+        assert_eq!(g.event(Event::Enter{block:15,parent:Some(8)}),Err(Error::Budget));
     }
     #[test]fn rejects_unknown_and_unpaired_records(){
         let mut g=Graph::new();assert_eq!(record(&mut g,35,&[]),Err(Error::Encoding));
