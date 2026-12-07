@@ -87,6 +87,8 @@ mod launcher;
 #[cfg(not(feature = "exception-self-test"))]
 mod load_layout;
 mod memory;
+#[cfg(feature="win32-d3d12-object-self-test")]
+mod frame_span;
 #[cfg(feature = "nvme-self-test")]
 mod nvme;
 #[cfg(not(feature = "exception-self-test"))]
