@@ -160,6 +160,7 @@ jobs:
           rustc --edition=2024 scripts/shader_inspect.rs --target x86_64-unknown-linux-gnu -o target/registry-host/shader-inspect
           python3 scripts/check_dxc_signatures.py --self-test
           python3 scripts/fixtures/shader_signature_fixture.py target/registry-host
+          python3 scripts/check_dxc_signatures.py --structural-fixtures target/registry-host --inspector target/registry-host/shader-inspect
           target/registry-host/shader-inspect --signatures target/registry-host/signature-vs.dxil | grep -x 'output name=SV_Position index=0 system=1 component=3 register=0 mask=15 usage=0 stream=0 precision=0'
           target/registry-host/shader-inspect --signatures target/registry-host/signature-ps.dxil | grep -x 'output name=SV_Target index=0 system=64 component=3 register=0 mask=15 usage=0 stream=0 precision=0'
           target/registry-host/shader-inspect --signatures target/registry-host/signature-ps.dxil | grep -x 'simple_float4=true'
@@ -372,6 +373,7 @@ jobs:
           rustc --edition=2024 scripts/shader_inspect.rs --target x86_64-unknown-linux-gnu -o target/registry-host/shader-inspect
           python3 scripts/check_dxc_signatures.py --self-test
           python3 scripts/fixtures/shader_signature_fixture.py target/registry-host
+          python3 scripts/check_dxc_signatures.py --structural-fixtures target/registry-host --inspector target/registry-host/shader-inspect
           target/registry-host/shader-inspect --signatures target/registry-host/signature-vs.dxil | grep -x 'output name=SV_Position index=0 system=1 component=3 register=0 mask=15 usage=0 stream=0 precision=0'
           target/registry-host/shader-inspect --signatures target/registry-host/signature-ps.dxil | grep -x 'output name=SV_Target index=0 system=64 component=3 register=0 mask=15 usage=0 stream=0 precision=0'
           target/registry-host/shader-inspect --signatures target/registry-host/signature-ps.dxil | grep -x 'simple_float4=true'
