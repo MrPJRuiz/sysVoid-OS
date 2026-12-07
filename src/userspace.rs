@@ -2315,7 +2315,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
         let mut sequence=1u64;
         // The trusted depth-policy fixture checks 102 cases with two complete
         // row-readback submissions each. Keep a finite larger budget only for
-        // that test pair. The 192-case stencil pair uses 32768; ordinary
+        // that test pair. The 204-case stencil/cull pair uses 32768; ordinary
         // probes retain their original limit.
         let dispatch_limit=if cfg!(feature="win32-d3d12-stencil-self-test")&&first==0x6301{32768}
             else if cfg!(feature="win32-d3d12-depth-self-test")&&first==0x6201{16384}else{1024};
@@ -2440,6 +2440,7 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
                                                     verify_win32_dxgi_pair(frames,timer_verified,0x6301,include_bytes!("../target/pe-fixture/win32/d3dstencil.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
                                                     serial::write(b"sysVoid: two isolated PE D3D12 stencil clients verified replace and equal masking\r\n");
                                                     serial::write(b"sysVoid: two isolated PE D3D12 stencil policy clients verified 192 mask comparison operation cases and complete stencil probes\r\n");
+                                                    serial::write(b"sysVoid: two isolated PE D3D12 raster clients verified 12 cull and front winding cases with stencil preservation\r\n");
                                                     #[cfg(feature="win32-d3d12-blend-self-test")]
                                                     {
                                                         verify_win32_dxgi_pair(frames,timer_verified,0x6401,include_bytes!("../target/pe-fixture/win32/d3dblend.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;

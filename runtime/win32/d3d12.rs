@@ -214,6 +214,7 @@ sysvoid_SvRecordExperimentalBindings:
 // Optional upper bits: tag at 16, comparison at 17..20 (0 disables),
 // write enable at 21. Stencil: tag at 22, read mask 23..30, write mask
 // 31..38, comparison 39..42, fail/depth-fail/pass ops 43..46/47..50/51..54.
+// Raster: tag at 55, front-CCW at 56, cull mode at 57..58.
 // This is not a standard D3D12 pipeline descriptor.
 .globl sysvoid_SvCreateExperimentalPipeline
 sysvoid_SvCreateExperimentalPipeline:

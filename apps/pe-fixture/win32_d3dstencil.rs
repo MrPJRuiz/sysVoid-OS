@@ -405,7 +405,7 @@ pixel_check:
     inc edi
     cmp edi,32
     jb row_loop
-    // Check 192 stencil policies, then probe the complete stored stencil plane.
+    // Check 192 stencil policies and 12 cull/winding cases, then probe stencil.
     lea rax,[rip+stencil_cases]
     mov [rsp+432],rax
 stencil_case:
@@ -444,6 +444,14 @@ stencil_case:
     mov [rsp+466],dx
     mov [rsp+470],dx
     mov [rsp+474],dx
+    mov rax,[rsp+432]
+    test byte ptr [rax+11],2
+    jz primary_winding_ready
+    mov eax,[rsp+464]
+    mov edx,[rsp+472]
+    mov [rsp+464],edx
+    mov [rsp+472],eax
+primary_winding_ready:
     mov rcx,r14
     mov edx,256
     lea r8,[rsp+464]
@@ -562,7 +570,9 @@ policy_pixel:
     cmp edx,27
     ja policy_check
     mov rdx,[rsp+432]
-    mov eax,[rdx+12]
+    test byte ptr [rdx+11],1
+    jz policy_check
+    mov eax,0xffff0080
 policy_check:
     cmp [rsp+192+rcx*4],eax
     jne fail
@@ -729,7 +739,7 @@ probe_check:
     inc edi
     cmp edi,32
     jb probe_row
-    add qword ptr [rsp+432],16
+    add qword ptr [rsp+432],12
     mov rax,[rsp+432]
     cmp qword ptr [rax],0
     jne stencil_case
@@ -874,584 +884,417 @@ half_factor:
     .long 0x3f000000,0x3f000000,0x3f000000,0x3f000000
 probe_vertices:
     .byte 0,0,0,0,32,0,0,0,0,32,0,0,0,32,0,0,32,0,0,0,32,32,0,0
-// Records: 64-bit selector; old/ref/expected stencil/padding; expected color.
+// Records: selector; old/ref/expected stencil/flags. Flags: bit 0 draws color,
+// bit 1 reverses the primary triangle winding. The probe uses legacy no-cull.
 .p2align 3
 stencil_cases:
     .quad 0x888ffffd10304
     .byte 0,9,0,0
-    .long 0xffff0000
     .quad 0x88887ffd10304
     .byte 255,9,255,0
-    .long 0xffff0000
     .quad 0x888f87fd10304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0x888807fd10304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x88c7fffc30304
     .byte 0,9,0,0
-    .long 0xffff0000
     .quad 0x88c07ffc30304
     .byte 255,9,255,0
-    .long 0xffff0000
     .quad 0x88c787fc30304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0x88c007fc30304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x88c7fffd10304
-    .byte 0,9,0,0
-    .long 0xffff0080
+    .byte 0,9,0,1
     .quad 0x88c07ffd10304
-    .byte 255,9,255,0
-    .long 0xffff0080
+    .byte 255,9,255,1
     .quad 0x88c787fd10304
-    .byte 165,9,165,0
-    .long 0xffff0080
+    .byte 165,9,165,1
     .quad 0x88c007fd10304
-    .byte 90,9,90,0
-    .long 0xffff0080
+    .byte 90,9,90,1
     .quad 0x890ffffd10304
     .byte 0,9,0,0
-    .long 0xffff0000
     .quad 0x89087ffd10304
     .byte 255,9,240,0
-    .long 0xffff0000
     .quad 0x890f87fd10304
     .byte 165,9,5,0
-    .long 0xffff0000
     .quad 0x890807fd10304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x90c7fffc30304
     .byte 0,9,0,0
-    .long 0xffff0000
     .quad 0x90c07ffc30304
     .byte 255,9,240,0
-    .long 0xffff0000
     .quad 0x90c787fc30304
     .byte 165,9,5,0
-    .long 0xffff0000
     .quad 0x90c007fc30304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x108c7fffd10304
-    .byte 0,9,0,0
-    .long 0xffff0080
+    .byte 0,9,0,1
     .quad 0x108c07ffd10304
-    .byte 255,9,240,0
-    .long 0xffff0080
+    .byte 255,9,240,1
     .quad 0x108c787fd10304
-    .byte 165,9,5,0
-    .long 0xffff0080
+    .byte 165,9,5,1
     .quad 0x108c007fd10304
-    .byte 90,9,90,0
-    .long 0xffff0080
+    .byte 90,9,90,1
     .quad 0x898ffffd10304
     .byte 0,9,9,0
-    .long 0xffff0000
     .quad 0x89887ffd10304
     .byte 255,9,249,0
-    .long 0xffff0000
     .quad 0x898f87fd10304
     .byte 165,9,5,0
-    .long 0xffff0000
     .quad 0x898807fd10304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x98c7fffc30304
     .byte 0,9,9,0
-    .long 0xffff0000
     .quad 0x98c07ffc30304
     .byte 255,9,249,0
-    .long 0xffff0000
     .quad 0x98c787fc30304
     .byte 165,9,5,0
-    .long 0xffff0000
     .quad 0x98c007fc30304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x188c7fffd10304
-    .byte 0,9,9,0
-    .long 0xffff0080
+    .byte 0,9,9,1
     .quad 0x188c07ffd10304
-    .byte 255,9,249,0
-    .long 0xffff0080
+    .byte 255,9,249,1
     .quad 0x188c787fd10304
-    .byte 165,9,5,0
-    .long 0xffff0080
+    .byte 165,9,5,1
     .quad 0x188c007fd10304
-    .byte 90,9,90,0
-    .long 0xffff0080
+    .byte 90,9,90,1
     .quad 0x8a0ffffd10304
     .byte 0,9,1,0
-    .long 0xffff0000
     .quad 0x8a087ffd10304
     .byte 255,9,255,0
-    .long 0xffff0000
     .quad 0x8a0f87fd10304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0x8a0807fd10304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0xa0c7fffc30304
     .byte 0,9,1,0
-    .long 0xffff0000
     .quad 0xa0c07ffc30304
     .byte 255,9,255,0
-    .long 0xffff0000
     .quad 0xa0c787fc30304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0xa0c007fc30304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x208c7fffd10304
-    .byte 0,9,1,0
-    .long 0xffff0080
+    .byte 0,9,1,1
     .quad 0x208c07ffd10304
-    .byte 255,9,255,0
-    .long 0xffff0080
+    .byte 255,9,255,1
     .quad 0x208c787fd10304
-    .byte 165,9,165,0
-    .long 0xffff0080
+    .byte 165,9,165,1
     .quad 0x208c007fd10304
-    .byte 90,9,90,0
-    .long 0xffff0080
+    .byte 90,9,90,1
     .quad 0x8a8ffffd10304
     .byte 0,9,0,0
-    .long 0xffff0000
     .quad 0x8a887ffd10304
     .byte 255,9,254,0
-    .long 0xffff0000
     .quad 0x8a8f87fd10304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0x8a8807fd10304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0xa8c7fffc30304
     .byte 0,9,0,0
-    .long 0xffff0000
     .quad 0xa8c07ffc30304
     .byte 255,9,254,0
-    .long 0xffff0000
     .quad 0xa8c787fc30304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0xa8c007fc30304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x288c7fffd10304
-    .byte 0,9,0,0
-    .long 0xffff0080
+    .byte 0,9,0,1
     .quad 0x288c07ffd10304
-    .byte 255,9,254,0
-    .long 0xffff0080
+    .byte 255,9,254,1
     .quad 0x288c787fd10304
-    .byte 165,9,165,0
-    .long 0xffff0080
+    .byte 165,9,165,1
     .quad 0x288c007fd10304
-    .byte 90,9,90,0
-    .long 0xffff0080
+    .byte 90,9,90,1
     .quad 0x8b0ffffd10304
     .byte 0,9,255,0
-    .long 0xffff0000
     .quad 0x8b087ffd10304
     .byte 255,9,240,0
-    .long 0xffff0000
     .quad 0x8b0f87fd10304
     .byte 165,9,85,0
-    .long 0xffff0000
     .quad 0x8b0807fd10304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0xb0c7fffc30304
     .byte 0,9,255,0
-    .long 0xffff0000
     .quad 0xb0c07ffc30304
     .byte 255,9,240,0
-    .long 0xffff0000
     .quad 0xb0c787fc30304
     .byte 165,9,85,0
-    .long 0xffff0000
     .quad 0xb0c007fc30304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x308c7fffd10304
-    .byte 0,9,255,0
-    .long 0xffff0080
+    .byte 0,9,255,1
     .quad 0x308c07ffd10304
-    .byte 255,9,240,0
-    .long 0xffff0080
+    .byte 255,9,240,1
     .quad 0x308c787fd10304
-    .byte 165,9,85,0
-    .long 0xffff0080
+    .byte 165,9,85,1
     .quad 0x308c007fd10304
-    .byte 90,9,90,0
-    .long 0xffff0080
+    .byte 90,9,90,1
     .quad 0x8b8ffffd10304
     .byte 0,9,1,0
-    .long 0xffff0000
     .quad 0x8b887ffd10304
     .byte 255,9,240,0
-    .long 0xffff0000
     .quad 0x8b8f87fd10304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0x8b8807fd10304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0xb8c7fffc30304
     .byte 0,9,1,0
-    .long 0xffff0000
     .quad 0xb8c07ffc30304
     .byte 255,9,240,0
-    .long 0xffff0000
     .quad 0xb8c787fc30304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0xb8c007fc30304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x388c7fffd10304
-    .byte 0,9,1,0
-    .long 0xffff0080
+    .byte 0,9,1,1
     .quad 0x388c07ffd10304
-    .byte 255,9,240,0
-    .long 0xffff0080
+    .byte 255,9,240,1
     .quad 0x388c787fd10304
-    .byte 165,9,165,0
-    .long 0xffff0080
+    .byte 165,9,165,1
     .quad 0x388c007fd10304
-    .byte 90,9,90,0
-    .long 0xffff0080
+    .byte 90,9,90,1
     .quad 0x8c0ffffd10304
     .byte 0,9,255,0
-    .long 0xffff0000
     .quad 0x8c087ffd10304
     .byte 255,9,254,0
-    .long 0xffff0000
     .quad 0x8c0f87fd10304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0x8c0807fd10304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0xc0c7fffc30304
     .byte 0,9,255,0
-    .long 0xffff0000
     .quad 0xc0c07ffc30304
     .byte 255,9,254,0
-    .long 0xffff0000
     .quad 0xc0c787fc30304
     .byte 165,9,165,0
-    .long 0xffff0000
     .quad 0xc0c007fc30304
     .byte 90,9,90,0
-    .long 0xffff0000
     .quad 0x408c7fffd10304
-    .byte 0,9,255,0
-    .long 0xffff0080
+    .byte 0,9,255,1
     .quad 0x408c07ffd10304
-    .byte 255,9,254,0
-    .long 0xffff0080
+    .byte 255,9,254,1
     .quad 0x408c787fd10304
-    .byte 165,9,165,0
-    .long 0xffff0080
+    .byte 165,9,165,1
     .quad 0x408c007fd10304
-    .byte 90,9,90,0
-    .long 0xffff0080
+    .byte 90,9,90,1
     .quad 0x18b0ff80510304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b0ff80510304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b0ff80510304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b0ff87d10304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b0ff87d10304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b0ff87d10304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b0fff8510304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b0fff8510304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b0fff8510304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b0ffffd10304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b0ffffd10304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b0ffffd10304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b17f80510304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b17f80510304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b17f80510304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b17f87d10304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b17f87d10304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b17f87d10304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b17ff8510304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b17ff8510304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b17ff8510304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b17fffd10304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b17fffd10304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b17fffd10304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b1ff80510304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b1ff80510304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b1ff80510304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b1ff87d10304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b1ff87d10304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b1ff87d10304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b1fff8510304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b1fff8510304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b1fff8510304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b1ffffd10304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b1ffffd10304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b1ffffd10304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b27f80510304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b27f80510304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b27f80510304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b27f87d10304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b27f87d10304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b27f87d10304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b27ff8510304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b27ff8510304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b27ff8510304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b27fffd10304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b27fffd10304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b27fffd10304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b2ff80510304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b2ff80510304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b2ff80510304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b2ff87d10304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b2ff87d10304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b2ff87d10304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b2fff8510304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b2fff8510304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b2fff8510304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b2ffffd10304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b2ffffd10304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b2ffffd10304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b37f80510304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b37f80510304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b37f80510304
     .byte 165,182,90,0
-    .long 0xffff0000
     .quad 0x18b37f87d10304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b37f87d10304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b37f87d10304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b37ff8510304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b37ff8510304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b37ff8510304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b37fffd10304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b37fffd10304
     .byte 165,165,90,0
-    .long 0xffff0000
     .quad 0x18b37fffd10304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b3ff80510304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b3ff80510304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b3ff80510304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b3ff87d10304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b3ff87d10304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b3ff87d10304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b3fff8510304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b3fff8510304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b3fff8510304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b3ffffd10304
     .byte 165,148,90,0
-    .long 0xffff0000
     .quad 0x18b3ffffd10304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b3ffffd10304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b47f80510304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b47f80510304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b47f80510304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b47f87d10304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b47f87d10304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b47f87d10304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b47ff8510304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b47ff8510304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b47ff8510304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
     .quad 0x18b47fffd10304
-    .byte 165,148,148,0
-    .long 0xffff0080
+    .byte 165,148,148,1
     .quad 0x18b47fffd10304
-    .byte 165,165,165,0
-    .long 0xffff0080
+    .byte 165,165,165,1
     .quad 0x18b47fffd10304
-    .byte 165,182,182,0
-    .long 0xffff0080
+    .byte 165,182,182,1
+    .quad 0x2988c7fffd10304
+    .byte 165,9,9,1
+    .quad 0x2988c7fffd10304
+    .byte 165,9,9,3
+    .quad 0x4988c7fffd10304
+    .byte 165,9,165,0
+    .quad 0x4988c7fffd10304
+    .byte 165,9,9,3
+    .quad 0x6988c7fffd10304
+    .byte 165,9,9,1
+    .quad 0x6988c7fffd10304
+    .byte 165,9,165,2
+    .quad 0x3988c7fffd10304
+    .byte 165,9,9,1
+    .quad 0x3988c7fffd10304
+    .byte 165,9,9,3
+    .quad 0x5988c7fffd10304
+    .byte 165,9,9,1
+    .quad 0x5988c7fffd10304
+    .byte 165,9,165,2
+    .quad 0x7988c7fffd10304
+    .byte 165,9,165,0
+    .quad 0x7988c7fffd10304
+    .byte 165,9,9,3
     .quad 0
 "#);

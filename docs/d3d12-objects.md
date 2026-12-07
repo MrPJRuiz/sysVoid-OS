@@ -104,7 +104,8 @@ selector. This extends the private experiment, not standard PSO serialization.
 | 17–20 | Comparison: 0 disables depth; 1 NEVER; 2 LESS; 3 EQUAL; 4 LESS_EQUAL; 5 GREATER; 6 NOT_EQUAL; 7 GREATER_EQUAL; 8 ALWAYS |
 | 21 | Enable depth writes after a passing comparison |
 | 22–54 | Optional stencil policy extension (see below) |
-| 55–63 | Reserved; rejected |
+| 55–58 | Optional raster orientation/cull extension (see below) |
+| 59–63 | Reserved; rejected |
 
 Zero upper bits retain LESS with writes enabled. Explicit disabled depth
 requires writes off. For example, `0x250304` selects constant-factor blending
@@ -175,7 +176,8 @@ D3D12 PSO serialization or full front/back stencil-state support.
 | 43–46 | Operation on stencil-test failure, values 1–8 |
 | 47–50 | Operation on depth-test failure after stencil passes, values 1–8 |
 | 51–54 | Operation when stencil and depth pass, values 1–8 |
-| 55–63 | Reserved; rejected |
+| 55–58 | Optional raster orientation/cull extension (see below) |
+| 59–63 | Reserved; rejected |
 
 Comparisons are NEVER, LESS, EQUAL, LESS_EQUAL, GREATER, NOT_EQUAL,
 GREATER_EQUAL and ALWAYS (1–8 respectively). They compare
@@ -232,3 +234,67 @@ from both isolated clients, plus all prerequisite markers.
 Public operation and outcome contracts:
 https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_stencil_op
 and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_depth_stencilop_desc .
+
+## Front-face orientation and culling
+
+The private pipeline now includes immutable front-face orientation and culling
+controls. These extend the selector without changing the existing depth,
+stencil, blend or RGBA write-mask fields.
+
+| Selector bits | Meaning |
+| --- | --- |
+| 55 | Explicit raster-policy tag |
+| 56 | FrontCounterClockwise: 0 clockwise front, 1 counterclockwise front |
+| 57–58 | Cull mode: 1 NONE, 2 FRONT, 3 BACK |
+| 59–63 | Reserved; rejected |
+
+Zero raster-extension bits preserve the original private two-sided renderer:
+NONE culling and clockwise front. This private default deliberately retains
+existing test behavior; it is not a claim of standard D3D12 default state.
+Nonzero extensions require the tag and a nonzero cull mode. Unknown upper bits,
+a missing tag and zero mode reject construction without modifying a live PSO.
+Failed recreation preserves the old policy; ordinary recreation resets to the
+legacy default. Recorded draws remain tied to the immutable pipeline generation.
+
+Each validated triangle is transformed into the existing bounded integer
+viewport, then classified by its signed render-target area. With downward Y,
+positive area is clockwise. Culling occurs before coverage, scissor, stencil,
+depth and blending, independently for every primitive in an indexed draw.
+A culled triangle performs no color, depth or stencil operation. A triangle
+collapsed by the integer viewport also contributes no fragments. Source
+geometry, indices, resource states and generations are still validated, even
+when the triangle would be culled. Malformed later geometry still rolls back
+all earlier staged work.
+
+The private COLORREF buffer's implicit per-draw clear now waits until the first
+primitive survives culling; an entirely culled or collapsed draw leaves that
+buffer intact. Explicit clear commands remain independent of culling. One
+stencil policy still applies to both faces: separate front/back stencil state
+is the next section. Fill modes, depth bias, conservative rasterization,
+multisampling and physical GPU execution are unimplemented.
+
+Qualification completed locally:
+
+- 36 hosted tests, including 96 complete-image combinations of front-face
+  orientation, cull mode, winding, indexed/nonindexed geometry, integer viewport
+  and scissor. These verify color, depth, stencil and blending. Additional
+  tests cover mixed windings in one indexed draw, selector rejection/lifetime,
+  culled private buffers, viewport collapse and malformed/stale-resource refusal.
+- Reproducible PE fixture/parser validation and release UEFI build.
+- Combined native QEMU blend gate: both isolated stencil EXEs retain all 192
+  stencil cases and add all 12 orientation/cull/winding combinations. Each new
+  case checks every primary image pixel and runs a full-target stencil probe
+  to confirm that culled triangles preserve the stencil plane. Existing 102
+  depth-policy cases and indexed blending also pass.
+
+The stencil/cull pair retains its finite 32768-dispatch allowance. Its table
+uses compact 12-byte records to keep the expanded EXE within the existing
+12288-byte mapped image. The smoke gate requires both the original stencil
+completion marker and the new 12-case raster completion marker, together with
+successful exits from both isolated clients.
+
+Public orientation and cull contracts:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_rasterizer_desc
+and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_cull_mode .
+This remains a private 32x32 software pipeline without standard feature-level
+support or general Windows-game compatibility.

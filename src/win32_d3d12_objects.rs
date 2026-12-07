@@ -116,7 +116,7 @@ impl DepthPolicy{
 struct StencilPolicy{read:u8,write:u8,compare:u8,fail:u8,depth_fail:u8,pass:u8}
 impl StencilPolicy{
     fn parse(selector:u64)->Option<Option<Self>>{
-        let bits=selector>>22;
+        let bits=(selector>>22)&((1u64<<33)-1);
         if bits==0{return Some(None);}
         if bits>>33!=0||bits&1==0{return None;}
         let p=Self{read:(bits>>1)as u8,write:(bits>>9)as u8,
@@ -134,6 +134,28 @@ impl StencilPolicy{
         let value=match op{1=>old,2=>0,3=>reference,4=>old.saturating_add(1),
             5=>old.saturating_sub(1),6=>!old,7=>old.wrapping_add(1),8=>old.wrapping_sub(1),_=>old};
         (old&!self.write)|(value&self.write)
+    }
+}
+// Bits 55..58: explicit tag, front-CCW flag, two-bit cull mode.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct RasterPolicy{front_ccw:bool,cull:u8}
+impl RasterPolicy{
+    // Preserve the private renderer's original two-sided behavior.
+    const DEFAULT:Self=Self{front_ccw:false,cull:1};
+    fn parse(selector:u64)->Option<Self>{
+        let bits=selector>>55;
+        if bits==0{return Some(Self::DEFAULT);}
+        if bits&!15!=0||bits&1==0||bits>>2==0{return None;}
+        Some(Self{front_ccw:bits&2!=0,cull:(bits>>2)as u8})
+    }
+    fn culled(self,v:[crate::software_gpu::depth::Vertex;3])->bool{
+        let dx=|i:usize|i32::from(v[i].x)-i32::from(v[0].x);
+        let dy=|i:usize|i32::from(v[i].y)-i32::from(v[0].y);
+        let area=dx(1)*dy(2)-dy(1)*dx(2);
+        // Render-target Y grows downward: positive signed area is clockwise.
+        if area==0{return true;}
+        let front=(area<0)==self.front_ccw;
+        (self.cull==2&&front)||(self.cull==3&&!front)
     }
 }
 #[derive(Clone,Copy)]
@@ -156,9 +178,9 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -323,8 +345,9 @@ impl Objects{
                 if rgb>0xffffff{return false;}
                 let program=Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
                 let texture=staged[target.slot].texture;
-                // Preserve the original private buffer draw's per-command clear.
-                if !texture{for (j,out) in staged[target.slot].bytes.chunks_exact_mut(4).enumerate(){if viewport.contains(j%32,j/32)&&scissor.contains(j%32,j/32){out.fill(0);}}}
+                // The private buffer clear is deferred until a primitive survives
+                // culling, so an entirely culled draw cannot change target bytes.
+                let mut cleared=texture;
                 let mut private_depth=[u16::MAX;1024];
                 let mut ids=[0usize,1,2,0,0,0];let mut count=3;
                 if let Some(index)=indices{
@@ -340,6 +363,13 @@ impl Objects{
                     let vertices=core::array::from_fn(|i|{let at=4*triangle[i];Vertex{x:input[at],y:input[at+1],z:u16::from_le_bytes([input[at+2],input[at+3]])}});
                     if !valid(vertices){return false;}
                     let vertices=vertices.map(|v|viewport.transform(v));
+                    if self.raster_policy.culled(vertices){continue;}
+                    if !cleared{
+                        for (j,out) in output.bytes.chunks_exact_mut(4).enumerate(){
+                            if viewport.contains(j%32,j/32)&&scissor.contains(j%32,j/32){out.fill(0);}
+                        }
+                        cleared=true;
+                    }
                     // Merge each primitive in order. Coverage is independent of
                     // depth: an unbound DSV disables depth tests and writes.
                     fragments(vertices,program,indices.is_some(),|j,z,pixel|{
@@ -690,10 +720,11 @@ impl Objects{
                 let mode=c&255;let base=c&0xffff;
                 let Some(depth_policy)=DepthPolicy::parse(c)else{return INVALID;};
                 let Some(stencil_policy)=StencilPolicy::parse(c)else{return INVALID;};
+                let Some(raster_policy)=RasterPolicy::parse(c)else{return INVALID;};
                 if self.live(b)!=Some(8)||!(matches!(base,1|2|3)||mode==4&&base<=0xf04)||self.root.is_none_or(|r|r.count!=2||r.kinds!=[1,2,0,0]){return INVALID;}
                 let Some(g)=self.pipeline_generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,9,d,e);
-                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.depth_policy=depth_policy;self.pipeline_stencil=stencil_policy;self.blend_mask=if mode==4{(base>>8)as u8}else{15};}status
+                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.depth_policy=depth_policy;self.pipeline_stencil=stencil_policy;self.raster_policy=raster_policy;self.blend_mask=if mode==4{(base>>8)as u8}else{15};}status
             }
             149 if i==4=>{
                 if !self.recordable()||self.live(b)!=Some(9){return self.bind_error();}
@@ -834,6 +865,80 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    #[test]fn raster_policy_constructor_validation_lifetime_and_reset(){
+        let mut d=indexed_blend_fixture();let mut m=M([0;512]);m.0[16..32].copy_from_slice(&PSO);
+        for bits in [1u64,2,3,4,6,8,10,12,14,16,256]{
+            let prior=d.pipeline_generation;
+            assert_eq!(d.call(&mut m,148,[48,112,(bits<<55)|0x304,16,128]),INVALID);
+            assert_eq!(d.raster_policy,RasterPolicy::DEFAULT);assert_eq!(d.pipeline_generation,prior);assert!(!d.removed);
+        }
+        for ccw in [false,true]{for cull in 1..=3u8{
+            let selector=((1|((ccw as u64)<<1)|(u64::from(cull)<<2))<<55)|0x304;
+            assert_eq!(d.call(&mut m,148,[48,112,selector,16,128]),FAIL);
+            assert_eq!(d.call(&mut m,110,[120,0,0,0,0]),0);
+            assert_eq!(d.call(&mut m,148,[48,112,selector,16,128]),OK);
+            assert_eq!(d.raster_policy,RasterPolicy{front_ccw:ccw,cull});
+            assert_eq!(d.depth_policy,DepthPolicy::DEFAULT);assert_eq!(d.pipeline_stencil,None);
+            assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),INVALID);
+            d.poisoned=false;
+        }}
+        assert_eq!(d.call(&mut m,110,[120,0,0,0,0]),0);
+        assert_eq!(d.call(&mut m,148,[48,112,1,16,128]),OK);
+        assert_eq!(d.raster_policy,RasterPolicy::DEFAULT);
+    }
+    #[test]fn culling_windings_viewport_scissor_depth_stencil_and_blend(){
+        for ccw in [false,true]{for cull in 1..=3{for reverse in [false,true]{for indexed in [false,true]{for small in [false,true]{for clip in [false,true]{
+            let mut d=indexed_blend_fixture();let mut m=M([0;512]);
+            d.raster_policy=RasterPolicy{front_ccw:ccw,cull};
+            d.depth_bound=Some(1);d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_initialized=true;d.depth.fill(123);
+            d.depth_policy=DepthPolicy{compare:8,write:true};d.stencil_enabled=true;d.stencil_initialized=true;d.stencil.fill(165);
+            d.stencil_ref=9;d.pipeline_stencil=Some(StencilPolicy{read:255,write:255,compare:8,fail:1,depth_fail:1,pass:3});
+            if reverse{d.buffers[0].bytes[256..268].copy_from_slice(&[2,0,1,0,0,0,3,0,1,0,2,0]);}
+            if small{d.viewport=Region::checked(8,4,24,20).unwrap();}
+            if clip{d.scissor=Region::checked(0,0,12,32).unwrap();}
+            let target=d.target.unwrap();assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+            if indexed{assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);}else{
+                if reverse{let first:[u8;4]=d.buffers[0].bytes[..4].try_into().unwrap();let last:[u8;4]=d.buffers[0].bytes[8..12].try_into().unwrap();d.buffers[0].bytes[..4].copy_from_slice(&last);d.buffers[0].bytes[8..12].copy_from_slice(&first);}
+                assert_eq!(d.call(&mut m,152,[80,3,1,0,0]),OK);
+            }
+            assert!(d.execute_work());
+            let front=reverse==ccw;let draw=cull==1||(cull==2&&!front)||(cull==3&&front);
+            for y in 0..32{for x in 0..32{let j=y*32+x;
+                let geometry=if small{if indexed{(10..20).contains(&x)&&(6..16).contains(&y)}else{x>=10&&y>=6&&x+y<=25}}
+                    else if indexed{(4..24).contains(&x)&&(4..24).contains(&y)}else{x>=4&&y>=4&&x+y<=27};
+                let inside=draw&&geometry&&(!clip||x<12);
+                let color=if inside{0xffff0080u32}else{0xffff0000};
+                assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&color.to_le_bytes(),"ccw={ccw} cull={cull} reverse={reverse} indexed={indexed} small={small} clip={clip} x={x} y={y}");
+                assert_eq!(d.depth[j],if inside{65535}else{123});assert_eq!(d.stencil[j],if inside{9}else{165});
+            }}
+        }}}}}}
+    }
+    #[test]fn mixed_winding_culls_per_primitive_and_keeps_validation_transactional(){
+        let mut d=indexed_blend_fixture();let mut m=M([0;512]);
+        d.raster_policy=RasterPolicy{front_ccw:false,cull:3};
+        // First triangle clockwise, second counter-clockwise in one indexed draw.
+        d.buffers[0].bytes[262..268].copy_from_slice(&[3,0,1,0,2,0]);
+        let target=d.target.unwrap();assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{let j=y*32+x;let expected=if x>=4&&y>=4&&x+y<27{0xffff0080u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&expected.to_le_bytes());}}
+        // Even an otherwise culled primitive must reject malformed source geometry.
+        let color=d.buffers[1].bytes;d.buffers[0].bytes[12]=99;
+        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,color);
+        d.buffers[0].bytes[12]=24;d.buffers[0].bytes[266]=64;
+        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,color);
+    }
+    #[test]fn fully_culled_or_collapsed_draw_preserves_private_buffer(){
+        let mut d=indexed_blend_fixture();let mut m=M([0;512]);
+        d.pipeline_mode=1;d.buffers[1].texture=false;d.buffers[1].state=COMMON;d.buffers[1].bytes.fill(171);
+        d.raster_policy=RasterPolicy{front_ccw:false,cull:2};
+        let color=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
+        assert_eq!(d.buffers[1].bytes,color);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+        d.count=0;d.raster_policy=RasterPolicy::DEFAULT;d.viewport=Region::checked(0,0,1,1).unwrap();
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());assert_eq!(d.buffers[1].bytes,color);
+        // Culled draws still enforce captured resource generations.
+        d.buffers[0].generation=2;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,color);
     }
     fn stencil_selector(p:StencilPolicy)->u64{
         ((1u64|(u64::from(p.read)<<1)|(u64::from(p.write)<<9)|(u64::from(p.compare)<<17)
