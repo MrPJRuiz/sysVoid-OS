@@ -4,6 +4,13 @@ use core::{
     ffi::c_void,
     ptr::addr_of_mut,
 };
+// The cumulative graphics qualification builds contain multiple large
+// inline task objects and transactional resource snapshots. Keep the normal
+// bootstrap footprint unchanged, but give the opt-in native graphics gates
+// sufficient owned stack space until backing storage moves out of Task.
+#[cfg(feature = "win32-d3d12-object-self-test")]
+const SIZE: usize = 4 * 1024 * 1024;
+#[cfg(not(feature = "win32-d3d12-object-self-test"))]
 const SIZE: usize = 1024 * 1024;
 const GUARD: usize = 4096;
 const CANARY: u64 = 0x5359_5356_4f49_4453;
