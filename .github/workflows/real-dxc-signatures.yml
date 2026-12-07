@@ -9,6 +9,21 @@ on:
       - 'Cargo.*'
       - '.cargo/**'
       - '.github/workflows/real-dxc-signatures.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/shader_*.rs'
+      - 'src/software_dxil_draw.rs'
+      - 'src/software_gpu.rs'
+      - 'src/main.rs'
+      - 'src/kernel_stack.rs'
+      - 'scripts/*dxil*'
+      - 'scripts/*shader*'
+      - 'scripts/*dxc*'
+      - 'scripts/smoke_boot.py'
+      - 'Cargo.*'
+      - 'rust-toolchain*'
+      - '.github/workflows/real-dxc-signatures.yml'
   workflow_dispatch:
 concurrency:
   group: real-dxc-${{ github.ref }}
