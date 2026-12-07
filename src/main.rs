@@ -332,7 +332,8 @@ fn kernel_main(
     {
         let vs=include_bytes!(env!("SYSVOID_DXIL_VERTEX_FIXTURE"));
         let ps=include_bytes!(env!("SYSVOID_DXIL_PIXEL_FIXTURE"));
-        if software_gpu::dxil_draw::qualification(vs,ps).is_err()||!kernel_stack::verify(){
+        let overflow=include_bytes!(env!("SYSVOID_DXIL_OVERFLOW_FIXTURE"));
+        if software_gpu::dxil_draw::qualification(vs,ps,overflow).is_err()||!kernel_stack::verify(){
             serial::write(b"sysVoid: standard DXIL software draw failed\r\n");halt();
         }
         serial::write(b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified\r\n");
