@@ -23,7 +23,7 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -44,15 +44,16 @@ fn run()->Result<(),String>{
     let entry=first=="--dxil-entry";
     let binding=first=="--dxil-binding";
     let io=first=="--dxil-io";
+    let eval_io=first=="--dxil-eval-io";
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
     let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
     let evaluate=first=="--eval-integer"||float||stage.is_some();
-    let path=if raw||evaluate||records||signatures||metadata||entry||binding||io{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records||signatures||metadata||entry||binding||io||eval_io{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
-    if evaluate{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if evaluate||eval_io{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
@@ -103,9 +104,24 @@ fn run()->Result<(),String>{
     if raw{return inspect_bitcode(&bytes);}
     let container=shader_container::Container::parse(&bytes).map_err(|e|format!("{e:?}"))?;
     let program=container.program().map_err(|e|format!("{e:?}"))?;
-    if entry||binding||io{
+    if entry||binding||io||eval_io{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for entry metadata".into());}
         let m=shader_metadata::inspect(program.payload,program.stage).map_err(|e|format!("DXIL entry metadata: {e:?}"))?;
+        if eval_io{
+            let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
+            sig.simple_float4().map_err(|e|format!("restricted signature: {e:?}"))?;
+            if sig.input.elements().len()!=1||sig.input.elements()[0].register!=0{return Err("one register-zero float4 input required".into());}
+            if raw_inputs.len()!=4{return Err("four float32 input components required".into());}
+            let mut input=[0.0f32;4];
+            for (out,arg) in input.iter_mut().zip(&raw_inputs){*out=arg.to_str().ok_or("non-UTF8 input")?.parse().map_err(|_|"invalid f32")?;}
+            let p=shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor).map_err(|e|format!("DXIL stage I/O body: {e:?}"))?;
+            let [a,b,c,d]=p.run(input).map_err(|e|format!("DXIL stage I/O evaluation: {e:?}"))?;
+            let [i,j,k,l]=p.lanes();
+            println!("lanes={i},{j},{k},{l}");
+            println!("result={a},{b},{c},{d}");
+            println!("Restricted offline float4 mapping only; metadata signature semantics and GPU execution remain unverified.");
+            return Ok(());
+        }
         if io{
             let i=shader_module_values::inspect_stage_io(program.payload,&m,program.major,program.minor).map_err(|e|format!("DXIL stage I/O declarations: {e:?}"))?;
             println!("stage_io_load={} stage_io_store={}",i.load,i.store);
