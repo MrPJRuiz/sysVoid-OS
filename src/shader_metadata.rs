@@ -47,6 +47,14 @@ pub struct CBufferRow{
     // Resource ID, register space, first register, range size, byte size.
     pub fields:[TypedValue;5],
 }
+/// Single typed SRV declaration, with all numeric values still unresolved.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct TextureRow{
+    pub symbol:TypedValue,
+    pub name:[u8;MAX_STRING],pub len:usize,
+    // Resource ID, space, first register, range, shape, samples, tag, component.
+    pub fields:[TypedValue;8],
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Precise{pub kind:u64,pub node:u64,pub ty:u64,pub value:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -168,6 +176,26 @@ impl Graph{
         Ok(CBufferRow{symbol:self.typed(*symbol)?,name:bytes,len:name.len,
             fields:[self.typed(*id)?,self.typed(*space)?,self.typed(*first)?,self.typed(*count)?,self.typed(*size)?]})
     }
+    fn single_texture(&self)->Result<TextureRow,Error>{
+        let entry=self.named(b"dx.entryPoints")?;
+        let [_,_,_,resources,_]=entry.fields()else{return Err(Error::Structure);};
+        let root=self.operand(*resources,Item::Node)?;
+        let named=self.names[..self.name_count].iter().find(|n|n.name.is_text(b"dx.resources")).ok_or(Error::Missing)?;
+        if named.len!=1||named.refs[0].checked_add(1)!=Some(*resources){return Err(Error::Structure);}
+        let [srvs,0,0,0]=root.fields()else{return Err(Error::Structure);};
+        let list=self.operand(*srvs,Item::Node)?;
+        let [row]=list.fields()else{return Err(Error::Structure);};
+        let row=self.operand(*row,Item::Node)?;
+        let [id,symbol,name,space,first,count,shape,samples,extension]=row.fields()else{return Err(Error::Structure);};
+        let ext=self.operand(*extension,Item::Node)?;
+        let [tag,component]=ext.fields()else{return Err(Error::Structure);};
+        let name=self.operand(*name,Item::String)?;
+        let mut bytes=[0;MAX_STRING];
+        for (out,&c) in bytes.iter_mut().zip(name.fields()){*out=c as u8;}
+        Ok(TextureRow{symbol:self.typed(*symbol)?,name:bytes,len:name.len,
+            fields:[self.typed(*id)?,self.typed(*space)?,self.typed(*first)?,self.typed(*count)?,
+                self.typed(*shape)?,self.typed(*samples)?,self.typed(*tag)?,self.typed(*component)?]})
+    }
     fn cbuffer_signatures(&self)->Result<[SignatureRow;2],Error>{
         self.single_cbuffer()?;
         let entry=self.named(b"dx.entryPoints")?;
@@ -248,6 +276,9 @@ pub fn inspect(bytes:&[u8],stage:u16)->Result<Summary,Error>{read_graph(bytes)?.
 pub fn inspect_cbuffer(bytes:&[u8],stage:u16)->Result<CBufferRow,Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.single_cbuffer()
 }
+pub fn inspect_texture(bytes:&[u8],stage:u16)->Result<TextureRow,Error>{
+    let graph=read_graph(bytes)?;graph.finish(stage)?;graph.single_texture()
+}
 pub fn inspect_cbuffer_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.cbuffer_signatures()
 }
@@ -268,6 +299,36 @@ mod tests{
             record(&mut g,4,&f).unwrap();record(&mut g,10,&[id]).unwrap();
         }
         g.event(Event::Exit{block:15}).unwrap();g
+    }
+    #[test]fn single_texture_metadata_rejects_mixed_resources_and_invalid_tags(){
+        let mut g=fixture();
+        for (kind,fields) in [(Item::Value,&[4,10][..]),(Item::Value,&[8,11]),(Item::String,&[]),
+            (Item::Value,&[4,12]),(Item::Value,&[4,13]),(Item::Value,&[4,14]),
+            (Item::Value,&[4,15]),(Item::Value,&[4,16]),(Item::Value,&[4,17]),
+            (Item::Value,&[4,18]),(Item::Node,&[17,18]),
+            (Item::Node,&[9,10,11,12,13,14,15,16,19]),(Item::Node,&[20]),
+            (Item::Node,&[21,0,0,0])]{
+            g.items[g.count]=Entry::new(kind,fields).unwrap();g.count+=1;
+        }
+        g.items[7].fields[3]=22;
+        let name:Vec<u64>=b"dx.resources".iter().map(|&c|u64::from(c)).collect();
+        g.event(Event::Enter{block:15,parent:Some(8)}).unwrap();
+        record(&mut g,4,&name).unwrap();record(&mut g,10,&[21]).unwrap();
+        g.event(Event::Exit{block:15}).unwrap();
+        let row=g.single_texture().unwrap();
+        assert_eq!(row.fields.map(|v|v.value),[10,12,13,14,15,16,17,18]);
+        assert!(g.signatures().is_err());
+        assert!(g.single_cbuffer().is_err());
+        for field in 1..4{
+            g.items[21].fields[field]=21;
+            assert!(g.single_texture().is_err());
+            g.items[21].fields[field]=0;
+        }
+        g.items[18].len=1;
+        assert!(g.single_texture().is_err());
+        g.items[18].len=2;
+        g.names[2].refs[0]=20;
+        assert!(g.single_texture().is_err());
     }
     #[test]fn single_cbuffer_metadata_requires_same_entry_and_module_resource_list(){
         let mut g=fixture();
