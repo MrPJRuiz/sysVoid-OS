@@ -19,7 +19,7 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -36,15 +36,16 @@ fn run()->Result<(),String>{
         return Ok(());
     }
     let signatures=first=="--signatures";
+    let metadata=first=="--dxil-metadata";
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
     let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
     let evaluate=first=="--eval-integer"||float||stage.is_some();
-    let path=if raw||evaluate||records||signatures{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records||signatures||metadata{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
@@ -95,6 +96,10 @@ fn run()->Result<(),String>{
     if raw{return inspect_bitcode(&bytes);}
     let container=shader_container::Container::parse(&bytes).map_err(|e|format!("{e:?}"))?;
     let program=container.program().map_err(|e|format!("{e:?}"))?;
+    if metadata{
+        if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for metadata inventory".into());}
+        return inspect_dxil_metadata(program.payload);
+    }
     if signatures{
         let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
         println!("signature stage={}",sig.stage);
@@ -135,4 +140,33 @@ fn read_shader_file(path:std::ffi::OsString)->Result<Vec<u8>,String>{
     file.take(shader_container::MAX_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
     if bytes.len()>shader_container::MAX_BYTES{return Err("shader file exceeds byte budget".into());}
     Ok(bytes)
+}
+
+// Offline diagnostic only: bounded module-level metadata record inventory.
+// Does not resolve metadata IDs or establish entry point validity.
+fn inspect_dxil_metadata(bytes:&[u8])->Result<(),String>{
+    use shader_bitstream::Event;
+    const MAX_METADATA_RECORDS:usize=512;
+    const MAX_METADATA_OPERANDS:usize=256;
+    let mut active=false;
+    let mut records=Vec::new();
+    let mut over_budget=false;
+    shader_bitstream::inspect_events(bytes,|event|match event{
+        Event::Enter{block:15,parent:Some(8)}=>active=true,
+        Event::Exit{block:15}=>active=false,
+        Event::Record(r) if active&&r.block==15=>{
+            if records.len()>=MAX_METADATA_RECORDS||r.operands.len()>MAX_METADATA_OPERANDS{
+                over_budget=true;
+            }else if !over_budget{
+                records.push(format!("metadata code={} operands={:?} blob_bytes={}",r.code,r.operands,r.blob.map_or(0,|b|b.len())));
+            }
+        }
+        _=>{}
+    }).map_err(|e|format!("DXIL metadata bitstream: {e:?}"))?;
+    if over_budget{return Err("DXIL metadata inventory exceeds diagnostic budget".into());}
+    if records.is_empty(){return Err("no module-level DXIL metadata records".into());}
+    println!("module_metadata_records={}",records.len());
+    for record in records{println!("{record}");}
+    println!("Metadata record inventory only; references and semantics remain unverified.");
+    Ok(())
 }
