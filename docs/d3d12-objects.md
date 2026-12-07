@@ -378,9 +378,9 @@ physical GPU.
 Each source/destination location is read as the 48-byte public x64
 `D3D12_TEXTURE_COPY_LOCATION` structure. Only SUBRESOURCE_INDEX type 0 and
 subresource 0 of a live 32x32 RGBA8 texture are admitted. Padding and inactive
-union bytes are ignored. Placed footprints, buffer/texture transfers, depth
-planes, multiple mips/arrays, scaling, conversion and same-subresource copies
-are unsupported. The two locations must name distinct live texture resources.
+union bytes are ignored. Depth planes, multiple mips/arrays, scaling, conversion and same-subresource
+copies are unsupported. Placed-buffer footprints extend this path as described
+below. The two locations must name distinct live texture resources.
 
 A null source box selects the complete 32x32 texture. An explicit public
 24-byte `D3D12_BOX` uses half-open X/Y bounds inside that square, front 0 and
@@ -430,3 +430,79 @@ this section follows the separate front/back stencil development branch.
 Public contracts:
 https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-copytextureregion
 and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_texture_copy_location .
+
+## Buffer/texture upload and readback footprints
+
+The same public CopyTextureRegion slot now accepts a placed-buffer footprint
+on one side and a 32x32 RGBA8 texture subresource on the other. It supports
+both buffer-to-texture uploads and texture-to-buffer readback. Texture-to-texture
+copies retain their previous behavior; two footprint/buffer locations are
+rejected. CPU initialization and inspection still use the private checked
+buffer diagnostics. Standard UPLOAD/READBACK heaps, Map/Unmap and hardware DMA
+are not implemented by this section.
+
+The location's published x64 union is parsed as follows:
+
+| Byte offset | Footprint field |
+| --- | --- |
+| 0 | Live task-owned buffer resource |
+| 8 | Location type 1, PLACED_FOOTPRINT |
+| 16 | 64-bit buffer offset, aligned to 512 bytes |
+| 24 | Format 28, RGBA8_UNORM |
+| 28, 32 | Width and height, each 1–32 texels |
+| 36 | Depth, exactly 1 |
+| 40 | Nonzero row pitch, a multiple of 256 bytes and at least width × 4 |
+
+Padding bytes are ignored. The complete footprint must fit the live buffer:
+`offset + row_pitch * height <= buffer_size`, using checked arithmetic. This
+bounded subset conservatively reserves the entire last row pitch as well as
+the texels. The fixed 4096-byte buffer limit remains in place; larger textures
+must transfer bounded tiles. A full 32x32 footprint with 256-byte rows does not
+fit one such buffer and is rejected rather than truncated. Unknown formats,
+3D footprints, invalid alignment, zero dimensions, oversized spans and integer
+overflow fail closed.
+
+Source boxes and destination offsets are expressed in texels on both sides.
+A null source box selects the source location's complete dimensions, including
+an 8x8 footprint rather than the full texture size. Region validation checks
+both source dimensions and destination extent. Row copies use each location's
+own offset and pitch. Only copied pixel bytes change: buffer prefixes, row
+padding, suffixes and pixels outside the destination region are preserved.
+
+Buffer COMMON state can promote to COPY_SOURCE or COPY_DEST within a submission,
+and buffer state decays at its boundary, matching the existing buffer backend.
+Textures still require explicit COPY_SOURCE/COPY_DEST transitions and retain
+those states across submissions. Conflicting buffer use requires a transition.
+An upload followed by transitions and readback in one list observes the staged
+uploaded pixels, without an intermediate commit. Metadata and resource
+generations are captured during recording; caller descriptor edits cannot
+redirect work. Contents are copied at execution. Stale resources, incompatible
+states or a late invalid transition reject the entire list without changing
+buffer/texture bytes, persistent texture states, depth or stencil.
+
+Qualification completed locally:
+
+- 47 hosted tests. New coverage includes 54 upload/readback layout combinations
+  across offsets, pitches and dimensions; partial source/destination origins;
+  complete-buffer guard/padding checks; malformed layout, overflow and bounds
+  refusal; same-list upload/readback visibility and stale/late-error rollback.
+- Reproducible PE/parser validation builds the new original `d3dfootprint.exe`.
+  Release UEFI compilation and the combined native QEMU graphics gate pass.
+- Both isolated native footprint clients check a unique 8x8 pitched upload at a
+  nonzero texture destination, a cropped readback with different source and
+  destination offsets, a same-list upload/readback chain, and a rejected
+  submission after a valid pending upload. They verify all 1024 texture pixels
+  after each relevant phase and all 4096 buffer bytes after readback, chaining
+  and rollback, including every padding and guard byte. They also mutate
+  recorded descriptors to verify ownership and check deferred visibility.
+  All existing depth, stencil, culling, front/back, blend and texture-copy
+  clients pass in the same native gate.
+
+The new native pair uses IDs 0x6601/0x6602, the ordinary 1024-dispatch allowance
+and a 12288-byte mapped EXE. The gate requires its explicit upload/readback
+completion marker and both normal exits. No standard feature-level or physical
+GPU capability is advertised.
+
+Public layout contracts:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_placed_subresource_footprint
+and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_subresource_footprint .

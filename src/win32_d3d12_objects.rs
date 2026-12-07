@@ -171,8 +171,13 @@ fn pipeline_v2(raw:[u8;32])->Option<(u64,[StencilPolicy;2])>{
     if faces.iter().any(|p|[p.compare,p.fail,p.depth_fail,p.pass].iter().any(|v|!(1..=8).contains(v))){return None;}
     Some((selector,faces))
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct CopyLocation{resource:Resource,offset:usize,pitch:usize,width:u8,height:u8,buffer:bool}
+impl CopyLocation{
+    fn texture(resource:Resource)->Self{Self{resource,offset:0,pitch:128,width:32,height:32,buffer:false}}
+}
 #[derive(Clone,Copy)]
-enum Work{None,TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -298,11 +303,36 @@ impl Objects{
             _=>false
         }
     }
-    fn texture_location(&self,mem:&impl UserMemory,address:u64)->Option<Resource>{
+    fn copy_location(&self,mem:&impl UserMemory,address:u64)->Option<CopyLocation>{
         let mut raw=[0;48];if !mem.copy_in(address,&mut raw){return None;}
-        if u32::from_le_bytes(raw[8..12].try_into().ok()?)!=0||u32::from_le_bytes(raw[16..20].try_into().ok()?)!=0{return None;}
+        let word=|at|u32::from_le_bytes(raw[at..at+4].try_into().unwrap());
         let r=self.resource(u64::from_le_bytes(raw[..8].try_into().ok()?))?;
-        (self.buffers[r.slot].texture&&self.buffers[r.slot].size==4096).then_some(r)
+        let location=match word(8){
+            0 if word(16)==0=>CopyLocation::texture(r),
+            1 if word(24)==28&&word(36)==1&&word(28)>0&&word(28)<=32&&word(32)>0&&word(32)<=32=>{
+                CopyLocation{resource:r,offset:usize::try_from(u64::from_le_bytes(raw[16..24].try_into().ok()?)).ok()?,
+                    pitch:word(40)as usize,width:word(28)as u8,height:word(32)as u8,buffer:true}
+            }
+            _=>return None,
+        };
+        self.copy_location_valid(location).then_some(location)
+    }
+    fn copy_location_valid(&self,p:CopyLocation)->bool{
+        if !self.current(p.resource){return false;}
+        let resource=&self.buffers[p.resource.slot];
+        if p.buffer{
+            !resource.texture&&p.width>0&&p.width<=32&&p.height>0&&p.height<=32
+                &&p.offset%512==0&&p.pitch>0&&p.pitch%256==0&&p.pitch>=usize::from(p.width)*4
+                &&p.pitch.checked_mul(p.height.into()).and_then(|n|p.offset.checked_add(n)).is_some_and(|end|end<=resource.size)
+        }else{resource.texture&&resource.size==4096&&p.offset==0&&p.pitch==128&&p.width==32&&p.height==32}
+    }
+    fn buffer_texture_copy_valid(&self,dst:CopyLocation,src:CopyLocation,r:Region,x:u8,y:u8)->bool{
+        self.copy_location_valid(dst)&&self.copy_location_valid(src)&&dst.resource.slot!=src.resource.slot
+            &&(dst.buffer!=src.buffer)
+            &&Region::checked(r.left.into(),r.top.into(),r.right.into(),r.bottom.into())==Some(r)
+            &&r.right<=src.width&&r.bottom<=src.height
+            &&u32::from(x)+u32::from(r.right-r.left)<=u32::from(dst.width)
+            &&u32::from(y)+u32::from(r.bottom-r.top)<=u32::from(dst.height)
     }
     fn texture_copy_valid(&self,dst:Resource,src:Resource,region:Region,x:u8,y:u8)->bool{
         self.current(dst)&&self.current(src)&&dst.slot!=src.slot
@@ -323,6 +353,12 @@ impl Objects{
         let mut depth_state=self.depth_state;let mut initialized=self.depth_initialized;let mut stencil_initialized=self.stencil_initialized;
         for &w in &self.work[..self.count]{match w{
             Work::None=>return false,
+            Work::BufferTextureCopy{dst,src,region,x,y}=>{
+                if !self.buffer_texture_copy_valid(dst,src,region,x,y){return false;}
+                let source=states[src.resource.slot];let target=states[dst.resource.slot];
+                if !(source==COPY_SOURCE||(src.buffer&&source==COMMON))||!(target==COPY_DEST||(dst.buffer&&target==COMMON)){return false;}
+                states[src.resource.slot]=COPY_SOURCE;states[dst.resource.slot]=COPY_DEST;
+            }
             Work::TextureCopy{dst,src,region,x,y}=>{
                 if !self.texture_copy_valid(dst,src,region,x,y)||states[dst.slot]!=COPY_DEST||states[src.slot]!=COPY_SOURCE{return false;}
             }
@@ -428,6 +464,16 @@ impl Objects{
                         }else{src};
                         out.copy_from_slice(&color.to_le_bytes());
                     });
+                }
+            }
+            if let Work::BufferTextureCopy{dst,src,region,x,y}=w{
+                let (a,b)=staged.split_at_mut(1);
+                let (target,source)=if dst.resource.slot==0{(&mut a[0],&b[0])}else{(&mut b[0],&a[0])};
+                let width=usize::from(region.right-region.left)*4;
+                for row in 0..usize::from(region.bottom-region.top){
+                    let from=src.offset+(usize::from(region.top)+row)*src.pitch+usize::from(region.left)*4;
+                    let to=dst.offset+(usize::from(y)+row)*dst.pitch+usize::from(x)*4;
+                    target.bytes[to..to+width].copy_from_slice(&source.bytes[from..from+width]);
                 }
             }
             if let Work::TextureCopy{dst,src:_,region,x,y}=w{
@@ -903,17 +949,22 @@ impl Objects{
             // CopyTextureRegion, marshalled by the original Win64 thunk.
             166 if i==4=>{
                 if !self.recordable(){return self.bind_error();}
-                let (Some(dst),Some(src))=(self.texture_location(mem,b),self.texture_location(mem,d))else{return self.bind_error();};
+                let (Some(dst),Some(src))=(self.copy_location(mem,b),self.copy_location(mem,d))else{return self.bind_error();};
                 let (x,y)=(c as u32,(c>>32)as u32);
                 if x>32||y>32{return self.bind_error();}
-                let region=if e==0{Region::FULL}else{
+                let region=if e==0{Region{left:0,top:0,right:src.width,bottom:src.height}}else{
                     let mut raw=[0;24];if !mem.copy_in(e,&mut raw){return self.bind_error();}
                     let word=|at|u32::from_le_bytes(raw[at..at+4].try_into().unwrap());
                     if word(8)!=0||word(20)!=1{return self.bind_error();}
                     let Some(r)=Region::checked(word(0),word(4),word(12),word(16))else{return self.bind_error();};r
                 };
-                if !self.texture_copy_valid(dst,src,region,x as u8,y as u8){return self.bind_error();}
-                self.record(Work::TextureCopy{dst,src,region,x:x as u8,y:y as u8})
+                if src.buffer||dst.buffer{
+                    if !self.buffer_texture_copy_valid(dst,src,region,x as u8,y as u8){return self.bind_error();}
+                    self.record(Work::BufferTextureCopy{dst,src,region,x:x as u8,y:y as u8})
+                }else{
+                    if !self.texture_copy_valid(dst.resource,src.resource,region,x as u8,y as u8){return self.bind_error();}
+                    self.record(Work::TextureCopy{dst:dst.resource,src:src.resource,region,x:x as u8,y:y as u8})
+                }
             }
             _=>NOT_IMPL,
         }
@@ -927,6 +978,95 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    fn footprint_location(m:&mut M,at:usize,address:u64,offset:u64,width:u32,height:u32,pitch:u32){
+        m.0[at..at+48].fill(165);m.0[at..at+8].copy_from_slice(&address.to_le_bytes());
+        m.0[at+8..at+12].copy_from_slice(&1u32.to_le_bytes());m.0[at+16..at+24].copy_from_slice(&offset.to_le_bytes());
+        for (i,v) in [28,width,height,1,pitch].into_iter().enumerate(){m.0[at+24+4*i..at+28+4*i].copy_from_slice(&v.to_le_bytes());}
+    }
+    fn footprint_color(x:usize,y:usize)->[u8;4]{[(3*x+1)as u8,(5*y+2)as u8,(x+7*y)as u8,127]}
+    #[test]fn footprint_upload_readback_matrix_preserves_guards_and_padding(){
+        for offset in [0usize,512,1024]{for pitch in [256usize,512]{for width in [1usize,8,32]{for height in [1usize,2,4]{
+            let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].size=4096;d.buffers[0].state=COMMON;d.buffers[0].bytes.fill(165);
+            d.buffers[1].state=COPY_DEST;let prior=d.buffers[1].bytes;
+            footprint_location(&mut m,176,88,offset as u64,width as u32,height as u32,pitch as u32);
+            for y in 0..height{for x in 0..width{let at=offset+y*pitch+x*4;d.buffers[0].bytes[at..at+4].copy_from_slice(&footprint_color(x,y));}}
+            let source=d.buffers[0].bytes;let dx=32-width;let dy=32-height;
+            assert_eq!(d.call(&mut m,166,[80,128,(dx as u64)|((dy as u64)<<32),176,0]),OK);
+            m.0[176..224].fill(0);assert_eq!(d.buffers[1].bytes,prior);assert!(d.execute_work());
+            for y in 0..32{for x in 0..32{let at=4*(y*32+x);let expected=if x>=dx&&y>=dy{footprint_color(x-dx,y-dy)}else{prior[at..at+4].try_into().unwrap()};assert_eq!(&d.buffers[1].bytes[at..at+4],&expected);}}
+            assert_eq!(d.buffers[0].bytes,source);assert_eq!(d.buffers[0].state,COMMON);
+            d.reset_work();d.buffers[0].bytes.fill(90);let guard=d.buffers[0].bytes;
+            footprint_location(&mut m,176,88,offset as u64,width as u32,height as u32,pitch as u32);
+            source_box(&mut m,dx as u32,dy as u32,32,32);
+            assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
+            assert_eq!(d.call(&mut m,166,[80,176,0,128,240]),OK);assert!(d.execute_work());
+            let mut expected=guard;for y in 0..height{for x in 0..width{let at=offset+y*pitch+x*4;expected[at..at+4].copy_from_slice(&footprint_color(x,y));}}
+            assert_eq!(d.buffers[0].bytes,expected);assert_eq!(d.buffers[0].state,COMMON);assert_eq!(d.buffers[1].state,COPY_SOURCE);
+        }}}}
+    }
+    #[test]fn footprint_partial_origins_and_destination_offsets(){
+        let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.buffers[0].bytes.fill(165);
+        for y in 0..8{for x in 0..8{let at=512+y*256+x*4;d.buffers[0].bytes[at..at+4].copy_from_slice(&footprint_color(x,y));}}
+        footprint_location(&mut m,176,88,512,8,8,256);source_box(&mut m,2,1,7,6);
+        assert_eq!(d.call(&mut m,166,[80,128,10|(12<<32),176,240]),OK);assert!(d.execute_work());
+        d.reset_work();let before=d.buffers[0].bytes;
+        footprint_location(&mut m,176,88,1024,8,8,256);source_box(&mut m,10,12,15,17);
+        assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
+        assert_eq!(d.call(&mut m,166,[80,176,1|(2<<32),128,240]),OK);assert!(d.execute_work());
+        let mut expected=before;for y in 0..5{for x in 0..5{let at=1024+(2+y)*256+(1+x)*4;expected[at..at+4].copy_from_slice(&footprint_color(2+x,1+y));}}
+        assert_eq!(d.buffers[0].bytes,expected);
+    }
+    #[test]fn footprint_rejects_formats_alignment_span_and_overflow(){
+        for case in 0..17{
+            let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].state=COMMON;
+            footprint_location(&mut m,176,88,512,8,4,256);
+            let mut bbox=0;
+            match case{
+                0=>m.0[192..200].copy_from_slice(&1u64.to_le_bytes()),
+                1=>m.0[192..200].copy_from_slice(&(u64::MAX-511).to_le_bytes()),
+                2=>m.0[216..220].copy_from_slice(&0u32.to_le_bytes()),
+                3=>m.0[216..220].copy_from_slice(&128u32.to_le_bytes()),
+                4=>m.0[216..220].copy_from_slice(&257u32.to_le_bytes()),
+                5=>m.0[216..220].copy_from_slice(&0xffffff00u32.to_le_bytes()),
+                6=>m.0[200..204].copy_from_slice(&27u32.to_le_bytes()),
+                7=>m.0[212..216].copy_from_slice(&2u32.to_le_bytes()),
+                8=>m.0[204..208].fill(0),9=>m.0[204..208].copy_from_slice(&33u32.to_le_bytes()),
+                10=>m.0[208..212].fill(0),11=>m.0[208..212].copy_from_slice(&33u32.to_le_bytes()),
+                12=>d.buffers[0].size=1535,
+                13=>{d.buffers[1].texture=false;footprint_location(&mut m,128,104,0,8,4,256);},
+                14=>{source_box(&mut m,0,0,9,4);bbox=240;},
+                15=>d.buffers[0].texture=true,
+                16=>m.0[184..188].fill(0),_=>unreachable!()
+            }
+            let before=d.buffers[1].bytes;
+            assert_eq!(d.call(&mut m,166,[80,128,0,176,bbox]),INVALID,"case {case}");assert!(d.poisoned);assert_eq!(d.count,0);assert_eq!(d.buffers[1].bytes,before);
+        }
+    }
+    #[test]fn footprint_chains_and_late_failure_remain_transactional(){
+        for fail in 0..3{
+            let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.buffers[0].bytes.fill(165);
+            for y in 0..4{for x in 0..8{let at=512+y*256+x*4;d.buffers[0].bytes[at..at+4].copy_from_slice(&footprint_color(x,y));}}
+            footprint_location(&mut m,176,88,512,8,4,256);
+            let source=d.buffers[0].bytes;let target=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
+            assert_eq!(d.call(&mut m,166,[80,128,4|(6<<32),176,0]),OK);
+            assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
+            assert_eq!(d.record(Work::Barrier{resource:d.resource(88).unwrap(),before:COPY_SOURCE,after:COPY_DEST}),OK);
+            footprint_location(&mut m,176,88,2048,8,4,256);source_box(&mut m,4,6,12,10);
+            assert_eq!(d.call(&mut m,166,[80,176,0,128,240]),OK);m.0[128..264].fill(0);
+            if fail==1{assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:RENDER_TARGET,after:COMMON}),OK);}
+            if fail==2{d.buffers[0].generation=2;}
+            if fail!=0{
+                d.refs[2]=1;d.open=false;d.list_epoch=d.epoch;m.0[320..328].copy_from_slice(&80u64.to_le_bytes());
+                assert_eq!(d.call(&mut m,125,[64,1,320,0,0]),REMOVED);
+                assert_eq!(d.buffers[0].bytes,source);assert_eq!(d.buffers[1].bytes,target);
+                assert_eq!(d.buffers[1].state,COPY_DEST);
+            }else{
+                assert!(d.execute_work());for y in 0..4{for x in 0..8{let at=2048+y*256+x*4;assert_eq!(&d.buffers[0].bytes[at..at+4],&footprint_color(x,y));}}
+                assert_eq!(d.buffers[0].state,COMMON);assert_eq!(d.buffers[1].state,COPY_SOURCE);
+            }
+            assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+        }
     }
     fn texture_copy_fixture()->(Objects,M){
         let mut d=indexed_blend_fixture();let mut m=M([0;512]);
