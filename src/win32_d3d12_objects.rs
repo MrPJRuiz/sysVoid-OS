@@ -171,6 +171,20 @@ fn pipeline_v2(raw:[u8;32])->Option<(u64,[StencilPolicy;2])>{
     if faces.iter().any(|p|[p.compare,p.fail,p.depth_fail,p.pass].iter().any(|v|!(1..=8).contains(v))){return None;}
     Some((selector,faces))
 }
+// One RGBA8 2D subresource. Total bytes excludes BaseOffset and unused
+// trailing padding in the last row, matching the public footprint contract.
+fn copyable_layout(desc:[u8;56],base:u64)->Option<([u8;32],u32,u64,u64)>{
+    let word=|at|u32::from_le_bytes(desc[at..at+4].try_into().unwrap());
+    let wide=|at|u64::from_le_bytes(desc[at..at+8].try_into().unwrap());
+    let (width,height)=(wide(16),word(24));
+    if word(0)!=3||!matches!(wide(8),0|65536)||!(1..=32).contains(&width)||!(1..=32).contains(&height)
+        ||word(28)!=0x10001||word(32)!=28||word(36)!=1||word(40)!=0||word(44)!=0||!matches!(word(48),0|1)||base%512!=0{return None;}
+    let row=width.checked_mul(4)?;let total=u64::from(height-1).checked_mul(256)?.checked_add(row)?;
+    base.checked_add(total)?;
+    let mut layout=[0;32];layout[..8].copy_from_slice(&base.to_le_bytes());
+    for (i,v) in [28,width as u32,height,1,256].into_iter().enumerate(){layout[8+4*i..12+4*i].copy_from_slice(&v.to_le_bytes());}
+    Some((layout,height,row,total))
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct CopyLocation{resource:Resource,offset:usize,pitch:usize,width:u8,height:u8,buffer:bool}
 impl CopyLocation{
@@ -323,7 +337,7 @@ impl Objects{
         if p.buffer{
             !resource.texture&&p.width>0&&p.width<=32&&p.height>0&&p.height<=32
                 &&p.offset%512==0&&p.pitch>0&&p.pitch%256==0&&p.pitch>=usize::from(p.width)*4
-                &&p.pitch.checked_mul(p.height.into()).and_then(|n|p.offset.checked_add(n)).is_some_and(|end|end<=resource.size)
+                &&p.pitch.checked_mul(usize::from(p.height-1)).and_then(|n|n.checked_add(usize::from(p.width)*4)).and_then(|n|p.offset.checked_add(n)).is_some_and(|end|end<=resource.size)
         }else{resource.texture&&resource.size==4096&&p.offset==0&&p.pitch==128&&p.width==32&&p.height==32}
     }
     fn buffer_texture_copy_valid(&self,dst:CopyLocation,src:CopyLocation,r:Region,x:u8,y:u8)->bool{
@@ -946,6 +960,39 @@ impl Objects{
                 let Some(blend)=Blend::parse(raw)else{return self.bind_error();};
                 self.blend=blend;OK
             }
+            // Public GetCopyableFootprints slot, optional single-element outputs.
+            167 if i==0=>{
+                if self.removed{return REMOVED;}
+                let mut stack=[0;40];let mut desc=[0;56];
+                if !mem.copy_in(d,&mut stack)||!mem.copy_in(b,&mut desc){return POINTER;}
+                let wide=|at|u64::from_le_bytes(stack[at..at+8].try_into().unwrap());
+                let (base,layouts,rows,row_bytes,total_out)=(wide(0),wide(8),wide(16),wide(24),wide(32));
+                let (first,count)=(c as u32,(c>>32)as u32);
+                let arrays=count==1;
+                let outputs=[(layouts,if arrays{32}else{0}),(rows,if arrays{4}else{0}),
+                    (row_bytes,if arrays{8}else{0}),(total_out,8)];
+                for (j,&(address,len)) in outputs.iter().enumerate(){
+                    if address==0||len==0{continue;}
+                    let Some(end)=address.checked_add(len as u64)else{return POINTER;};
+                    if !mem.validate(address,len,true){return POINTER;}
+                    for &(other,n) in &outputs[..j]{
+                        if other!=0&&n!=0&&other.checked_add(n as u64).is_none_or(|e|address<e&&other<end){return POINTER;}
+                    }
+                }
+                let layout=copyable_layout(desc,base);
+                if first>1||count>1||first.checked_add(count).is_none_or(|n|n>1)||layout.is_none(){
+                    if total_out!=0&&!mem.copy_out(total_out,&u64::MAX.to_le_bytes()){return POINTER;}
+                    return INVALID;
+                }
+                let (layout,n,r,total)=layout.unwrap();
+                if count==1{
+                    for (address,bytes) in [(layouts,&layout[..]),(rows,&n.to_le_bytes()[..]),(row_bytes,&r.to_le_bytes()[..])]{
+                        if address!=0&&!mem.copy_out(address,bytes){return POINTER;}
+                    }
+                }
+                if total_out!=0&&!mem.copy_out(total_out,&if count==0{0u64}else{total}.to_le_bytes()){return POINTER;}
+                OK
+            }
             // CopyTextureRegion, marshalled by the original Win64 thunk.
             166 if i==4=>{
                 if !self.recordable(){return self.bind_error();}
@@ -978,6 +1025,88 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    fn query_description(m:&mut M,width:u32,height:u32){
+        m.0[256..312].fill(0);
+        for (at,value) in [(0,3u32),(24,height),(28,0x10001),(32,28),(36,1),(48,1)]{m.0[256+at..260+at].copy_from_slice(&value.to_le_bytes());}
+        m.0[272..280].copy_from_slice(&u64::from(width).to_le_bytes());
+    }
+    fn query_arguments(m:&mut M,base:u64,mask:u8){
+        for (i,v) in [base,if mask&1!=0{128}else{0},if mask&2!=0{160}else{0},if mask&4!=0{168}else{0},if mask&8!=0{176}else{0}].into_iter().enumerate(){m.0[320+i*8..328+i*8].copy_from_slice(&v.to_le_bytes());}
+    }
+    #[test]fn layout_query_all_dimensions_offsets_and_optional_outputs(){
+        for width in 1..=32u32{for height in 1..=32u32{for base in [0,512,1024]{
+            let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,width,height);query_arguments(&mut m,base,15);
+            assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),OK);
+            assert_eq!(u64::from_le_bytes(m.0[128..136].try_into().unwrap()),base);
+            for (at,n) in [(136,28),(140,width),(144,height),(148,1),(152,256),(160,height)]{assert_eq!(&m.0[at..at+4],&n.to_le_bytes());}
+            assert_eq!(&m.0[168..176],&u64::from(width*4).to_le_bytes());
+            assert_eq!(&m.0[176..184],&(u64::from(height-1)*256+u64::from(width)*4).to_le_bytes());
+            assert!(!d.removed);assert_eq!(d.count,0);
+        }}}
+        for mask in 0..16{
+            let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,8,8);query_arguments(&mut m,512,mask);m.0[128..184].fill(165);
+            assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),OK);
+            for (bit,at,len) in [(1,128,32),(2,160,4),(4,168,8),(8,176,8)]{
+                if mask&bit==0{assert_eq!(&m.0[at..at+len],&[165;32][..len]);}
+            }
+            if mask&8!=0{assert_eq!(&m.0[176..184],&1824u64.to_le_bytes());}
+        }
+    }
+    #[test]fn layout_query_failure_sentinels_pointer_atomicity_and_zero_count(){
+        for (at,value) in [(0,1u32),(24,0),(28,0x20001),(32,27),(36,2),(40,1),(44,1),(48,2)]{
+            let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,8,8);query_arguments(&mut m,0,15);m.0[128..184].fill(165);
+            m.0[256+at..260+at].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),INVALID);
+            assert_eq!(&m.0[128..176],&[165;48]);assert_eq!(&m.0[176..184],&u64::MAX.to_le_bytes());assert!(!d.removed);
+        }
+        for case in 0..5{
+            let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,8,8);query_arguments(&mut m,0,15);m.0[128..184].fill(165);
+            let mut desc=256;let mut args=320;
+            match case{0=>desc=500,1=>args=500,2=>m.0[328..336].copy_from_slice(&500u64.to_le_bytes()),
+                3=>m.0[336..344].copy_from_slice(&140u64.to_le_bytes()),
+                4=>m.0[328..336].copy_from_slice(&(u64::MAX-15).to_le_bytes()),_=>unreachable!()}
+            assert_eq!(d.call(&mut m,167,[48,desc,1<<32,args,0]),POINTER);assert_eq!(&m.0[128..184],&[165;56]);assert!(!d.removed);
+        }
+        for first in [0,1]{
+            let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,8,8);query_arguments(&mut m,0,15);
+            m.0[328..352].fill(255);m.0[128..184].fill(165);
+            assert_eq!(d.call(&mut m,167,[48,256,first,320,0]),OK);
+            assert_eq!(&m.0[128..176],&[165;48]);assert_eq!(&m.0[176..184],&0u64.to_le_bytes());
+        }
+        for packed in [1|(1<<32),2,2<<32]{
+            let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,8,8);query_arguments(&mut m,0,15);
+            assert_eq!(d.call(&mut m,167,[48,256,packed,320,0]),INVALID);assert_eq!(&m.0[176..184],&u64::MAX.to_le_bytes());
+        }
+    }
+    #[test]fn queried_minimum_size_supports_exact_upload_and_readback(){
+        for base in [0u64,512]{
+            let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,8,8);query_arguments(&mut m,base,15);
+            assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),OK);
+            let layout:[u8;32]=m.0[128..160].try_into().unwrap();let total=u64::from_le_bytes(m.0[176..184].try_into().unwrap());
+            assert_eq!(total,1824);d.buffers[0].size=(base+total)as usize;d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.buffers[0].bytes.fill(90);
+            for y in 0..8{for x in 0..8{let at=base as usize+y*256+x*4;d.buffers[0].bytes[at..at+4].copy_from_slice(&footprint_color(x,y));}}
+            let mut expected=d.buffers[0].bytes;
+            m.0[128..176].fill(0);m.0[128..136].copy_from_slice(&104u64.to_le_bytes());
+            footprint_location(&mut m,176,88,base,8,8,256);m.0[192..224].copy_from_slice(&layout);
+            assert_eq!(d.call(&mut m,166,[80,128,4|(6<<32),176,0]),OK);assert!(d.execute_work());
+            d.reset_work();d.buffers[0].bytes.fill(90);source_box(&mut m,4,6,12,14);
+            assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
+            assert_eq!(d.call(&mut m,166,[80,176,0,128,240]),OK);assert!(d.execute_work());
+            // The entire backing, including guard bytes outside logical size, is preserved.
+            for y in 0..8{for x in 0..8{let at=base as usize+y*256+x*4;expected[at..at+4].copy_from_slice(&footprint_color(x,y));}}
+            assert_eq!(d.buffers[0].bytes,expected);
+        }
+    }
+    #[test]fn layout_query_checks_base_alignment_and_overflow_without_device_removal(){
+        let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,1,1);
+        query_arguments(&mut m,u64::MAX-511,15);assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),OK);
+        assert_eq!(&m.0[176..184],&4u64.to_le_bytes());
+        query_description(&mut m,32,32);assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),INVALID);
+        assert_eq!(&m.0[176..184],&u64::MAX.to_le_bytes());assert!(!d.removed);
+        query_arguments(&mut m,1,15);assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),INVALID);
+        query_arguments(&mut m,0,15);assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),OK);
+        assert_eq!(&m.0[176..184],&8064u64.to_le_bytes());
     }
     fn footprint_location(m:&mut M,at:usize,address:u64,offset:u64,width:u32,height:u32,pitch:u32){
         m.0[at..at+48].fill(165);m.0[at..at+8].copy_from_slice(&address.to_le_bytes());
@@ -1033,7 +1162,7 @@ mod tests{
                 7=>m.0[212..216].copy_from_slice(&2u32.to_le_bytes()),
                 8=>m.0[204..208].fill(0),9=>m.0[204..208].copy_from_slice(&33u32.to_le_bytes()),
                 10=>m.0[208..212].fill(0),11=>m.0[208..212].copy_from_slice(&33u32.to_le_bytes()),
-                12=>d.buffers[0].size=1535,
+                12=>d.buffers[0].size=1311,
                 13=>{d.buffers[1].texture=false;footprint_location(&mut m,128,104,0,8,4,256);},
                 14=>{source_box(&mut m,0,0,9,4);bbox=240;},
                 15=>d.buffers[0].texture=true,

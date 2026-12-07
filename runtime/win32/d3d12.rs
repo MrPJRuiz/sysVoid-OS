@@ -177,6 +177,17 @@ copy_texture_region:
     mov eax,166
     int 0x80
     ret
+// Public slot 38: First/Count in one token, five trailing Win64 args.
+get_copyable_footprints:
+    mov eax,r9d
+    shl rax,32
+    mov r8d,r8d
+    or r8,rax
+    lea r9,[rsp+40]
+    xor r10d,r10d
+    mov eax,167
+    int 0x80
+    ret
 gpu_va:
     mov eax,138
     int 0x80
@@ -386,7 +397,7 @@ device_table:
     .quad unsupported
     .quad create_fence
     .quad removed
-    .quad unsupported
+    .quad get_copyable_footprints
     .quad unsupported
     .quad unsupported
     .quad unsupported

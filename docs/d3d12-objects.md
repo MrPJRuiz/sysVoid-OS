@@ -453,12 +453,13 @@ The location's published x64 union is parsed as follows:
 | 36 | Depth, exactly 1 |
 | 40 | Nonzero row pitch, a multiple of 256 bytes and at least width × 4 |
 
-Padding bytes are ignored. The complete footprint must fit the live buffer:
-`offset + row_pitch * height <= buffer_size`, using checked arithmetic. This
-bounded subset conservatively reserves the entire last row pitch as well as
-the texels. The fixed 4096-byte buffer limit remains in place; larger textures
-must transfer bounded tiles. A full 32x32 footprint with 256-byte rows does not
-fit one such buffer and is rejected rather than truncated. Unknown formats,
+Padding bytes are ignored. The footprint must fit the live buffer through its
+last actual texel: `offset + row_pitch * (height - 1) + width * 4 <= buffer_size`,
+using checked arithmetic. Unused trailing padding after the final row is not
+required; this was qualified with the layout-query section below. The fixed
+4096-byte buffer limit remains in place; larger textures must transfer bounded
+tiles. A full 32x32 footprint with 256-byte rows does not fit one such buffer
+and is rejected rather than truncated. Unknown formats,
 3D footprints, invalid alignment, zero dimensions, oversized spans and integer
 overflow fail closed.
 
@@ -506,3 +507,69 @@ GPU capability is advertised.
 Public layout contracts:
 https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_placed_subresource_footprint
 and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_subresource_footprint .
+
+## Automatic footprint-layout queries
+
+The public ID3D12Device::GetCopyableFootprints slot (38, byte offset 304) now
+returns a bounded single-subresource layout without allocating resources or
+modifying pipeline, list or device state. The original Win64 thunk handles all
+nine arguments, including the five trailing stack parameters.
+
+Supported descriptions are 2D RGBA8_UNORM, width/height 1–32, one array slice,
+one mip, one sample with zero quality, UNKNOWN layout, alignment 0 or 65536,
+and flags 0 or ALLOW_RENDER_TARGET. BaseOffset must be 512-byte aligned. The
+first/count range must lie within the sole subresource; count 0 and optional
+null outputs are supported. Other formats, buffer descriptions, multisampling,
+mips/arrays and unknown flags remain unsupported by this bounded query.
+
+| Output | Value |
+| --- | --- |
+| Layout Offset | BaseOffset |
+| Layout Format / Width / Height / Depth | RGBA8 / requested width / requested height / 1 |
+| Layout RowPitch | 256 bytes |
+| NumRows | Requested height |
+| RowSizeInBytes | Width × 4, excluding row padding |
+| TotalBytes | `(height - 1) * 256 + width * 4`, excluding BaseOffset |
+
+The complete buffer extent is therefore `BaseOffset + TotalBytes`. Overflow
+is rejected. For example, an 8x8 query at base 512 returns total 1824 and needs
+2336 bytes of buffer backing, not 2560. Transfer validation now accepts that
+exact last-texel extent without requiring unused padding after the last row.
+A 32x32 query returns 8064 bytes even though the current committed-buffer limit
+is 4096: the query reports metadata and does not imply the allocation exists.
+
+Each output is optional. Valid zero-count queries report zero total and leave
+array outputs untouched. Invalid/unsupported descriptions or ranges write
+UINT64_MAX to a valid total-size output while leaving layout/row outputs
+unchanged; they do not remove the device. Unreadable input pointers, unwritable
+outputs, address overflow and overlapping output regions are rejected before
+any output writes. Inputs are snapshotted, all requested output spans are
+prevalidated, and no caller addresses are retained. The internal error result
+is not an HRESULT return from the public void method.
+
+Qualification completed locally:
+
+- 51 hosted graphics/object tests. The query tests cover all 1024 dimension
+  combinations at three base offsets, all optional-output combinations,
+  zero counts, descriptor/range rejection, output alias/pointer refusal,
+  alignment/overflow, sentinels and exact-minimum-size upload/readback.
+- Reproducible PE/parser validation builds the original `d3dlayout.exe`;
+  release UEFI build and combined native QEMU graphics gate pass.
+- Both isolated native clients call the actual public vtable slot, verify an
+  8x8/base-512 layout, a size-only 32x32 query, invalid-description sentinel
+  and zero-count query. They create a 2336-byte buffer from the returned
+  offset/total, use the returned footprint for a unique pixel upload, query a
+  new readback placement, and verify every texture pixel and all 2336 buffer
+  bytes, including the exact last row and untouched padding. Existing graphics
+  clients also pass.
+
+The native pair uses IDs 0x6701/0x6702, the normal 1024-dispatch allowance and
+12288-byte mapped EXE. Completion requires its dedicated marker and both normal
+exits in the combined gate. Standard buffer mapping/heaps and physical GPU
+acceleration remain subsequent work.
+
+Public contract:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints .
+The last-row byte convention and BaseOffset-independent total also follow the
+published DirectX-Headers resource-helper layout calculation:
+https://github.com/microsoft/DirectX-Headers/blob/main/include/directx/d3dx12_resource_helpers.h .
