@@ -66,14 +66,61 @@ impl GraphicsPagePool{
         self.used&=!mask;self.slots[slot]=None;true
     }
 }
+// Per-context committed and transactional banks. Each resource gets only
+// its rounded-up page count, with no guest-visible pointers into either bank.
+const BACKING_PAGES:usize=RESOURCE_SLOTS*GRAPHICS_MAPPING_PAGES;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct BackingSpan{first:usize,pages:usize}
+impl BackingSpan{
+    fn range(self)->core::ops::Range<usize>{self.first*COPY_CHUNK..(self.first+self.pages)*COPY_CHUNK}
+    fn mask(self)->u16{((1u16<<self.pages)-1)<<self.first}
+}
+struct BackingStore{bytes:[u8;BACKING_PAGES*COPY_CHUNK],slots:[Option<BackingSpan>;RESOURCE_SLOTS]}
+impl BackingStore{
+    const fn new()->Self{Self{bytes:[0;BACKING_PAGES*COPY_CHUNK],slots:[None;RESOURCE_SLOTS]}}
+    fn plan(&self,slot:usize,size:usize)->Option<BackingSpan>{
+        if slot>=RESOURCE_SLOTS||size==0||size>BUFFER_CAPACITY{return None;}
+        let pages=size.div_ceil(COPY_CHUNK);
+        let used=self.slots.iter().enumerate().filter(|(i,_)|*i!=slot)
+            .filter_map(|(_,s)|*s).fold(0u16,|mask,s|mask|s.mask());
+        (0..=BACKING_PAGES-pages).map(|first|BackingSpan{first,pages}).find(|s|s.mask()&used==0)
+    }
+    fn install(&mut self,slot:usize,span:BackingSpan){
+        self.release(slot);self.bytes[span.range()].fill(0);self.slots[slot]=Some(span);
+    }
+    fn release(&mut self,slot:usize){
+        if let Some(span)=self.slots[slot].take(){self.bytes[span.range()].fill(0);}
+    }
+    fn get(&self,slot:usize)->&[u8]{
+        if let Some(span)=self.slots[slot]{&self.bytes[span.range()]}else{&[]}
+    }
+    fn get_mut(&mut self,slot:usize)->&mut[u8]{
+        if let Some(span)=self.slots[slot]{&mut self.bytes[span.range()]}else{&mut self.bytes[..0]}
+    }
+    fn pair(&mut self,dst:usize,src:usize)->Option<(&mut[u8],&[u8])>{
+        if dst==src{return None;}
+        let a=self.slots.get(dst).copied().flatten()?.range();
+        let b=self.slots.get(src).copied().flatten()?.range();
+        if a.end<=b.start{let (left,right)=self.bytes.split_at_mut(b.start);Some((&mut left[a],&right[..b.len()]))}
+        else if b.end<=a.start{let (left,right)=self.bytes.split_at_mut(a.start);Some((&mut right[..a.len()],&left[b]))}
+        else{None}
+    }
+    fn snapshot(&mut self,source:&Self){
+        self.clear();self.slots=source.slots;
+        for span in self.slots.into_iter().flatten(){let range=span.range();self.bytes[range.clone()].copy_from_slice(&source[range]);}
+    }
+    fn clear(&mut self){for slot in 0..RESOURCE_SLOTS{self.release(slot);}}
+}
+impl core::ops::Index<usize> for BackingStore{type Output=[u8];fn index(&self,slot:usize)->&[u8]{self.get(slot)}}
+impl core::ops::IndexMut<usize> for BackingStore{fn index_mut(&mut self,slot:usize)->&mut[u8]{self.get_mut(slot)}}
 const RESOURCE_OBJECTS:[usize;RESOURCE_SLOTS]=[5,7,12];
 const OBJECT_SLOTS:usize=13;
 const DEPTH_SLOT:usize=usize::MAX;
 // Explicit single-plane uncompressed DXGI formats; no typeless aliases.
 fn texel_bytes(format:u32)->Option<usize>{match format{28|87=>Some(4),49=>Some(2),61=>Some(1),_=>None}}
 #[derive(Clone,Copy)]
-struct Buffer{bytes:[u8;BUFFER_CAPACITY],size:usize,generation:u64,texture:bool,width:u8,height:u8,format:u32,rt_allowed:bool,state:u32,heap:u32,mapped:u64,maps:u32}
-impl Buffer{const EMPTY:Self=Self{bytes:[0;BUFFER_CAPACITY],size:0,generation:0,texture:false,width:32,height:32,format:28,rt_allowed:true,state:COMMON,heap:1,mapped:0,maps:0};}
+struct Buffer{size:usize,generation:u64,texture:bool,width:u8,height:u8,format:u32,rt_allowed:bool,state:u32,heap:u32,mapped:u64,maps:u32}
+impl Buffer{const EMPTY:Self=Self{size:0,generation:0,texture:false,width:32,height:32,format:28,rt_allowed:true,state:COMMON,heap:1,mapped:0,maps:0};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -273,9 +320,14 @@ pub trait ResourceMemory:UserMemory{
     fn map_resource(&mut self,_slot:usize,_initial:&[u8])->Option<u64>{None}
     fn unmap_resource(&mut self,_address:u64)->bool{false}
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;OBJECT_SLOTS],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;RESOURCE_SLOTS],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;OBJECT_SLOTS],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;RESOURCE_SLOTS],storage:BackingStore,scratch:BackingStore,depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;OBJECT_SLOTS],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;RESOURCE_SLOTS],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+    pub fn new(device:u64,fence:u64)->Self{let mut storage=BackingStore::new();
+        // Older hosted fixtures directly construct metadata and intentionally
+        // inspect guard bytes. Give those fixture-only slots full leases.
+        #[cfg(test)]
+        for slot in 0..RESOURCE_SLOTS{let span=storage.plan(slot,BUFFER_CAPACITY).unwrap();storage.install(slot,span);}
+        Self{device,fence,refs:[0;OBJECT_SLOTS],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;RESOURCE_SLOTS],storage,scratch:BackingStore::new(),depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -283,7 +335,7 @@ impl Objects{
         if sequence==0||self.removed||self.submitted!=sequence||self.count!=1||self.open{return false;}
         let Work::Draw{target,..}=self.work[0]else{return false;};
         if !self.current(target)||self.buffers[target.slot].size!=4096{return false;}
-        let bytes=&self.buffers[target.slot].bytes;
+        let bytes=&self.storage[target.slot];
         for (pixel,raw) in out.iter_mut().zip(bytes.chunks_exact(4)){
             *pixel=u32::from_le_bytes(raw.try_into().unwrap());
         }
@@ -313,12 +365,6 @@ impl Objects{
         let status=self.add(mem,i,out);if status==OK{self.refs[0]+=1;}status
     }
     fn slot(i:usize)->Option<usize>{RESOURCE_OBJECTS.iter().position(|&object|object==i)}
-    // Return distinct validated slots without assuming either is slot zero.
-    fn pair(buffers:&mut [Buffer;RESOURCE_SLOTS],dst:usize,src:usize)->Option<(&mut Buffer,&Buffer)>{
-        if dst==src||dst>=RESOURCE_SLOTS||src>=RESOURCE_SLOTS{return None;}
-        if dst<src{let (a,b)=buffers.split_at_mut(src);Some((&mut a[dst],&b[0]))}
-        else{let (a,b)=buffers.split_at_mut(dst);Some((&mut b[0],&a[src]))}
-    }
     fn resource(&self,address:u64)->Option<Resource>{
         let slot=Self::slot(self.live(address)?)?;
         Some(Resource{slot,generation:self.buffers[slot].generation})
@@ -494,31 +540,34 @@ impl Objects{
         }}
         // Stage all writes so malformed vertex data discovered after a copy
         // cannot partially commit the submission.
-        let mut staged=self.buffers;let mut staged_depth=self.depth;let mut staged_stencil=self.stencil;
+        self.scratch.snapshot(&self.storage);
+        let mut staged_depth=self.depth;let mut staged_stencil=self.stencil;
+        let result=(||{
+        let staged=&mut self.scratch;
         for &w in &self.work[..self.count]{
             if let Work::ClearDepth{value,..}=w{staged_depth.fill(value);}
             if let Work::ClearStencil{value,..}=w{staged_stencil.fill(value);}
             if let Work::ClearBoth{depth,stencil,..}=w{staged_depth.fill(depth);staged_stencil.fill(stencil);}
-            if let Work::Clear{target,color}=w{for out in staged[target.slot].bytes[..4096].chunks_exact_mut(4){out.copy_from_slice(&color.to_le_bytes());}}
+            if let Work::Clear{target,color}=w{for out in staged[target.slot][..4096].chunks_exact_mut(4){out.copy_from_slice(&color.to_le_bytes());}}
             if let Work::Draw{binding,target,indices,vertices,viewport,scissor,depth:depth_binding,stencil_ref,blend,..}=w{
                 let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
                 let v=vertices.unwrap_or(v);
                 use crate::software_gpu::depth::{Vertex,Program,valid,fragments};
                 if rgb>0xffffff{return false;}
                 let program=Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
-                let texture=staged[target.slot].texture;
+                let texture=self.buffers[target.slot].texture;
                 // The private buffer clear is deferred until a primitive survives
                 // culling, so an entirely culled draw cannot change target bytes.
                 let mut cleared=texture;
                 let mut private_depth=[u16::MAX;1024];
                 let mut ids=[0usize,1,2,0,0,0];let mut count=3;
                 if let Some(index)=indices{
-                    let raw=&staged[index.resource.slot].bytes[index.offset..index.offset+index.len];
+                    let raw=&staged[index.resource.slot][index.offset..index.offset+index.len];
                     count=raw.len()/2;
                     for (i,pair) in raw.chunks_exact(2).enumerate(){ids[i]=u16::from_le_bytes(pair.try_into().unwrap())as usize;}
                 }
-                let Some((output,source))=Self::pair(&mut staged,target.slot,v.resource.slot)else{return false;};
-                let input=&source.bytes[v.offset..v.offset+v.len];
+                let Some((output,source))=staged.pair(target.slot,v.resource.slot)else{return false;};
+                let input=&source[v.offset..v.offset+v.len];
                 if ids[..count].iter().any(|&i|i>=input.len()/4){return false;}
                 for triangle in ids[..count].chunks_exact(3){
                     let vertices=core::array::from_fn(|i|{let at=4*triangle[i];Vertex{x:input[at],y:input[at+1],z:u16::from_le_bytes([input[at+2],input[at+3]])}});
@@ -527,7 +576,7 @@ impl Objects{
                     if self.raster_policy.culled(vertices){continue;}
                     let stencil_policy=if self.raster_policy.front(vertices)==Some(false){self.pipeline_back.or(stencil_policy)}else{stencil_policy};
                     if !cleared{
-                        for (j,out) in output.bytes[..4096].chunks_exact_mut(4).enumerate(){
+                        for (j,out) in output[..4096].chunks_exact_mut(4).enumerate(){
                             if viewport.contains(j%32,j/32)&&scissor.contains(j%32,j/32){out.fill(0);}
                         }
                         cleared=true;
@@ -552,7 +601,7 @@ impl Objects{
                             private_depth[j]=z;
                         }
                         if let Some(p)=stencil_policy{staged_stencil[j]=p.apply(p.pass,stencil_ref,staged_stencil[j]);}
-                        let out=&mut output.bytes[4*j..4*j+4];
+                        let out=&mut output[4*j..4*j+4];
                         let src=if texture{pixel|0xff000000}else{pixel};
                         let color=if self.pipeline_mode==4{
                             blend.apply(src,u32::from_le_bytes(out.try_into().unwrap()),self.blend_mask)
@@ -562,32 +611,37 @@ impl Objects{
                 }
             }
             if let Work::BufferTextureCopy{dst,src,region,x,y}=w{
-                let Some((target,source))=Self::pair(&mut staged,dst.resource.slot,src.resource.slot)else{return false;};
+                let Some((target,source))=staged.pair(dst.resource.slot,src.resource.slot)else{return false;};
                 let Some(bpp)=texel_bytes(src.format)else{return false;};
                 let width=usize::from(region.right-region.left)*bpp;
                 for row in 0..usize::from(region.bottom-region.top){
                     let from=src.offset+(usize::from(region.top)+row)*src.pitch+usize::from(region.left)*bpp;
                     let to=dst.offset+(usize::from(y)+row)*dst.pitch+usize::from(x)*bpp;
-                    target.bytes[to..to+width].copy_from_slice(&source.bytes[from..from+width]);
+                    target[to..to+width].copy_from_slice(&source[from..from+width]);
                 }
             }
             if let Work::TextureCopy{dst,src,region,x,y}=w{
-                let Some((target,source))=Self::pair(&mut staged,dst.slot,src.slot)else{return false;};
-                let Some(bpp)=texel_bytes(source.format)else{return false;};
+                let Some((target,source))=staged.pair(dst.slot,src.slot)else{return false;};
+                let Some(bpp)=texel_bytes(self.buffers[src.slot].format)else{return false;};
                 let width=usize::from(region.right-region.left)*bpp;
                 for row in 0..usize::from(region.bottom-region.top){
-                    let from=((usize::from(region.top)+row)*usize::from(source.width)+usize::from(region.left))*bpp;
-                    let to=((usize::from(y)+row)*usize::from(target.width)+usize::from(x))*bpp;
-                    target.bytes[to..to+width].copy_from_slice(&source.bytes[from..from+width]);
+                    let from=((usize::from(region.top)+row)*usize::from(self.buffers[src.slot].width)+usize::from(region.left))*bpp;
+                    let to=((usize::from(y)+row)*usize::from(self.buffers[dst.slot].width)+usize::from(x))*bpp;
+                    target[to..to+width].copy_from_slice(&source[from..from+width]);
                 }
             }
             if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
-                let Some((target,source))=Self::pair(&mut staged,dst.slot,src.slot)else{return false;};
-                target.bytes[dst_offset..dst_offset+len].copy_from_slice(&source.bytes[src_offset..src_offset+len]);
+                let Some((target,source))=staged.pair(dst.slot,src.slot)else{return false;};
+                target[dst_offset..dst_offset+len].copy_from_slice(&source[src_offset..src_offset+len]);
             }
         }
-        for i in 0..RESOURCE_SLOTS{if staged[i].texture{staged[i].state=states[i];}}
-        self.buffers=staged;self.depth=staged_depth;self.depth_state=depth_state;self.depth_initialized=initialized;self.stencil=staged_stencil;self.stencil_initialized=stencil_initialized;true
+        true})();
+        if result{
+            core::mem::swap(&mut self.storage,&mut self.scratch);
+            for i in 0..RESOURCE_SLOTS{if self.buffers[i].texture{self.buffers[i].state=states[i];}}
+            self.depth=staged_depth;self.depth_state=depth_state;self.depth_initialized=initialized;self.stencil=staged_stencil;self.stencil_initialized=stencil_initialized;
+        }
+        self.scratch.clear();result
     }
     pub fn release_maps(&mut self,mem:&mut impl ResourceMemory)->bool{
         for b in &mut self.buffers{if b.mapped!=0{if !mem.unmap_resource(b.mapped){return false;}b.mapped=0;b.maps=0;}}
@@ -597,11 +651,11 @@ impl Objects{
         // Mirror real task-private CPU pages at syscall boundaries. Persistent
         // upload writes are consumed on submission; readback publishes only
         // after successful synchronous execution. No GPU work is asynchronous.
-        for b in &mut self.buffers{if b.mapped!=0{
-            if !mem.validate_mapping(b.mapped,b.size,true)||!mem.read_mapping(b.mapped,&mut b.bytes[..b.size]){return POINTER;}
+        for (slot,b) in self.buffers.iter_mut().enumerate(){if b.mapped!=0{
+            if !mem.validate_mapping(b.mapped,b.size,true)||!mem.read_mapping(b.mapped,&mut self.storage[slot][..b.size]){return POINTER;}
         }}
         let result=self.dispatch(mem,op,args);
-        if result==OK&&matches!(op,125|133){for b in &self.buffers{if b.mapped!=0&&!mem.write_mapping(b.mapped,&b.bytes[..b.size]){self.removed=true;return REMOVED;}}}
+        if result==OK&&matches!(op,125|133){for (slot,b) in self.buffers.iter().enumerate(){if b.mapped!=0&&!mem.write_mapping(b.mapped,&self.storage[slot][..b.size]){self.removed=true;return REMOVED;}}}
         result
     }
     fn dispatch(&mut self,mem:&mut impl ResourceMemory,op:u64,args:[u64;5])->u64{
@@ -637,7 +691,7 @@ impl Objects{
                 if i!=0&&self.refs[i]==0{
                     self.refs[0]-=1;
                     if i==1{self.value=0;}
-                    if let Some(slot)=Self::slot(i){self.buffers[slot].bytes.fill(0);self.buffers[slot].size=0;}
+                    if let Some(slot)=Self::slot(i){self.storage.release(slot);self.buffers[slot].size=0;}
                     if i==6{self.descriptors=0;self.views=[None;8];self.rtvs=[None;8];}
                     if i==8{self.root=None;}
                     if i==10{self.depth.fill(0);self.depth_state=COMMON;self.depth_initialized=false;self.stencil.fill(0);self.stencil_initialized=false;self.stencil_enabled=false;}
@@ -771,8 +825,9 @@ impl Objects{
                 let Some(index)=RESOURCE_OBJECTS.into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
                 let slot=Self::slot(index).unwrap();
                 let Some(generation)=self.buffers[slot].generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
+                let Some(span)=self.storage.plan(slot,n as usize)else{return FAIL;};
                 let status=self.create_child(mem,index,d,e);
-                if status==OK{self.buffers[slot]=Buffer{bytes:[0;BUFFER_CAPACITY],size:n as usize,generation,texture,width:if texture{wide(16)as u8}else{0},height:if texture{word(24)as u8}else{0},format:if texture{word(32)}else{28},rt_allowed:texture&&word(48)==1,state,heap,mapped:0,maps:0};}status
+                if status==OK{self.storage.install(slot,span);self.buffers[slot]=Buffer{size:n as usize,generation,texture,width:if texture{wide(16)as u8}else{0},height:if texture{word(24)as u8}else{0},format:if texture{word(32)}else{28},rt_allowed:texture&&word(48)==1,state,heap,mapped:0,maps:0};}status
             }
             130 if i==0=>{
                 let mut desc=[0;16];
@@ -802,7 +857,7 @@ impl Objects{
             }
             // Private diagnostic access, never a standard Map implementation.
             133|134 if Self::slot(i).is_some()=>{
-                let buffer=&mut self.buffers[Self::slot(i).unwrap()];
+                let slot=Self::slot(i).unwrap();let buffer=&mut self.buffers[slot];
                 let Ok(offset)=usize::try_from(b)else{return INVALID;};
                 let Ok(n)=usize::try_from(d)else{return INVALID;};
                 let Some(end)=offset.checked_add(n)else{return INVALID;};
@@ -811,8 +866,8 @@ impl Objects{
                     if buffer.texture{return INVALID;}
                     let mut tmp=[0;4096];
                     if !mem.copy_in(c,&mut tmp[..n]){return POINTER;}
-                    buffer.bytes[offset..end].copy_from_slice(&tmp[..n]);
-                }else if !mem.copy_out(c,&buffer.bytes[offset..end]){return POINTER;}
+                    self.storage[slot][offset..end].copy_from_slice(&tmp[..n]);
+                }else if !mem.copy_out(c,&self.storage[slot][offset..end]){return POINTER;}
                 OK
             }
             // Diagnostic descriptor count; no CPU/GPU handles or views yet.
@@ -885,7 +940,7 @@ impl Objects{
                 let Some(slot)=self.descriptor_slot(b)else{return INVALID;};
                 let Some(v)=self.views[slot]else{return INVALID;};
                 if !self.current(v.resource)||d!=v.len as u64{return INVALID;}
-                if !mem.copy_out(c,&self.buffers[v.resource.slot].bytes[v.offset..v.offset+v.len]){return POINTER;}OK
+                if !mem.copy_out(c,&self.storage[v.resource.slot][v.offset..v.offset+v.len]){return POINTER;}OK
             }
             143 if i==0=>{
                 if !Self::output(mem,e,0){return POINTER;}
@@ -1083,7 +1138,7 @@ impl Objects{
                 if op==168{
                     if buffer.maps==u32::MAX{return FAIL;}
                     if buffer.maps==0{
-                        let Some(address)=mem.map_resource(slot,&buffer.bytes[..buffer.size])else{return FAIL;};
+                        let Some(address)=mem.map_resource(slot,&self.storage[slot][..buffer.size])else{return FAIL;};
                         if !mem.validate_mapping(address,buffer.size,true){mem.unmap_resource(address);return FAIL;}
                         buffer.mapped=address;
                     }
@@ -1245,9 +1300,9 @@ mod tests{
             footprint_location(&mut m.base,176,d.address(12),0,13,7,256);
             m.base.0[200..204].copy_from_slice(&format.to_le_bytes());
             assert_eq!(d.copy_location(&m,176),Some(src));
-            d.buffers[2].bytes.fill(0x5a);
-            for y in 0..7{for x in 0..13*bpp{d.buffers[2].bytes[y*256+x]=(x+17*y)as u8;}}
-            let before=d.buffers[2].bytes;
+            d.storage[2].fill(0x5a);
+            for y in 0..7{for x in 0..13*bpp{d.storage[2][y*256+x]=(x+17*y)as u8;}}
+            let before=d.storage[2].to_vec();
             d.open=true;
             for w in [
                 Work::Barrier{resource:a,before:COMMON,after:COPY_DEST},
@@ -1264,10 +1319,10 @@ mod tests{
                 let expected=if j>=4096&&(j-4096)/256<5&&(j-4096)%256<9*bpp{
                     before[((j-4096)/256+2)*256+(j-4096)%256+3*bpp]
                 }else{before[j]};
-                assert_eq!(d.buffers[2].bytes[j],expected,"format={format} byte={j}");
+                assert_eq!(d.storage[2][j],expected,"format={format} byte={j}");
             }
-            assert!(d.buffers[0].bytes[13*7*bpp..].iter().all(|&v|v==0));
-            assert!(d.buffers[1].bytes[9*5*bpp..].iter().all(|&v|v==0));
+            assert!(d.storage[0][13*7*bpp..].iter().all(|&v|v==0));
+            assert!(d.storage[1][9*5*bpp..].iter().all(|&v|v==0));
         }
     }
     #[test]fn reject_unsupported_color_formats_and_cross_format_copies(){
@@ -1354,11 +1409,11 @@ mod tests{
         let ap=d.texture_location(a).unwrap();let bp=d.texture_location(b).unwrap();
         let src=CopyLocation{resource:buf,offset:0,pitch:256,width:13,height:7,format:28,buffer:true};
         let dst=CopyLocation{resource:buf,offset:4096,pitch:256,width:9,height:5,format:28,buffer:true};
-        d.buffers[2].bytes.fill(0x5a);
+        d.storage[2].fill(0x5a);
         for y in 0..7{for x in 0..13{
-            let j=y*256+x*4;d.buffers[2].bytes[j..j+4].copy_from_slice(&[x as u8,y as u8,0x81,0xff]);
+            let j=y*256+x*4;d.storage[2][j..j+4].copy_from_slice(&[x as u8,y as u8,0x81,0xff]);
         }}
-        let before=d.buffers[2].bytes;
+        let before=d.storage[2].to_vec();
         let whole=Region::checked(0,0,13,7).unwrap();
         let crop=Region::checked(3,2,12,7).unwrap();
         let out=Region::checked(0,0,9,5).unwrap();
@@ -1378,19 +1433,19 @@ mod tests{
         ]{assert_eq!(d.record(w),OK);}
         // An invalid trailing state transition must roll back all three images.
         assert_eq!(d.record(Work::Barrier{resource:b,before:COPY_SOURCE,after:RENDER_TARGET}),OK);
-        assert!(!d.execute_work());assert_eq!(d.buffers[2].bytes,before);
-        assert!(d.buffers[0].bytes.iter().chain(d.buffers[1].bytes.iter()).all(|&x|x==0));
+        assert!(!d.execute_work());assert_eq!(&d.storage[2],&before[..]);
+        assert!(d.storage[0].iter().chain(d.storage[1].iter()).all(|&x|x==0));
         d.count-=1;assert!(d.execute_work());
         for y in 0..5{for x in 0..9{
             let j=4096+y*256+x*4;
-            assert_eq!(&d.buffers[2].bytes[j..j+4],&[(x+3)as u8,(y+2)as u8,0x81,0xff]);
+            assert_eq!(&d.storage[2][j..j+4],&[(x+3)as u8,(y+2)as u8,0x81,0xff]);
         }}
         for j in 0..8192{
             if j>=4096&&(j-4096)/256<5&&(j-4096)%256<36{continue;}
-            assert_eq!(d.buffers[2].bytes[j],before[j]);
+            assert_eq!(d.storage[2][j],before[j]);
         }
-        assert!(d.buffers[0].bytes[13*7*4..].iter().all(|&v|v==0));
-        assert!(d.buffers[1].bytes[9*5*4..].iter().all(|&v|v==0));
+        assert!(d.storage[0][13*7*4..].iter().all(|&v|v==0));
+        assert!(d.storage[1][9*5*4..].iter().all(|&v|v==0));
     }
     #[test]fn graphics_pool_fragmentation_exhaustion_and_reuse(){
         let mut pool=GraphicsPagePool::new();
@@ -1528,13 +1583,13 @@ mod tests{
         assert_ne!(d.resource(r).unwrap().generation,readback.generation);
         // A valid first write followed by a stale destination must not commit.
         d.reset_work();d.open=true;
-        let before=d.buffers[1].bytes;
+        let before=d.storage[1].to_vec();
         assert_eq!(d.record(Work::Barrier{resource:texture,before:COPY_SOURCE,after:COPY_DEST}),OK);
         assert_eq!(d.record(Work::BufferTextureCopy{dst:tex,src,region,x:0,y:0}),OK);
         assert_eq!(d.record(Work::Barrier{resource:texture,before:COPY_DEST,after:COPY_SOURCE}),OK);
         assert_eq!(d.record(Work::BufferTextureCopy{dst,src:tex,region:crop,x:0,y:0}),OK);
         assert!(!d.execute_work());
-        assert_eq!(d.buffers[1].bytes,before);
+        assert_eq!(&d.storage[1],&before[..]);
         assert_eq!(d.buffers[1].state,COPY_SOURCE);
         assert!(d.clear(&mut m));assert!(m.active.iter().all(|&v|!v));
     }
@@ -1561,7 +1616,7 @@ mod tests{
         // Hints do not limit writes: an empty Unmap range still preserves byte 64.
         m.base.0[288..304].fill(0);
         for remaining in [2,1,0]{assert_eq!(d.call(&mut m,169,[88,0,288,0,0]),OK);assert_eq!(d.buffers[0].maps,remaining);assert_eq!(m.validate(ptr,1,false),remaining!=0);}
-        assert_eq!(&d.buffers[0].bytes[64..68],&0x12345678u32.to_le_bytes());assert!(m.pages[0].iter().all(|&b|b==0));
+        assert_eq!(&d.storage[0][64..68],&0x12345678u32.to_le_bytes());assert!(m.pages[0].iter().all(|&b|b==0));
         assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);assert_eq!(&m.pages[0][64..68],&0x12345678u32.to_le_bytes());
         assert!(d.release_maps(&mut m));assert!(!m.active[0]);
     }
@@ -1602,7 +1657,7 @@ mod tests{
         assert_eq!(d.call(&mut m,166,[80,128,2|(3<<32),176,0]),OK);
         d.open=false;m.base.0[400..408].copy_from_slice(&80u64.to_le_bytes());
         assert_eq!(d.call(&mut m,125,[64,1,400,0,0]),OK);
-        assert_eq!(&d.buffers[1].bytes[4*(3*32+2)..4*(3*32+2)+16],&[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]);
+        assert_eq!(&d.storage[1][4*(3*32+2)..4*(3*32+2)+16],&[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]);
         assert_eq!(d.call(&mut m,110,[88,0,0,0,0]),0);assert!(!m.active[0]);
         assert_eq!(create_heap_buffer(&mut d,&mut m,3,COPY_DEST),OK);assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);
         assert!(m.pages[0].iter().all(|&v|v==0));assert_eq!(d.call(&mut m,124,[80,72,0,0,0]),OK);
@@ -1683,18 +1738,18 @@ mod tests{
             let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,8,8);query_arguments(&mut m,base,15);
             assert_eq!(d.call(&mut m,167,[48,256,1<<32,320,0]),OK);
             let layout:[u8;32]=m.0[128..160].try_into().unwrap();let total=u64::from_le_bytes(m.0[176..184].try_into().unwrap());
-            assert_eq!(total,1824);d.buffers[0].size=(base+total)as usize;d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.buffers[0].bytes.fill(90);
-            for y in 0..8{for x in 0..8{let at=base as usize+y*256+x*4;d.buffers[0].bytes[at..at+4].copy_from_slice(&footprint_color(x,y));}}
-            let mut expected=d.buffers[0].bytes;
+            assert_eq!(total,1824);d.buffers[0].size=(base+total)as usize;d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.storage[0].fill(90);
+            for y in 0..8{for x in 0..8{let at=base as usize+y*256+x*4;d.storage[0][at..at+4].copy_from_slice(&footprint_color(x,y));}}
+            let mut expected=d.storage[0].to_vec();
             m.0[128..176].fill(0);m.0[128..136].copy_from_slice(&104u64.to_le_bytes());
             footprint_location(&mut m,176,88,base,8,8,256);m.0[192..224].copy_from_slice(&layout);
             assert_eq!(d.call(&mut m,166,[80,128,4|(6<<32),176,0]),OK);assert!(d.execute_work());
-            d.reset_work();d.buffers[0].bytes.fill(90);source_box(&mut m,4,6,12,14);
+            d.reset_work();d.storage[0].fill(90);source_box(&mut m,4,6,12,14);
             assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
             assert_eq!(d.call(&mut m,166,[80,176,0,128,240]),OK);assert!(d.execute_work());
             // The entire backing, including guard bytes outside logical size, is preserved.
             for y in 0..8{for x in 0..8{let at=base as usize+y*256+x*4;expected[at..at+4].copy_from_slice(&footprint_color(x,y));}}
-            assert_eq!(d.buffers[0].bytes,expected);
+            assert_eq!(&d.storage[0],&expected[..]);
         }
     }
     #[test]fn layout_query_checks_base_alignment_and_overflow_without_device_removal(){
@@ -1715,35 +1770,35 @@ mod tests{
     fn footprint_color(x:usize,y:usize)->[u8;4]{[(3*x+1)as u8,(5*y+2)as u8,(x+7*y)as u8,127]}
     #[test]fn footprint_upload_readback_matrix_preserves_guards_and_padding(){
         for offset in [0usize,512,1024]{for pitch in [256usize,512]{for width in [1usize,8,32]{for height in [1usize,2,4]{
-            let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].size=4096;d.buffers[0].state=COMMON;d.buffers[0].bytes.fill(165);
-            d.buffers[1].state=COPY_DEST;let prior=d.buffers[1].bytes;
+            let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].size=4096;d.buffers[0].state=COMMON;d.storage[0].fill(165);
+            d.buffers[1].state=COPY_DEST;let prior=d.storage[1].to_vec();
             footprint_location(&mut m,176,88,offset as u64,width as u32,height as u32,pitch as u32);
-            for y in 0..height{for x in 0..width{let at=offset+y*pitch+x*4;d.buffers[0].bytes[at..at+4].copy_from_slice(&footprint_color(x,y));}}
-            let source=d.buffers[0].bytes;let dx=32-width;let dy=32-height;
+            for y in 0..height{for x in 0..width{let at=offset+y*pitch+x*4;d.storage[0][at..at+4].copy_from_slice(&footprint_color(x,y));}}
+            let source=d.storage[0].to_vec();let dx=32-width;let dy=32-height;
             assert_eq!(d.call(&mut m,166,[80,128,(dx as u64)|((dy as u64)<<32),176,0]),OK);
-            m.0[176..224].fill(0);assert_eq!(d.buffers[1].bytes,prior);assert!(d.execute_work());
-            for y in 0..32{for x in 0..32{let at=4*(y*32+x);let expected=if x>=dx&&y>=dy{footprint_color(x-dx,y-dy)}else{prior[at..at+4].try_into().unwrap()};assert_eq!(&d.buffers[1].bytes[at..at+4],&expected);}}
-            assert_eq!(d.buffers[0].bytes,source);assert_eq!(d.buffers[0].state,COMMON);
-            d.reset_work();d.buffers[0].bytes.fill(90);let guard=d.buffers[0].bytes;
+            m.0[176..224].fill(0);assert_eq!(&d.storage[1],&prior[..]);assert!(d.execute_work());
+            for y in 0..32{for x in 0..32{let at=4*(y*32+x);let expected=if x>=dx&&y>=dy{footprint_color(x-dx,y-dy)}else{prior[at..at+4].try_into().unwrap()};assert_eq!(&d.storage[1][at..at+4],&expected);}}
+            assert_eq!(&d.storage[0],&source[..]);assert_eq!(d.buffers[0].state,COMMON);
+            d.reset_work();d.storage[0].fill(90);let guard=d.storage[0].to_vec();
             footprint_location(&mut m,176,88,offset as u64,width as u32,height as u32,pitch as u32);
             source_box(&mut m,dx as u32,dy as u32,32,32);
             assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
             assert_eq!(d.call(&mut m,166,[80,176,0,128,240]),OK);assert!(d.execute_work());
             let mut expected=guard;for y in 0..height{for x in 0..width{let at=offset+y*pitch+x*4;expected[at..at+4].copy_from_slice(&footprint_color(x,y));}}
-            assert_eq!(d.buffers[0].bytes,expected);assert_eq!(d.buffers[0].state,COMMON);assert_eq!(d.buffers[1].state,COPY_SOURCE);
+            assert_eq!(&d.storage[0],&expected[..]);assert_eq!(d.buffers[0].state,COMMON);assert_eq!(d.buffers[1].state,COPY_SOURCE);
         }}}}
     }
     #[test]fn footprint_partial_origins_and_destination_offsets(){
-        let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.buffers[0].bytes.fill(165);
-        for y in 0..8{for x in 0..8{let at=512+y*256+x*4;d.buffers[0].bytes[at..at+4].copy_from_slice(&footprint_color(x,y));}}
+        let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.storage[0].fill(165);
+        for y in 0..8{for x in 0..8{let at=512+y*256+x*4;d.storage[0][at..at+4].copy_from_slice(&footprint_color(x,y));}}
         footprint_location(&mut m,176,88,512,8,8,256);source_box(&mut m,2,1,7,6);
         assert_eq!(d.call(&mut m,166,[80,128,10|(12<<32),176,240]),OK);assert!(d.execute_work());
-        d.reset_work();let before=d.buffers[0].bytes;
+        d.reset_work();let before=d.storage[0].to_vec();
         footprint_location(&mut m,176,88,1024,8,8,256);source_box(&mut m,10,12,15,17);
         assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
         assert_eq!(d.call(&mut m,166,[80,176,1|(2<<32),128,240]),OK);assert!(d.execute_work());
         let mut expected=before;for y in 0..5{for x in 0..5{let at=1024+(2+y)*256+(1+x)*4;expected[at..at+4].copy_from_slice(&footprint_color(2+x,1+y));}}
-        assert_eq!(d.buffers[0].bytes,expected);
+        assert_eq!(&d.storage[0],&expected[..]);
     }
     #[test]fn footprint_rejects_formats_alignment_span_and_overflow(){
         for case in 0..17{
@@ -1767,16 +1822,16 @@ mod tests{
                 15=>d.buffers[0].texture=true,
                 16=>m.0[184..188].fill(0),_=>unreachable!()
             }
-            let before=d.buffers[1].bytes;
-            assert_eq!(d.call(&mut m,166,[80,128,0,176,bbox]),INVALID,"case {case}");assert!(d.poisoned);assert_eq!(d.count,0);assert_eq!(d.buffers[1].bytes,before);
+            let before=d.storage[1].to_vec();
+            assert_eq!(d.call(&mut m,166,[80,128,0,176,bbox]),INVALID,"case {case}");assert!(d.poisoned);assert_eq!(d.count,0);assert_eq!(&d.storage[1],&before[..]);
         }
     }
     #[test]fn footprint_chains_and_late_failure_remain_transactional(){
         for fail in 0..3{
-            let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.buffers[0].bytes.fill(165);
-            for y in 0..4{for x in 0..8{let at=512+y*256+x*4;d.buffers[0].bytes[at..at+4].copy_from_slice(&footprint_color(x,y));}}
+            let (mut d,mut m)=texture_copy_fixture();d.buffers[0].texture=false;d.buffers[0].state=COMMON;d.storage[0].fill(165);
+            for y in 0..4{for x in 0..8{let at=512+y*256+x*4;d.storage[0][at..at+4].copy_from_slice(&footprint_color(x,y));}}
             footprint_location(&mut m,176,88,512,8,4,256);
-            let source=d.buffers[0].bytes;let target=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
+            let source=d.storage[0].to_vec();let target=d.storage[1].to_vec();let depth=d.depth;let stencil=d.stencil;
             assert_eq!(d.call(&mut m,166,[80,128,4|(6<<32),176,0]),OK);
             assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
             assert_eq!(d.record(Work::Barrier{resource:d.resource(88).unwrap(),before:COPY_SOURCE,after:COPY_DEST}),OK);
@@ -1787,10 +1842,10 @@ mod tests{
             if fail!=0{
                 d.refs[2]=1;d.open=false;d.list_epoch=d.epoch;m.0[320..328].copy_from_slice(&80u64.to_le_bytes());
                 assert_eq!(d.call(&mut m,125,[64,1,320,0,0]),REMOVED);
-                assert_eq!(d.buffers[0].bytes,source);assert_eq!(d.buffers[1].bytes,target);
+                assert_eq!(&d.storage[0],&source[..]);assert_eq!(&d.storage[1],&target[..]);
                 assert_eq!(d.buffers[1].state,COPY_DEST);
             }else{
-                assert!(d.execute_work());for y in 0..4{for x in 0..8{let at=2048+y*256+x*4;assert_eq!(&d.buffers[0].bytes[at..at+4],&footprint_color(x,y));}}
+                assert!(d.execute_work());for y in 0..4{for x in 0..8{let at=2048+y*256+x*4;assert_eq!(&d.storage[0][at..at+4],&footprint_color(x,y));}}
                 assert_eq!(d.buffers[0].state,COMMON);assert_eq!(d.buffers[1].state,COPY_SOURCE);
             }
             assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
@@ -1801,7 +1856,7 @@ mod tests{
         d.buffers[0].texture=true;d.buffers[0].size=4096;d.buffers[0].state=COPY_SOURCE;
         d.buffers[1].state=COPY_DEST;
         for y in 0..32{for x in 0..32{let j=4*(y*32+x);let color=0x80000000u32|((x as u32)<<16)|((y as u32)<<8)|((x+y)as u32);
-            d.buffers[0].bytes[j..j+4].copy_from_slice(&color.to_le_bytes());d.buffers[1].bytes[j..j+4].copy_from_slice(&0x11223344u32.to_le_bytes());
+            d.storage[0][j..j+4].copy_from_slice(&color.to_le_bytes());d.storage[1][j..j+4].copy_from_slice(&0x11223344u32.to_le_bytes());
         }}
         // Padding and unused union bytes are intentionally nonzero.
         m.0[128..224].fill(165);
@@ -1816,24 +1871,24 @@ mod tests{
     #[test]fn texture_copy_regions_edges_empty_and_owned_descriptors(){
         for (l,t,r,b) in [(0,0,32,32),(0,0,1,1),(31,31,32,32),(3,5,12,14),(32,0,32,32),(0,32,32,32)]{
             for right in [false,true]{for bottom in [false,true]{
-                let (mut d,mut m)=texture_copy_fixture();let source=d.buffers[0].bytes;let prior=d.buffers[1].bytes;
+                let (mut d,mut m)=texture_copy_fixture();let source=d.storage[0].to_vec();let prior=d.storage[1].to_vec();
                 let x=if right{32-(r-l)}else{0};let y=if bottom{32-(b-t)}else{0};source_box(&mut m,l,t,r,b);
                 let depth=d.depth;let stencil=d.stencil;
                 assert_eq!(d.call(&mut m,166,[80,128,u64::from(x)|(u64::from(y)<<32),176,240]),OK);
-                assert_eq!(d.buffers[1].bytes,prior);m.0[128..264].fill(0);
+                assert_eq!(&d.storage[1],&prior[..]);m.0[128..264].fill(0);
                 assert!(d.execute_work());
                 for yy in 0..32{for xx in 0..32{let j=4*(yy*32+xx);
                     let inside=xx>=x&&xx<x+r-l&&yy>=y&&yy<y+b-t;
                     let from=if inside{4*((t+yy-y)*32+l+xx-x)}else{j};
-                    assert_eq!(&d.buffers[1].bytes[j as usize..j as usize+4],if inside{&source[from as usize..from as usize+4]}else{&prior[j as usize..j as usize+4]});
+                    assert_eq!(&d.storage[1][j as usize..j as usize+4],if inside{&source[from as usize..from as usize+4]}else{&prior[j as usize..j as usize+4]});
                 }}
-                assert_eq!(d.buffers[0].bytes,source);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+                assert_eq!(&d.storage[0],&source[..]);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
                 assert_eq!(d.buffers[0].state,COPY_SOURCE);assert_eq!(d.buffers[1].state,COPY_DEST);
             }}
         }
         let (mut d,mut m)=texture_copy_fixture();assert_eq!(d.call(&mut m,166,[80,128,0,176,0]),OK);
         // Content is consumed at submission, while descriptors were captured at record time.
-        d.buffers[0].bytes[0]=99;assert!(d.execute_work());assert_eq!(d.buffers[1].bytes,d.buffers[0].bytes);
+        d.storage[0][0]=99;assert!(d.execute_work());assert_eq!(d.storage[1],d.storage[0]);
     }
     #[test]fn texture_copy_rejects_invalid_locations_boxes_and_overflow(){
         for case in 0..15{
@@ -1850,13 +1905,13 @@ mod tests{
                 11=>m.0[260..264].fill(0),12=>xy=u64::MAX,
                 13=>xy=32,14=>xy=32u64<<32,_=>unreachable!()
             }
-            let source=d.buffers[0].bytes;let target=d.buffers[1].bytes;
+            let source=d.storage[0].to_vec();let target=d.storage[1].to_vec();
             assert_eq!(d.call(&mut m,166,[80,dst,xy,src,bbox]),INVALID,"case {case}");assert!(d.poisoned);assert_eq!(d.count,0);
-            assert_eq!(d.buffers[0].bytes,source);assert_eq!(d.buffers[1].bytes,target);
+            assert_eq!(&d.storage[0],&source[..]);assert_eq!(&d.storage[1],&target[..]);
         }
     }
     #[test]fn texture_copy_chains_observe_staging_and_persist_states(){
-        let (mut d,mut m)=texture_copy_fixture();let initial=d.buffers[0].bytes;let untouched=d.buffers[1].bytes;
+        let (mut d,mut m)=texture_copy_fixture();let initial=d.storage[0].to_vec();let untouched=d.storage[1].to_vec();
         let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();
         source_box(&mut m,3,5,12,14);assert_eq!(d.call(&mut m,166,[80,128,10|(16<<32),176,240]),OK);
         assert_eq!(d.record(Work::Barrier{resource:src,before:COPY_SOURCE,after:COPY_DEST}),OK);
@@ -1865,20 +1920,20 @@ mod tests{
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{let j=4*(y*32+x);
             let moved=(20..29).contains(&x)&&y<9;let from=if moved{4*((5+y)*32+3+x-20)}else{j};
-            assert_eq!(&d.buffers[0].bytes[j..j+4],&initial[from..from+4]);
+            assert_eq!(&d.storage[0][j..j+4],&initial[from..from+4]);
             let copied=(10..19).contains(&x)&&(16..25).contains(&y);let from=if copied{4*((5+y-16)*32+3+x-10)}else{j};
-            assert_eq!(&d.buffers[1].bytes[j..j+4],if copied{&initial[from..from+4]}else{&untouched[j..j+4]});
+            assert_eq!(&d.storage[1][j..j+4],if copied{&initial[from..from+4]}else{&untouched[j..j+4]});
         }}
         assert_eq!(d.buffers[0].state,COPY_DEST);assert_eq!(d.buffers[1].state,COPY_SOURCE);
         d.reset_work();assert_eq!(d.record(Work::Barrier{resource:dst,before:COPY_SOURCE,after:RENDER_TARGET}),OK);
         assert_eq!(d.record(Work::Clear{target:dst,color:0xaabbccdd}),OK);
         assert_eq!(d.record(Work::Barrier{resource:dst,before:RENDER_TARGET,after:COPY_SOURCE}),OK);
         assert_eq!(d.record(Work::TextureCopy{dst:src,src:dst,region:Region::FULL,x:0,y:0}),OK);assert!(d.execute_work());
-        assert!(d.buffers[0].bytes[..4096].chunks_exact(4).all(|p|p==0xaabbccddu32.to_le_bytes()));
+        assert!(d.storage[0][..4096].chunks_exact(4).all(|p|p==0xaabbccddu32.to_le_bytes()));
     }
     #[test]fn texture_copy_late_state_or_generation_failure_rolls_back_submission(){
         for stale in [false,true]{
-            let (mut d,mut m)=texture_copy_fixture();let source=d.buffers[0].bytes;let target=d.buffers[1].bytes;
+            let (mut d,mut m)=texture_copy_fixture();let source=d.storage[0].to_vec();let target=d.storage[1].to_vec();
             let depth=d.depth;let stencil=d.stencil;
             assert_eq!(d.call(&mut m,166,[80,128,0,176,0]),OK);
             if stale{d.buffers[0].generation=2;}else{
@@ -1886,14 +1941,14 @@ mod tests{
             }
             d.refs[2]=1;d.open=false;d.list_epoch=d.epoch;m.0[320..328].copy_from_slice(&80u64.to_le_bytes());
             assert_eq!(d.call(&mut m,125,[64,1,320,0,0]),REMOVED);assert!(d.removed);assert_eq!(d.submitted,0);
-            assert_eq!(d.buffers[0].bytes,source);assert_eq!(d.buffers[1].bytes,target);
+            assert_eq!(&d.storage[0],&source[..]);assert_eq!(&d.storage[1],&target[..]);
             assert_eq!(d.buffers[0].state,COPY_SOURCE);assert_eq!(d.buffers[1].state,COPY_DEST);
             assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
         }
         for state in [COMMON,RENDER_TARGET,COPY_DEST]{
             let (mut d,mut m)=texture_copy_fixture();d.buffers[0].state=state;
-            assert_eq!(d.call(&mut m,166,[80,128,0,176,0]),OK);let saved=d.buffers[1].bytes;
-            assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+            assert_eq!(d.call(&mut m,166,[80,128,0,176,0]),OK);let saved=d.storage[1].to_vec();
+            assert!(!d.execute_work());assert_eq!(&d.storage[1],&saved[..]);
         }
     }
     fn descriptor_v2(selector:u64,front:StencilPolicy,back:StencilPolicy)->[u8;32]{
@@ -1940,14 +1995,14 @@ mod tests{
             d.raster_policy=RasterPolicy{front_ccw:ccw,cull:1};d.depth_policy=DepthPolicy{compare:8,write:false};
             d.depth_bound=Some(1);d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_initialized=true;
             d.stencil_enabled=true;d.stencil_initialized=true;d.stencil.fill(165);d.stencil_ref=reference;
-            if reverse{d.buffers[0].bytes[256..268].copy_from_slice(&[2,0,1,0,0,0,3,0,1,0,2,0]);}
+            if reverse{d.storage[0][256..268].copy_from_slice(&[2,0,1,0,0,0,3,0,1,0,2,0]);}
             let target=d.target.unwrap();assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
             assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
             let compare=if reverse==ccw{a}else{b};let x=reference&15;let y=165&15;let col=if x<y{0}else if x==y{1}else{2};
             let pass=truth[compare as usize-1][col];let stencil=(165&15)|((if pass{reference}else{90})&240);
             for y in 0..32{for x in 0..32{let j=y*32+x;let inside=(4..24).contains(&x)&&(4..24).contains(&y);
                 assert_eq!(d.stencil[j],if inside{stencil}else{165});
-                let color=if inside&&pass{0xffff0080u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&color.to_le_bytes());
+                let color=if inside&&pass{0xffff0080u32}else{0xffff0000};assert_eq!(&d.storage[1][4*j..4*j+4],&color.to_le_bytes());
             }}
         }}}}}
     }
@@ -1960,18 +2015,18 @@ mod tests{
             d.depth_policy=DepthPolicy{compare:if outcome==1{1}else{8},write:true};
             d.depth_bound=Some(1);d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_initialized=true;d.depth.fill(123);
             d.stencil_enabled=true;d.stencil_initialized=true;d.stencil.fill(165);d.stencil_ref=9;
-            d.buffers[0].bytes[262..268].copy_from_slice(&[3,0,1,0,2,0]);
+            d.storage[0][262..268].copy_from_slice(&[3,0,1,0,2,0]);
             let target=d.target.unwrap();assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
             assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
             for y in 0..32{for x in 0..32{let j=y*32+x;let inside=(4..24).contains(&x)&&(4..24).contains(&y);
                 let reversed=x+y>=27;let front=reversed==ccw;let draw=inside&&(cull==1||(cull==2&&!front)||(cull==3&&front));
                 let stencil=if !draw{165}else if outcome==2{if front{9}else{0}}else if front{166}else{90};
                 assert_eq!(d.stencil[j],stencil);assert_eq!(d.depth[j],if draw&&outcome==2{65535}else{123});
-                let color=if draw&&outcome==2{0xffff0080u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&color.to_le_bytes());
+                let color=if draw&&outcome==2{0xffff0080u32}else{0xffff0000};assert_eq!(&d.storage[1][4*j..4*j+4],&color.to_le_bytes());
             }}
-            let color=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
-            d.buffers[0].bytes[12]=99;assert!(!d.execute_work());
-            assert_eq!(d.buffers[1].bytes,color);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+            let color=d.storage[1].to_vec();let depth=d.depth;let stencil=d.stencil;
+            d.storage[0][12]=99;assert!(!d.execute_work());
+            assert_eq!(&d.storage[1],&color[..]);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
         }}}
     }
     #[test]fn raster_policy_constructor_validation_lifetime_and_reset(){
@@ -2002,12 +2057,12 @@ mod tests{
             d.depth_bound=Some(1);d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_initialized=true;d.depth.fill(123);
             d.depth_policy=DepthPolicy{compare:8,write:true};d.stencil_enabled=true;d.stencil_initialized=true;d.stencil.fill(165);
             d.stencil_ref=9;d.pipeline_stencil=Some(StencilPolicy{read:255,write:255,compare:8,fail:1,depth_fail:1,pass:3});
-            if reverse{d.buffers[0].bytes[256..268].copy_from_slice(&[2,0,1,0,0,0,3,0,1,0,2,0]);}
+            if reverse{d.storage[0][256..268].copy_from_slice(&[2,0,1,0,0,0,3,0,1,0,2,0]);}
             if small{d.viewport=Region::checked(8,4,24,20).unwrap();}
             if clip{d.scissor=Region::checked(0,0,12,32).unwrap();}
             let target=d.target.unwrap();assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
             if indexed{assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);}else{
-                if reverse{let first:[u8;4]=d.buffers[0].bytes[..4].try_into().unwrap();let last:[u8;4]=d.buffers[0].bytes[8..12].try_into().unwrap();d.buffers[0].bytes[..4].copy_from_slice(&last);d.buffers[0].bytes[8..12].copy_from_slice(&first);}
+                if reverse{let first:[u8;4]=d.storage[0][..4].try_into().unwrap();let last:[u8;4]=d.storage[0][8..12].try_into().unwrap();d.storage[0][..4].copy_from_slice(&last);d.storage[0][8..12].copy_from_slice(&first);}
                 assert_eq!(d.call(&mut m,152,[80,3,1,0,0]),OK);
             }
             assert!(d.execute_work());
@@ -2017,7 +2072,7 @@ mod tests{
                     else if indexed{(4..24).contains(&x)&&(4..24).contains(&y)}else{x>=4&&y>=4&&x+y<=27};
                 let inside=draw&&geometry&&(!clip||x<12);
                 let color=if inside{0xffff0080u32}else{0xffff0000};
-                assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&color.to_le_bytes(),"ccw={ccw} cull={cull} reverse={reverse} indexed={indexed} small={small} clip={clip} x={x} y={y}");
+                assert_eq!(&d.storage[1][4*j..4*j+4],&color.to_le_bytes(),"ccw={ccw} cull={cull} reverse={reverse} indexed={indexed} small={small} clip={clip} x={x} y={y}");
                 assert_eq!(d.depth[j],if inside{65535}else{123});assert_eq!(d.stencil[j],if inside{9}else{165});
             }}
         }}}}}}
@@ -2026,27 +2081,27 @@ mod tests{
         let mut d=indexed_blend_fixture();let mut m=M([0;512]);
         d.raster_policy=RasterPolicy{front_ccw:false,cull:3};
         // First triangle clockwise, second counter-clockwise in one indexed draw.
-        d.buffers[0].bytes[262..268].copy_from_slice(&[3,0,1,0,2,0]);
+        d.storage[0][262..268].copy_from_slice(&[3,0,1,0,2,0]);
         let target=d.target.unwrap();assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
         assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
-        for y in 0..32{for x in 0..32{let j=y*32+x;let expected=if x>=4&&y>=4&&x+y<27{0xffff0080u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&expected.to_le_bytes());}}
+        for y in 0..32{for x in 0..32{let j=y*32+x;let expected=if x>=4&&y>=4&&x+y<27{0xffff0080u32}else{0xffff0000};assert_eq!(&d.storage[1][4*j..4*j+4],&expected.to_le_bytes());}}
         // Even an otherwise culled primitive must reject malformed source geometry.
-        let color=d.buffers[1].bytes;d.buffers[0].bytes[12]=99;
-        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,color);
-        d.buffers[0].bytes[12]=24;d.buffers[0].bytes[266]=64;
-        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,color);
+        let color=d.storage[1].to_vec();d.storage[0][12]=99;
+        assert!(!d.execute_work());assert_eq!(&d.storage[1],&color[..]);
+        d.storage[0][12]=24;d.storage[0][266]=64;
+        assert!(!d.execute_work());assert_eq!(&d.storage[1],&color[..]);
     }
     #[test]fn fully_culled_or_collapsed_draw_preserves_private_buffer(){
         let mut d=indexed_blend_fixture();let mut m=M([0;512]);
-        d.pipeline_mode=1;d.buffers[1].texture=false;d.buffers[1].state=COMMON;d.buffers[1].bytes.fill(171);
+        d.pipeline_mode=1;d.buffers[1].texture=false;d.buffers[1].state=COMMON;d.storage[1].fill(171);
         d.raster_policy=RasterPolicy{front_ccw:false,cull:2};
-        let color=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
+        let color=d.storage[1].to_vec();let depth=d.depth;let stencil=d.stencil;
         assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
-        assert_eq!(d.buffers[1].bytes,color);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+        assert_eq!(&d.storage[1],&color[..]);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
         d.count=0;d.raster_policy=RasterPolicy::DEFAULT;d.viewport=Region::checked(0,0,1,1).unwrap();
-        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());assert_eq!(d.buffers[1].bytes,color);
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());assert_eq!(&d.storage[1],&color[..]);
         // Culled draws still enforce captured resource generations.
-        d.buffers[0].generation=2;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,color);
+        d.buffers[0].generation=2;assert!(!d.execute_work());assert_eq!(&d.storage[1],&color[..]);
     }
     fn stencil_selector(p:StencilPolicy)->u64{
         ((1u64|(u64::from(p.read)<<1)|(u64::from(p.write)<<9)|(u64::from(p.compare)<<17)
@@ -2112,13 +2167,13 @@ mod tests{
                 assert_eq!(d.stencil[j],if covered{(old&!mask)|(v&mask)}else{old});
                 assert_eq!(d.depth[j],if covered&&outcome==2{65535}else{123});
                 let color=if covered&&outcome==2{0xffff0080u32}else{0xffff0000};
-                assert_eq!(&d.buffers[1].bytes[j*4..j*4+4],&color.to_le_bytes());
+                assert_eq!(&d.storage[1][j*4..j*4+4],&color.to_le_bytes());
             }}
-            let color=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
-            d.buffers[0].bytes[12]=99;assert!(!d.execute_work());
-            assert_eq!(d.buffers[1].bytes,color);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+            let color=d.storage[1].to_vec();let depth=d.depth;let stencil=d.stencil;
+            d.storage[0][12]=99;assert!(!d.execute_work());
+            assert_eq!(&d.storage[1],&color[..]);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
             // Every policy still requires a live, initialized stencil-capable DSV.
-            d.buffers[0].bytes[12]=24;d.stencil_initialized=false;assert!(!d.execute_work());
+            d.storage[0][12]=24;d.stencil_initialized=false;assert!(!d.execute_work());
             d.stencil_initialized=true;d.stencil_enabled=false;assert!(!d.execute_work());
             d.stencil_enabled=true;d.depth_bound=None;d.work[1]=Work::Draw{binding:d.binding,pipeline:1,target,
                 indices:d.index_view,vertices:None,viewport:Region::FULL,scissor:d.scissor,depth:None,stencil_ref:9,blend:d.blend};
@@ -2162,8 +2217,8 @@ mod tests{
                 let mut d=indexed_blend_fixture();let mut m=M([0;512]);
                 d.depth_policy=DepthPolicy{compare,write};d.depth_bound=Some(1);
                 d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_initialized=true;d.depth.fill(initial);
-                d.buffers[0].bytes[262..268].copy_from_slice(&[0,0,1,0,2,0]);
-                for i in [2,6,10,14]{d.buffers[0].bytes[i..i+2].copy_from_slice(&z.to_le_bytes());}
+                d.storage[0][262..268].copy_from_slice(&[0,0,1,0,2,0]);
+                for i in [2,6,10,14]{d.storage[0][i..i+2].copy_from_slice(&z.to_le_bytes());}
                 let target=d.target.unwrap();
                 assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
                 assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);
@@ -2175,13 +2230,13 @@ mod tests{
                 }
                 for y in 0..32{for x in 0..32{let j=y*32+x;let inside=x>=4&&y>=4&&x+y<27;
                     let color=0xffff0000u32|if inside{red}else{0};
-                    assert_eq!(&d.buffers[1].bytes[j*4..j*4+4],&color.to_le_bytes(),"compare={compare} write={write} z={z} initial={initial}");
+                    assert_eq!(&d.storage[1][j*4..j*4+4],&color.to_le_bytes(),"compare={compare} write={write} z={z} initial={initial}");
                     assert_eq!(d.depth[j],if inside{expected_depth}else{initial});
                 }}
                 // Changing policy never escapes staging on late malformed geometry.
-                let color=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
-                d.buffers[0].bytes[262..268].copy_from_slice(&[0,0,1,0,3,0]);d.buffers[0].bytes[12]=99;
-                assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,color);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+                let color=d.storage[1].to_vec();let depth=d.depth;let stencil=d.stencil;
+                d.storage[0][262..268].copy_from_slice(&[0,0,1,0,3,0]);d.storage[0][12]=99;
+                assert!(!d.execute_work());assert_eq!(&d.storage[1],&color[..]);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
             }}
         }}
     }
@@ -2195,7 +2250,7 @@ mod tests{
             let target=d.target.unwrap();
             assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
             assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
-            assert_eq!(&d.buffers[1].bytes[4*(8*32+8)..4*(8*32+8)+4],&0xffff0080u32.to_le_bytes());
+            assert_eq!(&d.storage[1][4*(8*32+8)..4*(8*32+8)+4],&0xffff0080u32.to_le_bytes());
             assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);assert!(!d.depth_initialized);
         }}
     }
@@ -2211,9 +2266,9 @@ mod tests{
             assert!(d.depth.iter().all(|&z|z==123));assert_eq!(d.depth_initialized,compare!=0);
             assert_eq!(d.stencil[8*32+8],7);assert_eq!(d.stencil[0],0);assert_eq!(d.stencil[8*32+16],0);
             d.count=0;d.pipeline_mode=3;d.stencil_ref=9;
-            let color=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
+            let color=d.storage[1].to_vec();let depth=d.depth;let stencil=d.stencil;
             assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
-            assert_eq!(d.buffers[1].bytes,color);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+            assert_eq!(&d.storage[1],&color[..]);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
             // Disabled depth still checks the bound resource generation.
             d.depth_generation=2;assert!(!d.execute_work());
         }
@@ -2225,8 +2280,8 @@ mod tests{
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
-        d.buffers[0].bytes[..16].copy_from_slice(&[4,4,255,255,24,4,255,255,4,24,255,255,24,24,255,255]);
-        d.buffers[0].bytes[256..268].copy_from_slice(&[0,0,1,0,2,0,2,0,1,0,3,0]);
+        d.storage[0][..16].copy_from_slice(&[4,4,255,255,24,4,255,255,4,24,255,255,24,24,255,255]);
+        d.storage[0][256..268].copy_from_slice(&[0,0,1,0,2,0,2,0,1,0,3,0]);
         d.binding=RootState{generation:1,bindings:[Binding::Cbv(d.resolve_va(d.va(0),256).unwrap()),Binding::Constant(0xff),Binding::Empty,Binding::Empty]};
         d.target=d.resource(104);d.pipeline_bound=1;d.topology=4;
         d.index_view=d.resolve_range(d.va(0)+256,12);d.blend=Blend{factor:[1;4]};d
@@ -2239,27 +2294,27 @@ mod tests{
         assert!(d.execute_work());
         for y in 0..32{for x in 0..32{
             let expected=if (4..24).contains(&x)&&(4..24).contains(&y){0xffff0080u32}else{0xffff0000};
-            assert_eq!(&d.buffers[1].bytes[4*(y*32+x)..4*(y*32+x)+4],&expected.to_le_bytes());
+            assert_eq!(&d.storage[1][4*(y*32+x)..4*(y*32+x)+4],&expected.to_le_bytes());
         }}
         // Malformed geometry in primitive two is discovered after primitive
         // one has already written to staging; nothing may reach live backing.
-        let saved=d.buffers[1].bytes;d.buffers[0].bytes[12]=99;
-        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
-        d.buffers[0].bytes[12]=24;
+        let saved=d.storage[1].to_vec();d.storage[0][12]=99;
+        assert!(!d.execute_work());assert_eq!(&d.storage[1],&saved[..]);
+        d.storage[0][12]=24;
         // Two identical primitives blend twice, including equal-depth samples.
-        d.count=0;d.buffers[0].bytes[262..268].copy_from_slice(&[0,0,1,0,2,0]);
+        d.count=0;d.storage[0][262..268].copy_from_slice(&[0,0,1,0,2,0]);
         assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
         assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
         for y in 0..32{for x in 0..32{
             let expected=if x>=4&&y>=4&&x+y<27{0xffff00c0u32}else{0xffff0000};
-            assert_eq!(&d.buffers[1].bytes[4*(y*32+x)..4*(y*32+x)+4],&expected.to_le_bytes());
+            assert_eq!(&d.storage[1][4*(y*32+x)..4*(y*32+x)+4],&expected.to_le_bytes());
         }}
         // An invalid second primitive must roll back the first and the clear.
-        let saved=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
-        d.buffers[0].bytes[266]=64;assert!(!d.execute_work());
-        assert_eq!(d.buffers[1].bytes,saved);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+        let saved=d.storage[1].to_vec();let depth=d.depth;let stencil=d.stencil;
+        d.storage[0][266]=64;assert!(!d.execute_work());
+        assert_eq!(&d.storage[1],&saved[..]);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
         // With a DSV, strict LESS admits only the first equal-depth primitive.
-        d.buffers[0].bytes[266]=2;for i in [2,6,10,14]{d.buffers[0].bytes[i..i+2].copy_from_slice(&10u16.to_le_bytes());}
+        d.storage[0][266]=2;for i in [2,6,10,14]{d.storage[0][i..i+2].copy_from_slice(&10u16.to_le_bytes());}
         d.count=0;d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_bound=Some(1);
         d.scissor=Region::checked(0,0,12,32).unwrap();
         assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
@@ -2268,7 +2323,7 @@ mod tests{
         for y in 0..32{for x in 0..32{
             let inside=x>=4&&x<12&&y>=4&&x+y<27;let j=y*32+x;
             let expected=if inside{0xffff0080u32}else{0xffff0000};
-            assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&expected.to_le_bytes());
+            assert_eq!(&d.storage[1][4*j..4*j+4],&expected.to_le_bytes());
             assert_eq!(d.depth[j],if inside{10}else{u16::MAX});
         }}
     }
@@ -2278,7 +2333,7 @@ mod tests{
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
-        d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
+        d.storage[0][..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let draw=|rgb,blend|Work::Draw{binding:RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(rgb),Binding::Empty,Binding::Empty]},pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend};
         assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
@@ -2290,9 +2345,9 @@ mod tests{
         assert_eq!(d.record(draw(0xff00,d.blend)),OK);
         assert_eq!(d.call(&mut m,164,[80,0,0,0,0]),OK);assert_eq!(d.blend,Blend::ONE);
         assert!(d.execute_work());
-        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0xffffff40u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
-        let saved=d.buffers[1].bytes;d.buffers[0].bytes[0]=99;
-        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0xffffff40u32}else{0xffff0000};assert_eq!(&d.storage[1][i..i+4],&expected.to_le_bytes());}}
+        let saved=d.storage[1].to_vec();d.storage[0][0]=99;
+        assert!(!d.execute_work());assert_eq!(&d.storage[1],&saved[..]);
         d.reset_work();assert_eq!(d.blend,Blend::ONE);
         m.0[128..132].copy_from_slice(&0x7fc00000u32.to_le_bytes());
         assert_eq!(d.call(&mut m,164,[80,128,0,0,0]),INVALID);assert!(d.poisoned);
@@ -2306,26 +2361,26 @@ mod tests{
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
         d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.stencil_enabled=true;d.pipeline_mode=2;
-        d.buffers[0].bytes[..12].copy_from_slice(&[4,4,20,0,24,4,20,0,4,24,20,0]);
+        d.storage[0][..12].copy_from_slice(&[4,4,20,0,24,4,20,0,4,24,20,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let draw=|rgb,reference|Work::Draw{binding:RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(rgb),Binding::Empty,Binding::Empty]},pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:Some(1),stencil_ref:reference,blend:Blend::ONE};
         assert_eq!(d.record(Work::ClearBoth{generation:1,depth:u16::MAX,stencil:0}),OK);
         assert_eq!(d.record(draw(0xff,7)),OK);assert!(d.execute_work());
         assert_eq!(d.stencil[8*32+8],7);assert_eq!(d.stencil[1*32+1],0);
         d.reset_work();d.pipeline_mode=3;
-        d.buffers[0].bytes[..12].copy_from_slice(&[0,0,0,0,32,0,0,0,0,32,0,0]);
+        d.storage[0][..12].copy_from_slice(&[0,0,0,0,32,0,0,0,0,32,0,0]);
         assert_eq!(d.record(draw(0xff00,7)),OK);assert!(d.execute_work());
         for y in 0..32{for x in 0..32{
             let i=y*32+x;let inside=x>=4&&y>=4&&x+y<=27;
             let expected=if inside{0xff00ff00u32}else{0};
-            assert_eq!(&d.buffers[1].bytes[4*i..4*i+4],&expected.to_le_bytes());
+            assert_eq!(&d.storage[1][4*i..4*i+4],&expected.to_le_bytes());
             assert_eq!(d.stencil[i],if inside{7}else{0});
             assert_eq!(d.depth[i],if inside{0}else{u16::MAX});
         }}
-        let saved=d.stencil;let color=d.buffers[1].bytes;let depth=d.depth;
+        let saved=d.stencil;let color=d.storage[1].to_vec();let depth=d.depth;
         d.reset_work();assert_eq!(d.record(Work::ClearStencil{generation:1,value:99}),OK);
         assert_eq!(d.record(Work::ClearStencil{generation:2,value:0}),OK);
-        assert!(!d.execute_work());assert_eq!(d.stencil,saved);assert_eq!(d.depth,depth);assert_eq!(d.buffers[1].bytes,color);
+        assert!(!d.execute_work());assert_eq!(d.stencil,saved);assert_eq!(d.depth,depth);assert_eq!(&d.storage[1],&color[..]);
     }
     #[test]fn persistent_depth_and_scissor_rollback(){
         let mut d=Objects::new(48,56);
@@ -2334,21 +2389,21 @@ mod tests{
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
         d.depth_generation=1;d.depth_state=DEPTH_WRITE;
-        d.buffers[0].bytes[..12].copy_from_slice(&[4,4,10,0,24,4,10,0,4,24,10,0]);
+        d.storage[0][..12].copy_from_slice(&[4,4,10,0,24,4,10,0,4,24,10,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=|rgb|RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(rgb),Binding::Empty,Binding::Empty]};
         let draw=|rgb,scissor|Work::Draw{binding:binding(rgb),pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor,depth:Some(1),stencil_ref:0,blend:Blend::ONE};
         assert_eq!(d.record(Work::ClearDepth{generation:1,value:u16::MAX}),OK);
         assert_eq!(d.record(draw(0xff,Region::checked(0,0,12,32).unwrap())),OK);
         assert!(d.execute_work());assert_eq!(d.depth[8*32+8],10);assert_eq!(d.depth[8*32+16],u16::MAX);
-        d.reset_work();d.buffers[0].bytes[2]=20;d.buffers[0].bytes[6]=20;d.buffers[0].bytes[10]=20;
+        d.reset_work();d.storage[0][2]=20;d.storage[0][6]=20;d.storage[0][10]=20;
         assert_eq!(d.record(draw(0xff00,Region::FULL)),OK);assert!(d.execute_work());
-        let pixel=|d:&Objects,x:usize,y:usize|u32::from_le_bytes(d.buffers[1].bytes[4*(y*32+x)..4*(y*32+x)+4].try_into().unwrap());
+        let pixel=|d:&Objects,x:usize,y:usize|u32::from_le_bytes(d.storage[1][4*(y*32+x)..4*(y*32+x)+4].try_into().unwrap());
         assert_eq!(pixel(&d,8,8),0xff0000ff);assert_eq!(pixel(&d,16,8),0xff00ff00);
-        let saved=d.depth;let color=d.buffers[1].bytes;
+        let saved=d.depth;let color=d.storage[1].to_vec();
         d.reset_work();assert_eq!(d.record(Work::ClearDepth{generation:1,value:0}),OK);
         assert_eq!(d.record(Work::ClearDepth{generation:2,value:0}),OK);
-        assert!(!d.execute_work());assert_eq!(d.depth,saved);assert_eq!(d.buffers[1].bytes,color);
+        assert!(!d.execute_work());assert_eq!(d.depth,saved);assert_eq!(&d.storage[1],&color[..]);
     }
     #[test]fn viewport_scissor_snapshot_and_clipped_pixels(){
         let mut d=Objects::new(48,56);
@@ -2357,7 +2412,7 @@ mod tests{
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
-        d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
+        d.storage[0][..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
         for (i,v) in [0x41000000u32,0x40800000,0x41800000,0x41800000,0,0x3f800000].into_iter().enumerate(){m.0[128+i*4..132+i*4].copy_from_slice(&v.to_le_bytes());}
         for (i,v) in [12u32,8,17,15].into_iter().enumerate(){m.0[160+i*4..164+i*4].copy_from_slice(&v.to_le_bytes());}
         assert_eq!(d.call(&mut m,159,[80,1,128,0,0]),OK);
@@ -2368,7 +2423,7 @@ mod tests{
         assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:d.viewport,scissor:d.scissor,depth:None,stencil_ref:0,blend:Blend::ONE}),OK);
         d.viewport=Region::FULL;d.scissor=Region::FULL;
         assert!(d.execute_work());
-        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (12..17).contains(&x)&&(8..15).contains(&y)&&x+y<=25{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (12..17).contains(&x)&&(8..15).contains(&y)&&x+y<=25{0xff123456u32}else{0xffff0000};assert_eq!(&d.storage[1][i..i+4],&expected.to_le_bytes());}}
         assert_eq!(Region::integer(0x7fc00000),None);assert_eq!(Region::integer(0x3fc00000),None);
         assert_eq!(d.call(&mut m,159,[80,2,128,0,0]),INVALID);
         d.reset_work();assert_eq!(d.viewport,Region::FULL);assert_eq!(d.scissor,Region::FULL);
@@ -2379,7 +2434,7 @@ mod tests{
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,..Buffer::EMPTY};
-        d.buffers[0].bytes[256..268].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
+        d.storage[0][256..268].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let vertices=d.resolve_range(d.va(0)+256,12).unwrap();
         let target=d.resource(104).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
@@ -2387,8 +2442,8 @@ mod tests{
         assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
         assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:Some(vertices),viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend:Blend::ONE}),OK);
         assert!(d.execute_work());assert_eq!(d.buffers[1].state,RENDER_TARGET);
-        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
-        let saved=d.buffers[1].bytes;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0xff123456u32}else{0xffff0000};assert_eq!(&d.storage[1][i..i+4],&expected.to_le_bytes());}}
+        let saved=d.storage[1].to_vec();assert!(!d.execute_work());assert_eq!(&d.storage[1],&saved[..]);
     }
     #[test]fn indexed_draw_uses_indices_and_rejects_invalid_index(){
         let mut d=Objects::new(48,56);
@@ -2396,16 +2451,16 @@ mod tests{
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
-        d.buffers[0].bytes[..16].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0,24,24,0,0]);
-        d.buffers[0].bytes[256..268].copy_from_slice(&[0,0,1,0,2,0,2,0,1,0,3,0]);
+        d.storage[0][..16].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0,24,24,0,0]);
+        d.storage[0][256..268].copy_from_slice(&[0,0,1,0,2,0,2,0,1,0,3,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let indices=d.resolve_range(d.va(0)+256,12).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
         assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:Some(indices),vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend:Blend::ONE}),OK);
         assert!(d.execute_work());
-        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (4..24).contains(&x)&&(4..24).contains(&y){0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
-        let saved=d.buffers[1].bytes;d.buffers[0].bytes[266]=64;
-        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if (4..24).contains(&x)&&(4..24).contains(&y){0x123456u32}else{0};assert_eq!(&d.storage[1][i..i+4],&expected.to_le_bytes());}}
+        let saved=d.storage[1].to_vec();d.storage[0][266]=64;
+        assert!(!d.execute_work());assert_eq!(&d.storage[1],&saved[..]);
     }
     #[test]fn draw_transaction_rasterizes_and_rolls_back(){
         let mut d=Objects::new(48,56);
@@ -2413,17 +2468,17 @@ mod tests{
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
-        d.buffers[0].bytes[..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
+        d.storage[0][..12].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0]);
         let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
         let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
         assert_eq!(d.record(Work::Draw{binding,pipeline:1,target,indices:None,vertices:None,viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend:Blend::ONE}),OK);
         assert!(d.execute_work());
-        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0x123456u32}else{0};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
-        let saved=d.buffers[1].bytes;
-        d.buffers[0].bytes[0]=99;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
-        d.buffers[0].bytes[0]=4;
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=4&&y>=4&&x+y<=27{0x123456u32}else{0};assert_eq!(&d.storage[1][i..i+4],&expected.to_le_bytes());}}
+        let saved=d.storage[1].to_vec();
+        d.storage[0][0]=99;assert!(!d.execute_work());assert_eq!(&d.storage[1],&saved[..]);
+        d.storage[0][0]=4;
         assert_eq!(d.record(Work::Barrier{resource:target,before:COMMON,after:COPY_SOURCE}),OK);
-        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+        assert!(!d.execute_work());assert_eq!(&d.storage[1],&saved[..]);
     }
     #[test]fn root_binding_snapshot_and_lifetime(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
@@ -2455,7 +2510,7 @@ mod tests{
         m.0[128..136].copy_from_slice(&(va+256).to_le_bytes());m.0[136..140].copy_from_slice(&256u32.to_le_bytes());
         assert_eq!(d.call(&mut m,140,[48,128,h,0,0]),OK);
         assert_eq!(d.call(&mut m,141,[48,1,h+32,h,0]),OK);
-        d.buffers[0].bytes[256]=99;
+        d.storage[0][256]=99;
         assert_eq!(d.call(&mut m,142,[96,h+32,160,256,0]),OK);assert_eq!(m.0[160],99);
         assert_eq!(d.call(&mut m,110,[88,0,0,0,0]),0);
         assert_eq!(d.call(&mut m,142,[96,h+32,160,256,0]),INVALID);
@@ -2469,18 +2524,18 @@ mod tests{
         let mut d=Objects::new(48,56);
         d.refs=[1,0,1,1,1,1,0,1,0,0,0,0,0];d.open=true;d.list_epoch=1;
         d.buffers[0]=Buffer{size:64,generation:1,..Buffer::EMPTY};d.buffers[1]=Buffer{size:64,generation:1,..Buffer::EMPTY};
-        d.buffers[0].bytes[..4].copy_from_slice(b"test");
+        d.storage[0][..4].copy_from_slice(b"test");
         let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();
         let w=Work::Copy{dst,src,dst_offset:4,src_offset:0,len:4};
         assert_eq!(d.record(Work::Barrier{resource:src,before:COMMON,after:COPY_SOURCE}),OK);
         assert_eq!(d.record(Work::Barrier{resource:dst,before:COMMON,after:COPY_DEST}),OK);
-        assert_eq!(d.record(w),OK);assert_eq!(&d.buffers[1].bytes[..8],&[0;8]);
+        assert_eq!(d.record(w),OK);assert_eq!(&d.storage[1][..8],&[0;8]);
         assert_eq!(d.record(Work::Barrier{resource:dst,before:COMMON,after:COPY_SOURCE}),OK);
-        assert!(!d.execute_work());assert_eq!(&d.buffers[1].bytes[..8],&[0;8]);
-        d.count-=1;assert!(d.execute_work());assert_eq!(&d.buffers[1].bytes[4..8],b"test");
+        assert!(!d.execute_work());assert_eq!(&d.storage[1][..8],&[0;8]);
+        d.count-=1;assert!(d.execute_work());assert_eq!(&d.storage[1][4..8],b"test");
         assert!(d.execute_work()); // decay permits resubmission
-        d.buffers[1].bytes.fill(0);d.buffers[1].generation+=1;
-        assert!(!d.execute_work());assert_eq!(&d.buffers[1].bytes[..8],&[0;8]);
+        d.storage[1].fill(0);d.buffers[1].generation+=1;
+        assert!(!d.execute_work());assert_eq!(&d.storage[1][..8],&[0;8]);
         d.reset_work();assert_eq!(d.count,0);
     }
     #[test]fn buffer_and_descriptor_bounds(){
