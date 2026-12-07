@@ -1,9 +1,15 @@
 //! Restricted, side-effect-free LLVM arithmetic evaluator.
-//! This is not a shader runtime: exactly one straight-line homogeneous scalar or fixed-vector
-//! function, no globals, calls, memory, control flow, attributes or flags.
+//! This is not a shader runtime: exactly one bounded scalar or fixed-vector
+//! function, no globals, calls, memory, loops, attributes or flags.
 use crate::{shader_bitstream::{self,Event},shader_types::{self,Kind}};
 const VALUES:usize=256;
 const OPS:usize=128;
+const BLOCKS:usize=16;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Term{Missing,Return(usize),Jump(usize),Branch{condition:usize,yes:usize,no:usize}}
+#[derive(Clone,Copy)]
+struct Block{start:usize,end:usize,term:Term}
+const EMPTY_BLOCK:Block=Block{start:0,end:0,term:Term::Missing};
 pub const MAX_LANES:usize=4;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Unsupported,Shape,Reference,Budget,Arguments}
@@ -15,7 +21,7 @@ impl Shape{fn signed(self,v:u64)->i64{let shift=64-self.width;((v<<shift)as i64)
 #[derive(Clone,Copy)]
 struct Instruction{op:Op,left:usize,right:usize}
 const EMPTY:Instruction=Instruction{op:Op::Add,left:0,right:0};
-pub struct Program{width:u32,float:bool,lanes:usize,args:usize,constants:[[u64;MAX_LANES];VALUES],constant_count:usize,shapes:[Option<Shape>;VALUES],ops:[Instruction;OPS],count:usize,result:usize}
+pub struct Program{width:u32,float:bool,lanes:usize,args:usize,constants:[[u64;MAX_LANES];VALUES],constant_count:usize,shapes:[Option<Shape>;VALUES],ops:[Instruction;OPS],count:usize,block_count:usize,blocks:[Block;BLOCKS]}
 impl Program{
     pub fn width(&self)->u32{self.width}
     pub fn is_float(&self)->bool{self.float}
@@ -23,6 +29,7 @@ impl Program{
     pub fn constants(&self)->usize{self.constant_count}
     pub fn arguments(&self)->usize{self.args}
     pub fn instructions(&self)->usize{self.count}
+    pub fn basic_blocks(&self)->usize{self.block_count}
     fn return_shape(&self)->Shape{Shape{width:self.width,float:self.float,lanes:self.lanes}}
     fn shape(&self,id:usize)->Option<Shape>{
         self.shapes.get(id).copied().flatten().or_else(||(id>0&&id<=self.args).then(||self.return_shape()))
@@ -49,7 +56,11 @@ impl Program{
         for i in 0..self.constant_count{
             values[1+self.args+i]=self.constants[i];
         }
-        for (i,inst) in self.ops[..self.count].iter().enumerate(){
+        let mut current=0;
+        for _ in 0..self.block_count{
+            let block=*self.blocks.get(current).filter(|_|current<self.block_count).ok_or(Error::Shape)?;
+            for i in block.start..block.end{
+            let inst=&self.ops[i];
             let shape=self.shape(base+i).ok_or(Error::Shape)?;
             let a=values[inst.left];let b=values[inst.right];let mut result=[0;MAX_LANES];
             match inst.op{
@@ -104,29 +115,51 @@ impl Program{
                 }
             }
             values[base+i]=result;
+            }
+            current=match block.term{
+                Term::Return(id)=>return Ok(values[id]),
+                Term::Jump(to)=>to,
+                Term::Branch{condition,yes,no}=>match values[condition][0]{0=>no,1=>yes,_=>return Err(Error::Shape)},
+                Term::Missing=>return Err(Error::Shape)
+            };
         }
-        Ok(values[self.result])
+        Err(Error::Budget)
     }
 }
-struct State{p:Program,version:Option<u64>,function:bool,body:bool,entered:bool,blocks:bool,returned:bool,type_id:u16,const_active:bool,const_typed:bool,const_seen:bool,types:[Option<Shape>;512],constant_shape:Option<Shape>}
+struct State{p:Program,version:Option<u64>,function:bool,body:bool,entered:bool,blocks:bool,returned:bool,type_id:u16,const_active:bool,const_typed:bool,const_seen:bool,types:[Option<Shape>;512],constant_shape:Option<Shape>,current:usize,owners:[usize;VALUES],reachable:[bool;BLOCKS]}
 impl State{
-    fn new(width:u32,args:usize)->Self{Self{p:Program{width,float:false,lanes:1,args,constants:[[0;MAX_LANES];VALUES],constant_count:0,shapes:[None;VALUES],ops:[EMPTY;OPS],count:0,result:0},version:None,function:false,body:false,entered:false,blocks:false,returned:false,type_id:0,const_active:false,const_typed:false,const_seen:false,types:[None;512],constant_shape:None}}
+    fn new(width:u32,args:usize)->Self{Self{p:Program{width,float:false,lanes:1,args,constants:[[0;MAX_LANES];VALUES],constant_count:0,shapes:[None;VALUES],ops:[EMPTY;OPS],count:0,block_count:0,blocks:[EMPTY_BLOCK;BLOCKS]},version:None,function:false,body:false,entered:false,blocks:false,returned:false,type_id:0,const_active:false,const_typed:false,const_seen:false,types:[None;512],constant_shape:None,current:0,owners:[0;VALUES],reachable:[false;BLOCKS]}}
     fn emit(&mut self,inst:Instruction,shape:Shape)->Result<(),Error>{
         let next=1+self.p.args+self.p.constant_count+self.p.count;
         if self.p.count==OPS||next>=VALUES{return Err(Error::Budget);}
-        self.p.shapes[next]=Some(shape);self.p.ops[self.p.count]=inst;self.p.count+=1;Ok(())
+        self.owners[next]=self.current;self.p.shapes[next]=Some(shape);self.p.ops[self.p.count]=inst;self.p.count+=1;Ok(())
     }
     fn value(&self,delta:u64)->Result<usize,Error>{
         let next=1+self.p.args+self.p.constant_count+self.p.count;
         let id=next.checked_sub(usize::try_from(delta).map_err(|_|Error::Reference)?).ok_or(Error::Reference)?;
-        if id==0||id>=next{return Err(Error::Reference);}Ok(id)
+        if id==0||id>=next{return Err(Error::Reference);}
+        // Arguments, constants and entry definitions dominate every reachable block.
+        // Other definitions may only be used within their own block for now.
+        if id>=1+self.p.args+self.p.constant_count&&self.owners[id]!=0&&self.owners[id]!=self.current{return Err(Error::Reference);}Ok(id)
+    }
+    fn target(&self,id:u64)->Result<usize,Error>{
+        let to=usize::try_from(id).map_err(|_|Error::Reference)?;
+        if to<=self.current||to>=self.p.block_count{return Err(Error::Unsupported);}Ok(to)
+    }
+    fn terminate(&mut self,term:Term)->Result<(),Error>{
+        if self.current>=self.p.block_count||!self.reachable[self.current]{return Err(Error::Shape);}
+        self.p.blocks[self.current].end=self.p.count;self.p.blocks[self.current].term=term;
+        match term{Term::Jump(to)=>self.reachable[to]=true,Term::Branch{yes,no,..}=>{self.reachable[yes]=true;self.reachable[no]=true;},_=>{}}
+        self.current+=1;
+        if self.current==self.p.block_count{self.returned=true;}else{self.p.blocks[self.current].start=self.p.count;}
+        Ok(())
     }
     fn event(&mut self,event:Event<'_>)->Result<(),Error>{
         match event{
             Event::Enter{block:12,parent:Some(8)} if self.function&&!self.entered=>{self.body=true;self.entered=true;},
             Event::Enter{block:12,..}=>return Err(Error::Shape),
             Event::Exit{block:12}=>{if !self.body||!self.returned{return Err(Error::Shape);}self.body=false;},
-            Event::Enter{block:11,parent:Some(12)} if self.body&&self.blocks&&!self.returned&&self.p.count==0&&!self.const_seen=>{self.const_active=true;self.const_seen=true;},
+            Event::Enter{block:11,parent:Some(12)} if self.body&&self.blocks&&!self.returned&&self.current==0&&self.p.count==0&&!self.const_seen=>{self.const_active=true;self.const_seen=true;},
             Event::Exit{block:11}=>{if !self.const_active||!self.const_typed{return Err(Error::Shape);}self.const_active=false;},
             Event::Enter{block:9|10|11|16,..}=>return Err(Error::Unsupported),
             // Module-level dictionaries do not introduce SSA values or instructions.
@@ -183,7 +216,10 @@ impl State{
                 }else if r.block==12{
                     if !self.body||self.returned||self.const_active||r.blob.is_some(){return Err(Error::Shape);}
                     match (r.code,r.operands){
-                        (1,[1]) if !self.blocks=>self.blocks=true,
+                        (1,[n]) if !self.blocks=>{
+                            if !(1..=BLOCKS as u64).contains(n){return Err(Error::Budget);}
+                            self.blocks=true;self.p.block_count=*n as usize;self.reachable[0]=true;
+                        },
                         (2,[a,b,op]) if self.blocks=>{
                             if self.p.count==OPS||1+self.p.args+self.p.constant_count+self.p.count>=VALUES{return Err(Error::Budget);}
                             let op=match op{0=>Op::Add,1=>Op::Sub,2=>Op::Mul,10=>Op::And,11=>Op::Or,12=>Op::Xor,_=>return Err(Error::Unsupported)};
@@ -229,9 +265,15 @@ impl State{
                             }
                             self.emit(Instruction{op:Op::Shuffle(selectors),left,right},Shape{lanes:index.lanes,..input})?;
                         },
+                        (11,[to]) if self.blocks=>{let to=self.target(*to)?;self.terminate(Term::Jump(to))?;},
+                        (11,[yes,no,c]) if self.blocks=>{
+                            let yes=self.target(*yes)?;let no=self.target(*no)?;let condition=self.value(*c)?;
+                            if self.p.shape(condition)!=Some(Shape{width:1,float:false,lanes:1}){return Err(Error::Unsupported);}
+                            self.terminate(Term::Branch{condition,yes,no})?;
+                        },
                         (10,[a]) if self.blocks=>{
                             let id=self.value(*a)?;if self.p.shape(id)!=Some(self.p.return_shape()){return Err(Error::Shape);}
-                            self.p.result=id;self.returned=true;
+                            self.terminate(Term::Return(id))?;
                         },
                         _=>return Err(Error::Unsupported)
                     }
@@ -240,7 +282,7 @@ impl State{
         }Ok(())
     }
     fn finish(self)->Result<Program,Error>{
-        if self.version.is_none()||!self.function||!self.entered||self.body||!self.returned||self.p.result==0{return Err(Error::Shape);}
+        if self.version.is_none()||!self.function||!self.entered||self.body||!self.returned||self.current!=self.p.block_count{return Err(Error::Shape);}
         Ok(self.p)
     }
 }
@@ -344,6 +386,24 @@ mod tests{
         assert_eq!(s.finish().unwrap().run_vector(&[1.0f32,4.0,3.0,2.0].map(|x|u64::from(x.to_bits()))),Ok([u64::from(1.0f32.to_bits()),u64::from(2.0f32.to_bits()),0,0]));
         assert!(start().event(rec(12,28,&[2,1,1])).is_err());
         assert!(start().event(rec(12,29,&[2,1,1])).is_err());
+    }
+    #[test]fn forward_branch_executes_only_chosen_block(){
+        let mut s=State::new(32,2);
+        s.p.shapes[1]=Some(Shape{width:1,float:false,lanes:1});
+        for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[3]),
+            rec(12,11,&[1,2,2]),rec(12,2,&[1,1,0]),rec(12,10,&[1]),rec(12,10,&[2]),Event::Exit{block:12}]{s.event(e).unwrap();}
+        let p=s.finish().unwrap();assert_eq!(p.run(&[1,7]),Ok(14));assert_eq!(p.run(&[0,7]),Ok(7));
+        let mut s=start();assert!(s.event(rec(12,11,&[0])).is_err());
+    }
+    #[test]fn rejects_cross_branch_value_and_unreachable_blocks(){
+        let mut s=State::new(32,2);
+        s.p.shapes[1]=Some(Shape{width:1,float:false,lanes:1});
+        for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[3]),
+            rec(12,11,&[1,2,2]),rec(12,2,&[1,1,0]),rec(12,10,&[1])]{s.event(e).unwrap();}
+        assert_eq!(s.event(rec(12,10,&[1])),Err(Error::Reference));
+        let mut s=State::new(32,1);
+        for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[3]),rec(12,11,&[2])]{s.event(e).unwrap();}
+        assert_eq!(s.event(rec(12,10,&[1])),Err(Error::Shape));
     }
     #[test]fn refuses_unsafe_or_unknown_instruction_shapes(){
         for a in [&[2,1,0,1][..],&[2,1,3],&[2,1,7],&[0,1,0],&[3,1,0]]{
