@@ -62,3 +62,26 @@ inspector's explicit `--eval-integer` mode against known normal and wrapping
 results, invalid argument widths, and an unsupported floating-point input.
 Hosted qualification is pending. Next: validate constants and extend typed
 scalar arithmetic only after these checks pass.
+
+## Local constants and finite scalar floating point (staging)
+
+Main advanced to `1cac558` after the module inventory and type resolver
+both completed their full 77-step qualification runs (230 and 232).
+The integer evaluator's first real compiler fixture was refused because
+Clang emits module-level operand-bundle and metadata-kind dictionaries.
+The corrected evaluator passed focused run 237, including actual compiler
+bitcode results 12 and 3, 15 shader tests and 69 graphics tests. Full
+qualification remains pending.
+
+The new branch permits one function-local constants block before any
+instructions. It resolves sign-rotated integer literals, typed zero and
+finite IEEE binary32 literals; local constants occupy their proper relative
+SSA value IDs. Homogeneous scalar f32 addition, subtraction and multiplication
+are supported in the offline CPU evaluator. Nonfinite inputs and results,
+fast-math flags, unsupported types, globals, calls and memory remain refused.
+Explicit `--eval-f32` and `--eval-integer` modes cannot be interchanged.
+Compiler-assembled fixture gates check signed integer wraparound and f32
+results. An older refusal test assumed all constant blocks were unsupported;
+it now verifies global/invalid constants and repeated blocks are refused.
+The revised qualification is pending. This is not a public D3D12 shader
+pipeline or hardware shader execution.
