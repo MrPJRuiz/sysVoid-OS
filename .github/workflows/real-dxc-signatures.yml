@@ -18,7 +18,7 @@ permissions:
 jobs:
   dxc-signatures:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -61,3 +61,23 @@ jobs:
           work="$RUNNER_TEMP/sysvoid-dxc/compiler"
           export LD_LIBRARY_PATH="$work/lib"
           python3 scripts/check_dxc_signatures.py --dxc "$work/bin/dxc" --inspector target/dxc-host/shader-inspect --metadata
+      - name: Build and boot opt-in native DXIL draw qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/sysvoid-dxc/compiler"
+          export LD_LIBRARY_PATH="$work/lib"
+          fixtures="$RUNNER_TEMP/sysvoid-dxc/native-fixtures"
+          mkdir -p "$fixtures"
+          printf '%s\n' 'float4 main(float4 pos : POSITION) : SV_Position { return pos; }' > "$fixtures/vertex.hlsl"
+          printf '%s\n' 'float4 main(float4 pos : SV_Position) : SV_Target { return float4(pos.y,pos.x,pos.z,pos.w); }' > "$fixtures/pixel.hlsl"
+          "$work/bin/dxc" -T vs_6_0 -E main -Fo "$fixtures/vertex.dxil" "$fixtures/vertex.hlsl"
+          "$work/bin/dxc" -T ps_6_0 -E main -Fo "$fixtures/pixel.dxil" "$fixtures/pixel.hlsl"
+          export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
+          export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
+          cargo fetch --locked --target x86_64-unknown-uefi
+          cargo build --release --locked --offline --features dxil-stage-self-test --target-dir target/dxil-native
+          cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/dxil-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-dxil-stage
