@@ -105,6 +105,47 @@ impl Device{
         if self.resources[i].state!=Some(State::Present){return Err(Error::State);}
         Ok(&self.resources[i].pixels)
     }
+    /// Private shader-driven draw on the existing software resource device.
+    /// Screen-space sample coordinates are the pixel register, not DXIL
+    /// varyings. Only w=1 and in-bounds integer viewport vertices are accepted.
+    /// RGB storage ignores alpha; no depth, blending or clipping in this path.
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    pub fn draw_shader_triangle(&mut self,fence:u64,target:Handle,
+        vertices:[[f32;4];3],vertex:&crate::shader_stage::StageProgram,
+        vertex_uniform:[f32;4],pixel:&crate::shader_stage::StageProgram,
+        pixel_uniform:[f32;4])->Result<()>{
+        use crate::shader_stage::Stage;
+        if fence<=self.completed{return Err(Error::Fence);}
+        let index=self.index(target)?;
+        if self.front()==Some(target)||self.resources[index].state!=Some(State::RenderTarget){return Err(Error::State);}
+        if vertex.stage()!=Stage::Vertex||pixel.stage()!=Stage::Pixel||
+            !vertex.raster_eligible()||!pixel.raster_eligible(){return Err(Error::Invalid);}
+        let mut v=[Vertex{x:0,y:0};3];
+        for (i,position) in vertices.iter().enumerate(){
+            let registers=[*position,vertex_uniform];
+            let [x,y,z,w]=vertex.vertex_position(&registers[..vertex.inputs()]).map_err(|_|Error::Invalid)?;
+            if w!=1.0||!(0.0..=1.0).contains(&z)||!(-1.0..=1.0).contains(&x)||!(-1.0..=1.0).contains(&y){return Err(Error::Invalid);}
+            let sx=(x+1.0)*(SIDE as f32*0.5);let sy=(1.0-y)*(SIDE as f32*0.5);
+            let ix=sx as u8;let iy=sy as u8;
+            if f32::from(ix)!=sx||f32::from(iy)!=sy{return Err(Error::Invalid);}
+            v[i]=Vertex{x:ix,y:iy};
+        }
+        let a=area(v);if a==0{return Err(Error::Invalid);}
+        // All fragments are rendered into a private snapshot. A failure at
+        // any covered pixel leaves resource bytes, state and fence unchanged.
+        let mut scratch=self.resources[index].pixels;
+        for y in 0..SIDE{for x in 0..SIDE{
+            let (px,py)=(2*x as i32+1,2*y as i32+1);
+            if [(v[0],v[1]),(v[1],v[2]),(v[2],v[0])].iter().all(|&(p,q)|{
+                let e=edge(p,q,px,py);if a>0{e>=0}else{e<=0}
+            }){
+                let registers=[[x as f32/SIDE as f32,y as f32/SIDE as f32,0.0,1.0],pixel_uniform];
+                let [r,g,b,_]=pixel.pixel_rgba8(&registers[..pixel.inputs()]).map_err(|_|Error::Invalid)?;
+                scratch[y*SIDE+x]=u32::from(r)|(u32::from(g)<<8)|(u32::from(b)<<16);
+            }
+        }}
+        self.resources[index].pixels=scratch;self.completed=fence;Ok(())
+    }
     pub fn submit(&mut self,fence:u64,commands:&[Command])->Result<()>{
         if fence<=self.completed{return Err(Error::Fence);}
         if commands.is_empty()||commands.len()>MAX_COMMANDS{return Err(Error::Capacity);}
@@ -293,6 +334,38 @@ pub fn qualification_clipping()->Result<[u32;PIXELS]>{
     d.flip(1)?;let image=*d.present(h)?;
     for y in 0..SIDE{for x in 0..SIDE{if image[y*SIDE+x]!=clipping::expected(x,y){return Err(Error::Invalid);}}}
     d.destroy_chain()?;d.release(t)?;if !d.empty(){return Err(Error::Invalid);}Ok(image)
+}
+/// Native qualification: shader-transformed geometry and shader-produced
+/// colors, with late fragment failure rollback and full independent readback.
+#[cfg(feature="win32-d3d12-object-self-test")]
+pub fn qualification_shader_draw()->Result<[u32;PIXELS]>{
+    use crate::shader_stage::{Stage,StageProgram,FIXTURE};
+    // Original bitcode: return (a+a)*b. Overflows only at later fragments.
+    const OVERFLOW:&[u8]=&[66,67,192,222,33,12,0,0,15,0,0,0,11,130,32,17,3,0,0,0,4,0,0,0,11,130,97,3,48,70,32,128,85,4,16,4,1,0,0,0,67,6,1,0,194,48,0,0,4,0,0,0,11,130,96,194,32,8,192,132,33,16,132,41,65,0,0,0,0,0,0,0];
+    let vertex=StageProgram::compile(FIXTURE,Stage::Vertex).map_err(|_|Error::Invalid)?;
+    let pixel=StageProgram::compile(FIXTURE,Stage::Pixel).map_err(|_|Error::Invalid)?;
+    let overflow=StageProgram::compile(OVERFLOW,Stage::Pixel).map_err(|_|Error::Invalid)?;
+    let mut d=Device::new(9)?;let h=d.allocate(State::RenderTarget)?;
+    let vertices=[[-1.0,1.0,0.5,1.0],[0.25,1.0,0.5,1.0],[-1.0,-0.25,0.5,1.0]];
+    let offset=[0.25,-0.25,0.0,0.0];let background=0x201008;
+    d.submit(1,&[Command::Clear{target:h,color:background}])?;
+    let bad_uniform=[f32::MAX,0.0,0.0,0.5];
+    if overflow.pixel_rgba8(&[[4.0/32.0,4.0/32.0,0.0,1.0],bad_uniform]).is_err()||
+        overflow.pixel_rgba8(&[[20.0/32.0,4.0/32.0,0.0,1.0],bad_uniform]).is_ok(){return Err(Error::Invalid);}
+    if d.draw_shader_triangle(2,h,vertices,&vertex,offset,&overflow,bad_uniform)!=Err(Error::Invalid)||
+        d.completed()!=1||d.resources[d.index(h)?].pixels!=[background;PIXELS]||
+        d.resources[d.index(h)?].state!=Some(State::RenderTarget){return Err(Error::Invalid);}
+    d.draw_shader_triangle(2,h,vertices,&vertex,offset,&pixel,[0.0,0.0,0.5,0.0])?;
+    if d.completed()!=2||d.draw_shader_triangle(2,h,vertices,&vertex,offset,&pixel,[0.0;4])!=Err(Error::Fence){return Err(Error::Invalid);}
+    d.submit(3,&[Command::Barrier{resource:h,from:State::RenderTarget,to:State::Present}])?;
+    let image=*d.present(h)?;
+    for y in 0..SIDE{for x in 0..SIDE{
+        let expected=if x>=4&&y>=4&&x+y<=27{
+            ((255*x+16)/32)as u32|(((255*y+16)/32)as u32)<<8|0x800000
+        }else{background};
+        if image[y*SIDE+x]!=expected{return Err(Error::Invalid);}
+    }}
+    d.release(h)?;if !d.empty(){return Err(Error::Invalid);}Ok(image)
 }
 #[cfg(test)]
 mod tests{
