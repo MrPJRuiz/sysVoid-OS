@@ -50,9 +50,13 @@ printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { precise float a
 printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)"' > "$fixtures/root.hlsl"
 "$compiler/bin/dxc" -T rootsig_1_0 -E ROOT_SIGNATURE -Fo "$fixtures/root10.bin" "$fixtures/root.hlsl"
 "$compiler/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/root11.bin" "$fixtures/root.hlsl"
+printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), CBV(b0)"' > "$fixtures/cbv10.hlsl"
+printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), CBV(b0, flags=DATA_VOLATILE)"' > "$fixtures/cbv11.hlsl"
+"$compiler/bin/dxc" -T rootsig_1_0 -E ROOT_SIGNATURE -Fo "$fixtures/cbv10.bin" "$fixtures/cbv10.hlsl"
+"$compiler/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/cbv11.bin" "$fixtures/cbv11.hlsl"
 phase=hosted-draw
 rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o "$work/check-dxil-draw"
-"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin"
+"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin"
 echo 'PASS: hosted DXIL qualification'
 if [[ $host_only == --host-only ]]; then exit 0; fi
 export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
@@ -60,6 +64,8 @@ export SYSVOID_DXIL_PIXEL_FIXTURE="$fixtures/pixel.dxil"
 export SYSVOID_DXIL_OVERFLOW_FIXTURE="$fixtures/overflow.dxil"
 export SYSVOID_DXIL_ROOT10_FIXTURE="$fixtures/root10.bin"
 export SYSVOID_DXIL_ROOT11_FIXTURE="$fixtures/root11.bin"
+export SYSVOID_DXIL_CBV10_FIXTURE="$fixtures/cbv10.bin"
+export SYSVOID_DXIL_CBV11_FIXTURE="$fixtures/cbv11.bin"
 phase=native-build
 python3 scripts/build_pe_fixture.py
 cargo build --release --locked --offline --features dxil-pe-self-test --target-dir "$work/native"
