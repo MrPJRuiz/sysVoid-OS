@@ -199,7 +199,7 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
 
 def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
     if mode == "dxil-stage":
-        if b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified" not in output:
+        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified")):
             return None
         return boot_outcome(output, "normal", ext4_damage)
     if mode == "win32-desktop":
