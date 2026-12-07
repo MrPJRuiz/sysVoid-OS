@@ -101,7 +101,10 @@ impl Objects{
 // containers, real object dispatch and transactional backing store.
 const VA:usize=512;
 const PA:usize=VA+MAX_SHADER;
-const SIZE:usize=PA+MAX_SHADER;
+const DESC:usize=PA+MAX_SHADER;
+const ELEMENT:usize=DESC+656;
+const SEMANTIC:usize=ELEMENT+32;
+const SIZE:usize=SEMANTIC+16;
 const OUT:usize=96;
 const REGS:usize=128;
 const LIST:usize=192;
@@ -195,11 +198,48 @@ fn failure_case(vs:&[u8],ps:&[u8])->bool{
     // The clear and the first covered fragment precede the overflow.
     execute(&mut d,&mut m)==REMOVED&&d.submitted==0&&unchanged(&d)&&d.buffers[0].state==RENDER_TARGET
 }
-// Public IA/OM method dispatch, with a private PSO constructor for now.
+fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8])->bool{
+    if !m.descriptor(vs,ps){return false;}
+    m.0[32..48].copy_from_slice(b"SVROOT00\0\0\0\0\0\0\0\0");
+    m.0[16..32].copy_from_slice(&ROOT);
+    let device=d.address(0);
+    if d.call(m,143,[device,32,16,16,104])!=OK{return false;}
+    m.0[16..32].copy_from_slice(&PSO);
+    m.put(DESC,d.address(8));
+    m.put(DESC+8,VA as u64);m.put(DESC+16,vs.len() as u64);
+    m.put(DESC+24,PA as u64);m.put(DESC+32,ps.len() as u64);
+    for (offset,value) in [(448,u32::MAX),(452,3),(456,1),(476,1),(560,1),(572,3),(576,1),(580,28),(616,1)]{
+        m.0[DESC+offset..DESC+offset+4].copy_from_slice(&value.to_le_bytes());
+    }
+    m.0[DESC+164]=15;m.put(DESC+552,ELEMENT as u64);
+    m.put(ELEMENT,SEMANTIC as u64);
+    m.0[ELEMENT+12..ELEMENT+16].copy_from_slice(&2u32.to_le_bytes());
+    m.0[SEMANTIC..SEMANTIC+9].copy_from_slice(b"POSITION\0");
+    // Reject unsupported states, malformed pointers and missing root without
+    // allocating a pipeline or changing the generation.
+    for offset in [40usize,120,128,496,508,568,584,620,648]{
+        let old=m.0[DESC+offset];m.0[DESC+offset]=1;
+        let status=d.call(m,175,[device,DESC as u64,16,OUT as u64,0]);
+        m.0[DESC+offset]=old;
+        if status!=NOT_IMPL||d.pipeline_generation!=0||d.refs[9]!=0{return false;}
+    }
+    m.put(DESC+552,SIZE as u64);
+    if d.call(m,175,[device,DESC as u64,16,OUT as u64,0])!=POINTER{return false;}
+    m.put(DESC+552,ELEMENT as u64);
+    m.0[SEMANTIC]=b'X';
+    if d.call(m,175,[device,DESC as u64,16,OUT as u64,0])!=NOT_IMPL{return false;}
+    m.0[SEMANTIC]=b'P';
+    if d.call(m,175,[device,DESC as u64,16,OUT as u64,0])!=OK||d.pipeline_generation!=1||d.pipeline_root!=d.root_generation{return false;}
+    if d.call(m,144,[d.address(4),d.address(8),0,0,0])!=OK{return false;}
+    // Shader containers, descriptor and input semantic no longer needed.
+    m.0[VA..].fill(0);
+    true
+}
+// Public IA/OM method dispatch, with either PSO constructor.
 // Descriptor and scissor are captured; upload contents are read at execution.
-fn bound_case(vs:&[u8],ps:&[u8],stale:bool)->bool{
+fn bound_case(vs:&[u8],ps:&[u8],stale:bool,public:bool)->bool{
     let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
-    if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK{return false;}
+    if public{if !public_create(&mut d,&mut m,vs,ps){return false;}}else if !m.descriptor(vs,ps)||create(&mut d,&mut m)!=OK{return false;}
     d.refs[7]=1;d.refs[6]=1;d.refs[0]+=2;
     d.buffers[1]=Buffer{size:256,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
     let Some(span)=d.storage.plan(1,256)else{return false;};d.storage.install(1,span);
@@ -236,5 +276,5 @@ fn bound_case(vs:&[u8],ps:&[u8],stale:bool)->bool{
     true
 }
 pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8])->bool{
-    valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false)&&bound_case(vs,ps,true)
+    valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,false)&&bound_case(vs,ps,true,false)&&bound_case(vs,ps,false,true)&&bound_case(vs,ps,true,true)
 }
