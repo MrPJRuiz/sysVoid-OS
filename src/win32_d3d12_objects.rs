@@ -33,12 +33,14 @@ const VA_BASE:u64=0x100000000000;
 const CPU_BASE:u64=0x200000000000;
 const MAX_GENERATION:u64=0xffff_ffff;
 pub const RESOURCE_SLOTS:usize=3;
+pub const BUFFER_CAPACITY:usize=8192;
+const COPY_CHUNK:usize=4096;
 const RESOURCE_OBJECTS:[usize;RESOURCE_SLOTS]=[5,7,12];
 const OBJECT_SLOTS:usize=13;
 const DEPTH_SLOT:usize=usize::MAX;
 #[derive(Clone,Copy)]
-struct Buffer{bytes:[u8;4096],size:usize,generation:u64,texture:bool,state:u32,heap:u32,mapped:u64,maps:u32}
-impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0,texture:false,state:COMMON,heap:1,mapped:0,maps:0};}
+struct Buffer{bytes:[u8;BUFFER_CAPACITY],size:usize,generation:u64,texture:bool,state:u32,heap:u32,mapped:u64,maps:u32}
+impl Buffer{const EMPTY:Self=Self{bytes:[0;BUFFER_CAPACITY],size:0,generation:0,texture:false,state:COMMON,heap:1,mapped:0,maps:0};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -217,6 +219,20 @@ impl RootLayout{
 }
 // CPU mappings are owned by the task's page manager, never kernel pointers.
 pub trait ResourceMemory:UserMemory{
+    // Keep the generic user-buffer ABI's 4 KiB cap; validate all chunks
+    // before touching either page. Graphics mappings are page-aligned.
+    fn validate_mapping(&self,address:u64,len:usize,write:bool)->bool{
+        len>0&&len<=BUFFER_CAPACITY&&(0..len).step_by(COPY_CHUNK).all(|offset|
+            address.checked_add(offset as u64).is_some_and(|a|self.validate(a,(len-offset).min(COPY_CHUNK),write)))
+    }
+    fn read_mapping(&self,address:u64,out:&mut[u8])->bool{
+        if !self.validate_mapping(address,out.len(),false){return false;}
+        out.chunks_mut(COPY_CHUNK).enumerate().all(|(i,chunk)|self.copy_in(address+(i*COPY_CHUNK)as u64,chunk))
+    }
+    fn write_mapping(&mut self,address:u64,bytes:&[u8])->bool{
+        if !self.validate_mapping(address,bytes.len(),true){return false;}
+        bytes.chunks(COPY_CHUNK).enumerate().all(|(i,chunk)|self.copy_out(address+(i*COPY_CHUNK)as u64,chunk))
+    }
     fn map_resource(&mut self,_slot:usize,_initial:&[u8])->Option<u64>{None}
     fn unmap_resource(&mut self,_address:u64)->bool{false}
 }
@@ -275,7 +291,7 @@ impl Objects{
     }
     // These are task-local synthetic tokens, not CPU pointers or GPU mappings.
     fn va(&self,slot:usize)->u64{
-        VA_BASE+self.buffers[slot].generation*0x4000+slot as u64*0x1000
+        VA_BASE+self.buffers[slot].generation*0x8000+slot as u64*0x2000
     }
     fn resolve_va(&self,address:u64,len:usize)->Option<View>{
         if address%256!=0||len==0||len%256!=0{return None;}
@@ -437,7 +453,7 @@ impl Objects{
             if let Work::ClearDepth{value,..}=w{staged_depth.fill(value);}
             if let Work::ClearStencil{value,..}=w{staged_stencil.fill(value);}
             if let Work::ClearBoth{depth,stencil,..}=w{staged_depth.fill(depth);staged_stencil.fill(stencil);}
-            if let Work::Clear{target,color}=w{for out in staged[target.slot].bytes.chunks_exact_mut(4){out.copy_from_slice(&color.to_le_bytes());}}
+            if let Work::Clear{target,color}=w{for out in staged[target.slot].bytes[..4096].chunks_exact_mut(4){out.copy_from_slice(&color.to_le_bytes());}}
             if let Work::Draw{binding,target,indices,vertices,viewport,scissor,depth:depth_binding,stencil_ref,blend,..}=w{
                 let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
                 let v=vertices.unwrap_or(v);
@@ -465,7 +481,7 @@ impl Objects{
                     if self.raster_policy.culled(vertices){continue;}
                     let stencil_policy=if self.raster_policy.front(vertices)==Some(false){self.pipeline_back.or(stencil_policy)}else{stencil_policy};
                     if !cleared{
-                        for (j,out) in output.bytes.chunks_exact_mut(4).enumerate(){
+                        for (j,out) in output.bytes[..4096].chunks_exact_mut(4).enumerate(){
                             if viewport.contains(j%32,j/32)&&scissor.contains(j%32,j/32){out.fill(0);}
                         }
                         cleared=true;
@@ -534,10 +550,10 @@ impl Objects{
         // upload writes are consumed on submission; readback publishes only
         // after successful synchronous execution. No GPU work is asynchronous.
         for b in &mut self.buffers{if b.mapped!=0{
-            if !mem.validate(b.mapped,b.size,true)||!mem.copy_in(b.mapped,&mut b.bytes[..b.size]){return POINTER;}
+            if !mem.validate_mapping(b.mapped,b.size,true)||!mem.read_mapping(b.mapped,&mut b.bytes[..b.size]){return POINTER;}
         }}
         let result=self.dispatch(mem,op,args);
-        if result==OK&&matches!(op,125|133){for b in &self.buffers{if b.mapped!=0&&!mem.copy_out(b.mapped,&b.bytes[..b.size]){self.removed=true;return REMOVED;}}}
+        if result==OK&&matches!(op,125|133){for b in &self.buffers{if b.mapped!=0&&!mem.write_mapping(b.mapped,&b.bytes[..b.size]){self.removed=true;return REMOVED;}}}
         result
     }
     fn dispatch(&mut self,mem:&mut impl ResourceMemory,op:u64,args:[u64;5])->u64{
@@ -701,12 +717,12 @@ impl Objects{
                 if texture{
                     // 32x32, single mip/array/sample, RGBA8_UNORM, UNKNOWN layout, ALLOW_RENDER_TARGET.
                     if wide(16)!=32||word(24)!=32||word(32)!=28||word(44)!=0||word(48)!=1{return INVALID;}
-                }else if word(0)!=1||!(1..=4096).contains(&n)||word(24)!=1||word(32)!=0||word(44)!=1||word(48)!=0{return INVALID;}
+                }else if word(0)!=1||!(1..=BUFFER_CAPACITY as u64).contains(&n)||word(24)!=1||word(32)!=0||word(44)!=1||word(48)!=0{return INVALID;}
                 let Some(index)=RESOURCE_OBJECTS.into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
                 let slot=Self::slot(index).unwrap();
                 let Some(generation)=self.buffers[slot].generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,index,d,e);
-                if status==OK{self.buffers[slot]=Buffer{bytes:[0;4096],size:n as usize,generation,texture,state,heap,mapped:0,maps:0};}status
+                if status==OK{self.buffers[slot]=Buffer{bytes:[0;BUFFER_CAPACITY],size:n as usize,generation,texture,state,heap,mapped:0,maps:0};}status
             }
             130 if i==0=>{
                 let mut desc=[0;16];
@@ -740,7 +756,7 @@ impl Objects{
                 let Ok(offset)=usize::try_from(b)else{return INVALID;};
                 let Ok(n)=usize::try_from(d)else{return INVALID;};
                 let Some(end)=offset.checked_add(n)else{return INVALID;};
-                if n==0||end>buffer.size{return INVALID;}
+                if n==0||n>COPY_CHUNK||end>buffer.size{return INVALID;}
                 if op==133{
                     if buffer.texture{return INVALID;}
                     let mut tmp=[0;4096];
@@ -1018,7 +1034,7 @@ impl Objects{
                     if buffer.maps==u32::MAX{return FAIL;}
                     if buffer.maps==0{
                         let Some(address)=mem.map_resource(slot,&buffer.bytes[..buffer.size])else{return FAIL;};
-                        if !mem.validate(address,buffer.size,true){mem.unmap_resource(address);return FAIL;}
+                        if !mem.validate_mapping(address,buffer.size,true){mem.unmap_resource(address);return FAIL;}
                         buffer.mapped=address;
                     }
                     if d!=0&&!Self::output(mem,d,buffer.mapped){
@@ -1098,12 +1114,12 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
-    struct MappedMemory{base:M,pages:[[u8;4096];RESOURCE_SLOTS],active:[bool;RESOURCE_SLOTS]}
+    struct MappedMemory{base:M,pages:[[u8;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[bool;RESOURCE_SLOTS]}
     impl MappedMemory{
-        fn new()->Self{Self{base:M([0;512]),pages:[[0;4096];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS]}}
+        fn new()->Self{Self{base:M([0;512]),pages:[[0;BUFFER_CAPACITY];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS]}}
         fn span(&self,a:u64,n:usize)->Option<(usize,usize)>{
-            (0..RESOURCE_SLOTS).find_map(|slot|{let base=4096+slot as u64*8192;
-                (self.active[slot]&&a>=base&&a.checked_add(n as u64).is_some_and(|e|e<=base+4096)).then_some((slot,a.wrapping_sub(base)as usize))})
+            (0..RESOURCE_SLOTS).find_map(|slot|{let base=4096+slot as u64*16384;
+                (self.active[slot]&&a>=base&&a.checked_add(n as u64).is_some_and(|e|e<=base+BUFFER_CAPACITY as u64)).then_some((slot,a.wrapping_sub(base)as usize))})
         }
     }
     impl UserMemory for MappedMemory{
@@ -1117,11 +1133,11 @@ mod tests{
     }
     impl ResourceMemory for MappedMemory{
         fn map_resource(&mut self,s:usize,initial:&[u8])->Option<u64>{
-            if s>=RESOURCE_SLOTS||self.active[s]||initial.len()>4096{return None;}
-            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;Some(4096+s as u64*8192)
+            if s>=RESOURCE_SLOTS||self.active[s]||initial.len()>BUFFER_CAPACITY{return None;}
+            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;Some(4096+s as u64*16384)
         }
         fn unmap_resource(&mut self,a:u64)->bool{
-            let Some(s)=(0..RESOURCE_SLOTS).find(|&s|a==4096+s as u64*8192&&self.active[s])else{return false;};
+            let Some(s)=(0..RESOURCE_SLOTS).find(|&s|a==4096+s as u64*16384&&self.active[s])else{return false;};
             self.active[s]=false;self.pages[s].fill(0);true
         }
     }
@@ -1532,7 +1548,7 @@ mod tests{
         assert_eq!(d.record(Work::Clear{target:dst,color:0xaabbccdd}),OK);
         assert_eq!(d.record(Work::Barrier{resource:dst,before:RENDER_TARGET,after:COPY_SOURCE}),OK);
         assert_eq!(d.record(Work::TextureCopy{dst:src,src:dst,region:Region::FULL,x:0,y:0}),OK);assert!(d.execute_work());
-        assert!(d.buffers[0].bytes.chunks_exact(4).all(|p|p==0xaabbccddu32.to_le_bytes()));
+        assert!(d.buffers[0].bytes[..4096].chunks_exact(4).all(|p|p==0xaabbccddu32.to_le_bytes()));
     }
     #[test]fn texture_copy_late_state_or_generation_failure_rolls_back_submission(){
         for stale in [false,true]{
