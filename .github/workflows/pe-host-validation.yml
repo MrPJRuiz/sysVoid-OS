@@ -155,7 +155,9 @@ jobs:
       - name: Test experimental D3D12 objects and transactional output merger
         run: |
           rustc --edition=2024 --test scripts/d3dobjects_host.rs --target x86_64-unknown-linux-gnu -o target/registry-host/d3dobjects-tests
-          target/registry-host/d3dobjects-tests
+          # Unoptimized hosted fixtures keep multiple 192 KiB context banks and
+          # mapped-memory models by value. This is a test-thread budget only.
+          RUST_MIN_STACK=8388608 target/registry-host/d3dobjects-tests
       - name: Validate original DXGI software adapter and D3D12 capability probe
         run: |
           cargo build --release --locked --offline --features win32-dxgi-self-test --target-dir target/win32-dxgi-native
@@ -269,6 +271,11 @@ jobs:
           persist-credentials: false
       - name: Hosted PE and resource-pool tests
         run: python3 scripts/check_pe.py
+      - name: Run standalone graphics regressions with explicit hosted stack budget
+        run: |
+          mkdir -p target/registry-host
+          rustc --edition=2024 --test scripts/d3dobjects_host.rs --target x86_64-unknown-linux-gnu -o target/registry-host/d3dobjects-tests
+          RUST_MIN_STACK=8388608 target/registry-host/d3dobjects-tests
       - name: Build combined native graphics gate
         run: |
           cargo fetch --locked --target x86_64-unknown-uefi
