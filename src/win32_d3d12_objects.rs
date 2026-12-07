@@ -91,6 +91,20 @@ impl Blend{
         result
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct RasterState{cull:u8,ccw_front:bool,wire:bool}
+impl RasterState{
+    const DEFAULT:Self=Self{cull:0,ccw_front:false,wire:false};
+    // Private PSO flags: 0 none, 1 front, 2 back; bit 2 CCW front, bit 3 wire.
+    fn parse(flags:u64)->Option<Self>{
+        if flags>15||flags&3==3{return None;}
+        Some(Self{cull:(flags&3)as u8,ccw_front:flags&4!=0,wire:flags&8!=0})
+    }
+    fn visible(self,v:[crate::software_gpu::depth::Vertex;3])->bool{
+        let front=crate::software_gpu::depth::clockwise(v)!=self.ccw_front;
+        match self.cull{0=>true,1=>!front,2=>front,_=>false}
+    }
+}
 #[derive(Clone,Copy)]
 enum Work{None,ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -111,9 +125,9 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,blend_mask:u8,blend:Blend,raster_state:RasterState,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,blend_mask:15,blend:Blend::ONE,raster_state:RasterState::DEFAULT,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -242,6 +256,7 @@ impl Objects{
                 if let Some(g)=depth{if !self.depth_live(g)||depth_state!=DEPTH_WRITE||!initialized||!self.buffers[target.slot].texture{return false;}}
                 if matches!(self.pipeline_mode,2|3)&&(depth.is_none()||!self.stencil_enabled||!stencil_initialized){return false;}
                 if self.pipeline_mode==4&&(!self.buffers[target.slot].texture||indices.is_some()){return false;}
+                if self.pipeline_mode==5&&!self.buffers[target.slot].texture{return false;}
                 if !self.buffers[target.slot].texture{states[target.slot]=COPY_DEST;}
             }
             Work::CheckBindings(state)=>{
@@ -273,7 +288,7 @@ impl Objects{
                 let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
                 let v=vertices.unwrap_or(v);
                 let input=&staged[v.resource.slot].bytes[v.offset..v.offset+v.len];
-                use crate::software_gpu::depth::{Vertex,Program,valid,raster};
+                use crate::software_gpu::depth::{Vertex,Program,valid,raster,raster_wire};
                 if rgb>0xffffff{return false;}
                 let program=Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
                 let mut pixels=[0u32;1024];let mut depth=if depth_binding.is_some(){staged_depth}else{[u16::MAX;1024]};
@@ -291,7 +306,10 @@ impl Objects{
                     if !valid(vertices){return false;}
                     let vertices=vertices.map(|v|viewport.transform(v));
                     // An otherwise valid triangle may become degenerate at small viewports.
-                    if valid(vertices){raster(&mut pixels,&mut depth,vertices,program);}
+                    if valid(vertices)&&self.raster_state.visible(vertices){
+                        if self.raster_state.wire{raster_wire(&mut pixels,&mut depth,vertices,program);}
+                        else{raster(&mut pixels,&mut depth,vertices,program);}
+                    }
 
                 }
                 let texture=staged[target.slot].texture;
@@ -624,10 +642,11 @@ impl Objects{
                 if !Self::output(mem,e,0){return POINTER;}
                 if self.removed{return REMOVED;}
                 let mode=c&255;
-                if self.live(b)!=Some(8)||!(matches!(c,1|2|3)||mode==4&&c<=0xf04)||self.root.is_none_or(|r|r.count!=2||r.kinds!=[1,2,0,0]){return INVALID;}
+                let raster_state=if mode==5{let Some(s)=RasterState::parse(c>>8)else{return INVALID;};s}else{RasterState::DEFAULT};
+                if self.live(b)!=Some(8)||!(matches!(c,1|2|3)||mode==4&&c<=0xf04||mode==5)||self.root.is_none_or(|r|r.count!=2||r.kinds!=[1,2,0,0]){return INVALID;}
                 let Some(g)=self.pipeline_generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,9,d,e);
-                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.blend_mask=if mode==4{(c>>8)as u8}else{15};}status
+                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.blend_mask=if mode==4{(c>>8)as u8}else{15};self.raster_state=raster_state;}status
             }
             149 if i==4=>{
                 if !self.recordable()||self.live(b)!=Some(9){return self.bind_error();}
@@ -768,6 +787,33 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    #[test]fn raster_state_culling_wireframe_and_rollback(){
+        let mut d=Objects::new(48,56);
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=5;
+        d.raster_state=RasterState::parse(10).unwrap();
+        d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
+        d.buffers[0].bytes[256..280].copy_from_slice(&[4,4,0,0,24,4,0,0,4,24,0,0,8,8,0,0,8,16,0,0,16,8,0,0]);
+        let v=d.resolve_va(d.va(0),256).unwrap();let target=d.resource(104).unwrap();
+        let first=d.resolve_range(d.va(0)+256,12).unwrap();let second=d.resolve_range(d.va(0)+268,12).unwrap();
+        let binding=RootState{generation:1,bindings:[Binding::Cbv(v),Binding::Constant(0x123456),Binding::Empty,Binding::Empty]};
+        let draw=|vertices|Work::Draw{binding,pipeline:1,target,indices:None,vertices:Some(vertices),viewport:Region::FULL,scissor:Region::FULL,depth:None,stencil_ref:0,blend:Blend::ONE};
+        assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+        assert_eq!(d.record(draw(first)),OK);assert_eq!(d.record(draw(second)),OK);
+        assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let edge=(x==4&&(4..=24).contains(&y))||(y==4&&(4..=24).contains(&x))||(x>=4&&y>=4&&x+y==28);let expected=if edge{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
+        let saved=d.buffers[1].bytes;d.buffers[0].bytes[268]=99;assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+        d.buffers[0].bytes[268]=8;
+        d.reset_work();d.raster_state=RasterState::parse(6).unwrap(); // CCW front, back cull, solid
+        assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+        assert_eq!(d.record(draw(first)),OK);assert_eq!(d.record(draw(second)),OK);
+        assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{let i=4*(y*32+x);let expected=if x>=8&&y>=8&&x+y<=23{0xff123456u32}else{0xffff0000};assert_eq!(&d.buffers[1].bytes[i..i+4],&expected.to_le_bytes());}}
+        let vs=[crate::software_gpu::depth::Vertex{x:4,y:4,z:0},crate::software_gpu::depth::Vertex{x:24,y:4,z:0},crate::software_gpu::depth::Vertex{x:4,y:24,z:0}];
+        assert!(!RasterState::parse(1).unwrap().visible(vs));assert!(RasterState::parse(5).unwrap().visible(vs));assert!(RasterState::parse(0).unwrap().visible(vs));
+        assert!(RasterState::parse(3).is_none());assert!(RasterState::parse(16).is_none());
     }
     #[test]fn blend_factors_masks_snapshots_and_rollback(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
