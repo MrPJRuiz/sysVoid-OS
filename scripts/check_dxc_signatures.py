@@ -214,6 +214,39 @@ def main():
                 else:
                     invoke([inspector, "--dxil-cbuffer", str(binary)], expected_error=("DXIL constant-buffer metadata: Structure", "DXIL constant-buffer metadata: Reference", "DXIL constant-buffer metadata: Missing"))
             invoke([inspector, "--dxil-cbuffer", binaries["pixel"]], expected_error=("DXIL constant-buffer metadata: Structure", "DXIL constant-buffer metadata: Reference", "DXIL constant-buffer metadata: Missing"))
+        if args.metadata:
+            # Qualify a single texture SRV independently of CBV execution.
+            # Keep the real load instruction inventory for the next stage.
+            texture_errors = tuple(
+                f"DXIL texture {part}: {kind}"
+                for part, kinds in (
+                    ("metadata", ("Structure", "Reference", "Missing")),
+                    ("binding", ("Entry", "Unsupported", "Type")),
+                )
+                for kind in kinds
+            )
+            for name, source, accepted in (
+                ("texture-t0", "Texture2D<float4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + p; }", True),
+                ("texture-t1", "Texture2D<float4> T : register(t1); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + p; }", False),
+                ("texture-space1", "Texture2D<float4> T : register(t0, space1); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + p; }", False),
+                ("texture-3d", "Texture3D<float4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int4(1,2,0,0)) + p; }", False),
+                ("texture-uint", "Texture2D<uint4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return float4(T.Load(int3(1,2,0))) + p; }", False),
+                ("texture-pair", "Texture2D<float4> T : register(t0); Texture2D<float4> U : register(t1); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + U.Load(int3(0,0,0)) + p; }", False),
+                ("texture-sampler", "Texture2D<float4> T : register(t0); SamplerState S : register(s0); float4 main(float4 p : SV_Position) : SV_Target { return T.SampleLevel(S,p.xy,0) + p; }", False),
+            ):
+                hlsl, binary = root / f"{name}.hlsl", root / f"{name}.dxil"
+                hlsl.write_text(source, encoding="ascii")
+                invoke([dxc, "-Gis", "-T", "ps_6_0", "-E", "main", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--dxil-texture", str(binary)]
+                if accepted:
+                    print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
+                    print(invoke(cmd, marker="single_texture2d_f32_binding=true").strip())
+                    for mode, values in (("--dxil-eval-io", ["1","2","3","4"]), ("--dxil-eval-cbv", ["1","2","3","4","1","1","1","1"])):
+                        invoke([inspector, mode, str(binary)] + values,
+                               expected_error=("DXIL stage I/O body: Entry", "DXIL stage I/O body: Unsupported"))
+                else:
+                    invoke(cmd, expected_error=texture_errors)
+            invoke([inspector, "--dxil-texture", binaries["pixel"]], expected_error=texture_errors)
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
