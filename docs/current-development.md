@@ -187,3 +187,7 @@ python3 scripts/check_dxc_signatures.py --dxc /path/to/dxc --inspector target/sh
 ```
 
 The harness compiles three original SM6 HLSL fixtures, reports the selected compiler version, inspects their signatures, verifies the matching vertex/pixel pair, and requires reversed and incompatible semantic pairs to fail. DXC is not downloaded or added as an OS dependency. Real compiler qualification and the new CI run are pending; no executable DXIL semantics, interpolation, public D3D12 pipeline or hardware acceleration are claimed. Next: qualify real DXC output and resolve discrepancies before accepting entry-point metadata and stage intrinsics.
+
+## Strict signature qualification outcomes (staging)
+
+The DXC harness now distinguishes a deliberate refusal (exit 1, exact diagnostic, no success output) from a crash, timeout, panic or unrelated process failure. Its self-tests cover false positives and exact marker matching. Real DXC fixtures now consume all four input components and require the expected stage and restricted signature policy before linking. Both hosted shader gates run the harness self-tests and the actual inspector against the original structural fixtures, requiring specific malformed-container, reversed-stage, missing-argument and extra-argument diagnostics. These synthetic fixtures still do not establish real DXC compatibility. The updated CI qualification is pending; actual DXC must be supplied separately before advancing standard shader execution semantics.
