@@ -266,6 +266,75 @@ mapped_release_readback:
     je fail
     cmp r14,[rsp+144]
     je fail
+    cmp dword ptr [rsp+620],0
+    jne mapped_release_readback_only
+    // Both four-page leases occupy the entire task pool. Replace the
+    // completed texture with a small upload resource and require Map to
+    // fail without publishing a pointer. Release the older lease, retry,
+    // and verify that the newly borrowed physical page was scrubbed.
+    mov rcx,r15
+    mov rax,[rcx]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+    mov rcx,rbx
+    lea rdx,[rip+mapped_upload_properties]
+    xor r8d,r8d
+    lea r9,[rip+description]
+    mov qword ptr [rsp+32],0xac3
+    mov qword ptr [rsp+40],0
+    lea rax,[rip+resource_iid]
+    mov [rsp+48],rax
+    lea rax,[rsp+120]
+    mov [rsp+56],rax
+    mov rax,[rbx]
+    call qword ptr [rax+216]
+    test eax,eax
+    jnz fail
+    mov r15,[rsp+120]
+    mov rcx,r15
+    xor edx,edx
+    xor r8d,r8d
+    lea r9,[rsp+344]
+    mov qword ptr [rsp+344],-1
+    mov rax,[rcx]
+    call qword ptr [rax+64]
+    cmp eax,0x80004005
+    jne fail
+    cmp qword ptr [rsp+344],0
+    jne fail
+    mov rcx,[rsp+144]
+    xor edx,edx
+    xor r8d,r8d
+    mov rax,[rcx]
+    call qword ptr [rax+72]
+    mov rcx,r15
+    xor edx,edx
+    xor r8d,r8d
+    lea r9,[rsp+344]
+    mov rax,[rcx]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rdx,[rsp+344]
+    xor ecx,ecx
+mapped_reuse_zero:
+    cmp dword ptr [rdx+rcx*4],0
+    jne fail
+    inc ecx
+    cmp ecx,1024
+    jb mapped_reuse_zero
+    mov rdx,[rsp+128]
+    mov eax,0x8a000800
+    xor eax,[rsp+136]
+    cmp [rdx+8192],eax
+    jne fail
+    mov rcx,r15
+    xor edx,edx
+    xor r8d,r8d
+    mov rax,[rcx]
+    call qword ptr [rax+72]
+mapped_release_readback_only:
     mov rcx,r14
     xor edx,edx
     xor r8d,r8d
@@ -276,11 +345,14 @@ mapped_release_readback:
     call qword ptr [rax+16]
     test eax,eax
     jnz fail
+    cmp dword ptr [rsp+620],0
+    je mapped_release_upload_ref
     mov rcx,[rsp+144]
     xor edx,edx
     xor r8d,r8d
     mov rax,[rcx]
     call qword ptr [rax+72]
+mapped_release_upload_ref:
     mov rcx,[rsp+144]
     mov rax,[rcx]
     call qword ptr [rax+16]
