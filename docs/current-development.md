@@ -1,30 +1,32 @@
 # Current development handoff
 
 Main remains at the user-requested promotion `57ddeba` (orientation/culling).
-The subsequent two-sided stencil, texture copy, footprint, layout-query and
-CPU mapping work is retained on development branches. The mapping handoff
-at `a1d1b3c` records 57 hosted tests and the combined native QEMU gate passing.
+The mapping handoff at `a1d1b3c` records 57 hosted tests and the combined
+native QEMU gate passing. The later mapped-texture branch has pending CI.
 
-Continue on `dev/win32-d3d12-mapped-texture-staging`, based on
-`dev/win32-d3d12-mapping-staging` at `a1d1b3c`.
+Continue on `dev/win32-d3d12-three-resources-staging`, based on
+`dev/win32-d3d12-mapped-texture-staging` at `3b27829`.
 
-New native mapped-texture integration coverage is implemented but not yet
-qualified. The existing two isolated footprint PE clients now create a DEFAULT
-RGBA8 texture and UPLOAD buffer, map all 4096 bytes, write PID-specific words
-after command-list Close, and upload an 8x8 tile at (10,12) with offset 512 and
-256-byte row pitch. They unmap/release the upload, reuse its slot as a READBACK
-buffer, verify zero initialization and copy the tile into offset 1024 with
-the public CopyTextureRegion slot. Every mapped readback word is checked,
-including untouched rows and padding. Both mappings and the texture are
-released before the original default-heap fixture continues.
+Implemented a bounded three-resource pool (previously two): existing immutable
+COM identities remain fixed and a third identity is appended. Distinct
+source/destination slots are selected explicitly in all staged copy and draw
+paths. Depth keeps its dedicated resource and a disjoint sentinel. Synthetic
+GPU address generation spacing is widened to prevent overlap with slot two.
+Each task reserves three independently revocable guarded NX mapping pages.
 
-Qualification pending: rebuild the original PE fixtures, verify mapped image
-size and import validation, run hosted tests and the combined native QEMU
-graphics gate, requiring both footprint clients to exit normally. Failure
-stage 5 (exit 0xde75) identifies the new mapped round trip. No kernel behavior
-or resource limits were changed.
+New hosted coverage creates upload, texture and readback simultaneously, checks
+capacity refusal, same-list copy visibility, stale generation rejection,
+transactional rollback and mapping cleanup. The native footprint client now
+keeps both CPU heap mappings and the texture live at once, verifies the
+third resource and pointer differ, checks every readback word and releases
+all three before continuing the original regression tests.
 
-Next after qualification: broaden resource capacity while retaining bounded
-allocation, generation checks, mapping isolation and transactional copies.
-Standard device creation, general shader/PSO support, physical GPU acceleration,
-Windows-game and anti-cheat qualification remain future work.
+Qualification pending: hosted Rust suite, PE rebuild and image-size verification,
+release UEFI build, native QEMU gate and stack/memory budget verification.
+No claim of passing new tests until actual results are available. Buffer
+capacity remains 4096 bytes each, textures 32x32 RGBA8, one dedicated depth
+resource, and private opt-in device creation. Physical GPU acceleration,
+general shader execution and standard D3D12 feature levels remain unsupported.
+
+Next: qualify this pool, then expand buffer size and multi-page mapping so a
+complete 32x32 pitched texture fits a single upload/readback resource.
