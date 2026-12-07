@@ -40,6 +40,7 @@ pub struct Summary{
     pub entry_name:[u8;MAX_STRING],pub entry_name_len:usize,
     pub function_type_id:u64,pub function_value_id:u64,
     pub model_major_value_id:u64,pub model_minor_value_id:u64,
+    pub model_major_type_id:u64,pub model_minor_type_id:u64,
 }
 impl Summary{
     pub fn entry_name(&self)->&str{core::str::from_utf8(&self.entry_name[..self.entry_name_len]).unwrap_or("")}
@@ -125,7 +126,8 @@ impl Graph{
         for (out,&c) in entry_name.iter_mut().zip(name.fields()){*out=c as u8;}
         Ok(Summary{nodes:self.count,named_nodes:self.name_count,stage,entry_name,entry_name_len:name.len,
             function_type_id:function.fields[0],function_value_id:function.fields[1],
-            model_major_value_id:major.fields[1],model_minor_value_id:minor.fields[1]})
+            model_major_value_id:major.fields[1],model_minor_value_id:minor.fields[1],
+            model_major_type_id:major.fields[0],model_minor_type_id:minor.fields[0]})
     }
 }
 pub fn inspect(bytes:&[u8],stage:u16)->Result<Summary,Error>{
