@@ -39,6 +39,14 @@ pub struct TypedValue{pub ty:u64,pub value:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct SignatureRow{pub name:[u8;MAX_STRING],pub len:usize,pub fields:[TypedValue;9],pub extension:Option<[TypedValue;2]>}
 impl SignatureRow{pub fn name(&self)->&str{core::str::from_utf8(&self.name[..self.len]).unwrap_or("")}}
+/// Unresolved typed metadata operands. This does not authorize a resource read.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct CBufferRow{
+    pub symbol:TypedValue,
+    pub name:[u8;MAX_STRING],pub len:usize,
+    // Resource ID, register space, first register, range size, byte size.
+    pub fields:[TypedValue;5],
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Precise{pub kind:u64,pub node:u64,pub ty:u64,pub value:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -78,7 +86,7 @@ impl Graph{
         let f=r.operands;
         let text_ok=|s:&[u64]|!s.is_empty()&&s.len()<=MAX_STRING&&s.iter().all(|&c|(32..=126).contains(&c));
         let kind=match r.code{
-            1 if text_ok(f)=>Item::String,
+            1 if f.is_empty()||text_ok(f)=>Item::String,
             2 if f.len()==2=>Item::Value,
             3 if f.len()<=MAX_FIELDS=>Item::Node,
             4 if text_ok(f)=>{
@@ -142,6 +150,24 @@ impl Graph{
         };
         Ok(SignatureRow{name:bytes,len:name.len,fields:[a?,b?,c?,d?,e?,f?,g?,h?,i?],extension})
     }
+    fn single_cbuffer(&self)->Result<CBufferRow,Error>{
+        let entry=self.named(b"dx.entryPoints")?;
+        let [_,_,_,resources,_]=entry.fields()else{return Err(Error::Structure);};
+        let root=self.operand(*resources,Item::Node)?;
+        // Require the same resource node in the entry and module metadata.
+        let named=self.names[..self.name_count].iter().find(|n|n.name.is_text(b"dx.resources")).ok_or(Error::Missing)?;
+        if named.len!=1||named.refs[0].checked_add(1)!=Some(*resources){return Err(Error::Structure);}
+        let [0,0,cbvs,0]=root.fields()else{return Err(Error::Structure);};
+        let list=self.operand(*cbvs,Item::Node)?;
+        let [row]=list.fields()else{return Err(Error::Structure);};
+        let row=self.operand(*row,Item::Node)?;
+        let [id,symbol,name,space,first,count,size,0]=row.fields()else{return Err(Error::Structure);};
+        let name=self.operand(*name,Item::String)?;
+        let mut bytes=[0;MAX_STRING];
+        for (out,&c) in bytes.iter_mut().zip(name.fields()){*out=c as u8;}
+        Ok(CBufferRow{symbol:self.typed(*symbol)?,name:bytes,len:name.len,
+            fields:[self.typed(*id)?,self.typed(*space)?,self.typed(*first)?,self.typed(*count)?,self.typed(*size)?]})
+    }
     fn signatures(&self)->Result<[SignatureRow;2],Error>{
         let entry=self.named(b"dx.entryPoints")?;
         let [_,_,sig,resources,properties]=entry.fields()else{return Err(Error::Structure);};
@@ -167,7 +193,7 @@ impl Graph{
         let [function,name,signatures,resources,properties]=entry.fields()else{return Err(Error::Structure);};
         let function=self.operand(*function,Item::Value)?;
         let name=self.operand(*name,Item::String)?;
-        if !name.fields().iter().all(|&c|matches!(c,48..=57|65..=90|97..=122|95))||matches!(name.fields()[0],48..=57){return Err(Error::Structure);}
+        if name.len==0||!name.fields().iter().all(|&c|matches!(c,48..=57|65..=90|97..=122|95))||matches!(name.fields()[0],48..=57){return Err(Error::Structure);}
         self.operand(*signatures,Item::Node)?;
         for &id in [resources,properties]{if id!=0{self.operand(id,Item::Node)?;}}
         // DXC precise metadata is a singleton node containing i32 1.
@@ -205,6 +231,9 @@ fn read_graph(bytes:&[u8])->Result<Graph,Error>{
     Ok(graph)
 }
 pub fn inspect(bytes:&[u8],stage:u16)->Result<Summary,Error>{read_graph(bytes)?.finish(stage)}
+pub fn inspect_cbuffer(bytes:&[u8],stage:u16)->Result<CBufferRow,Error>{
+    let graph=read_graph(bytes)?;graph.finish(stage)?;graph.single_cbuffer()
+}
 pub fn inspect_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.signatures()
 }
@@ -222,6 +251,36 @@ mod tests{
             record(&mut g,4,&f).unwrap();record(&mut g,10,&[id]).unwrap();
         }
         g.event(Event::Exit{block:15}).unwrap();g
+    }
+    #[test]fn single_cbuffer_metadata_requires_same_entry_and_module_resource_list(){
+        let mut g=fixture();
+        // All numeric operands are unresolved typed references here.
+        for (kind,fields) in [(Item::Value,&[4,10][..]),(Item::Value,&[8,11]),(Item::String,&[]),
+            (Item::Value,&[4,12]),(Item::Value,&[4,13]),(Item::Value,&[4,14]),
+            (Item::Value,&[4,15]),(Item::Node,&[9,10,11,12,13,14,15,0]),
+            (Item::Node,&[16]),(Item::Node,&[0,0,17,0])]{
+            g.items[g.count]=Entry::new(kind,fields).unwrap();g.count+=1;
+        }
+        g.items[7].fields[3]=18;
+        let name:Vec<u64>=b"dx.resources".iter().map(|&c|u64::from(c)).collect();
+        g.event(Event::Enter{block:15,parent:Some(8)}).unwrap();
+        record(&mut g,4,&name).unwrap();record(&mut g,10,&[17]).unwrap();
+        g.event(Event::Exit{block:15}).unwrap();
+        let row=g.single_cbuffer().unwrap();
+        assert_eq!(row.len,0);
+        assert_eq!(row.symbol,TypedValue{ty:8,value:11});
+        assert_eq!(row.fields.map(|v|v.value),[10,12,13,14,15]);
+        assert!(g.signatures().is_err(),"existing resource-free execution must reject");
+        for field in [0,1,3]{
+            g.items[17].fields[field]=17;
+            assert!(g.single_cbuffer().is_err());
+            g.items[17].fields[field]=0;
+        }
+        g.items[15].fields[7]=17;
+        assert!(g.single_cbuffer().is_err());
+        g.items[15].fields[7]=0;
+        g.names[2].refs[0]=16;
+        assert!(g.single_cbuffer().is_err());
     }
     #[test]fn resolves_named_nodes_and_stage(){
         let g=fixture();let s=g.finish(1).unwrap();assert_eq!(s.entry_name(),"main");
