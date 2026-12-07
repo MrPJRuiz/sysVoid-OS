@@ -20,7 +20,8 @@ impl Objects{
     pub(super) fn record_dxil_bound_draw(&mut self,args:[u64;4])->u64{
         let (Some(target),Some(view))=(self.target,self.dxil_vertex_view)else{return self.bind_error();};
         if !self.recordable()||self.topology!=4||args!=[3,1,0,0]||self.depth_bound.is_some()||
-            !self.dxil_draw_valid(target,self.pipeline_bound)||view.len<48{return self.bind_error();}
+            !self.dxil_draw_valid(target,self.pipeline_bound)||view.len<48||
+            (self.pipeline_root!=0&&self.binding.generation!=self.pipeline_root){return self.bind_error();}
         let view=View{len:48,..view};
         if !self.dxil_view_valid(view,target){return self.bind_error();}
         if self.work[..self.count].iter().filter(|w|matches!(w,Work::Dxil{..}|Work::DxilBuffer{..})).count()>=DRAW_LIMIT{return self.bind_error();}
@@ -28,6 +29,7 @@ impl Objects{
     }
     pub(super) fn dxil_draw_valid(&self,target:Resource,pipeline:u64)->bool{
         if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.dxil_pipeline.is_none()||!self.current(target){return false;}
+        if self.pipeline_root!=0&&(self.refs[8]==0||self.root_generation!=self.pipeline_root||self.root.is_none_or(|r|r.count!=0)){return false;}
         let b=self.buffers[target.slot];
         b.texture&&b.rt_allowed&&b.width==32&&b.height==32&&b.format==28&&b.size==4096&&b.heap==1&&b.mapped==0&&b.maps==0
     }
@@ -40,6 +42,37 @@ impl Objects{
         if &raw[..8]!=MAGIC{return INVALID;}
         let word=|i:usize|u64::from_le_bytes(raw[i..i+8].try_into().unwrap());
         let (va,vl,pa,pl)=(word(8),word(16),word(24),word(32));
+        self.install_dxil_pipeline(mem,[va,vl,pa,pl],0,iid,out)
+    }
+    // Win64 D3D12_GRAPHICS_PIPELINE_STATE_DESC: 656 bytes, natural
+    // alignment. Read only meaningful fields; never interpret padding.
+    // Supported slice: one POSITION float4, triangle list, solid/no cull,
+    // no depth/stencil/blend/stream output and one single-sample RGBA8 RTV.
+    pub(super) fn create_dxil_public_pipeline(&mut self,mem:&mut impl ResourceMemory,descriptor:u64,iid:u64,out:u64)->u64{
+        if !Self::output(mem,out,0){return POINTER;}
+        if self.removed{return REMOVED;}
+        if self.refs[9]!=0{return FAIL;}
+        let mut raw=[0u8;656];
+        if !mem.copy_in(descriptor,&mut raw){return POINTER;}
+        let w=|i:usize|u32::from_le_bytes(raw[i..i+4].try_into().unwrap());
+        let q=|i:usize|u64::from_le_bytes(raw[i..i+8].try_into().unwrap());
+        if self.live(q(0))!=Some(8)||self.root.is_none_or(|r|r.count!=0){return INVALID;}
+        if [40,48,56,64,72,80,88,104,632,640].into_iter().any(|i|q(i)!=0)||
+            [96,112,116,120,124,128,132,464,468,472,480,484,488,492,496,508,568,612,620,624,648].into_iter().any(|i|w(i)!=0)||
+            w(448)!=u32::MAX||w(452)!=3||w(456)!=1||w(460)>1||w(476)!=1||
+            raw[164]!=15||w(560)!=1||w(572)!=3||w(576)!=1||w(580)!=28||w(616)!=1||
+            (584..612).step_by(4).any(|i|w(i)!=0){return NOT_IMPL;}
+        let mut element=[0u8;32];
+        if !mem.copy_in(q(552),&mut element){return POINTER;}
+        let ew=|i:usize|u32::from_le_bytes(element[i..i+4].try_into().unwrap());
+        if ew(8)!=0||ew(12)!=2||[16,20,24,28].into_iter().any(|i|ew(i)!=0){return NOT_IMPL;}
+        let mut name=[0u8;9];
+        if !mem.copy_in(u64::from_le_bytes(element[..8].try_into().unwrap()),&mut name){return POINTER;}
+        if &name!=b"POSITION\0"{return NOT_IMPL;}
+        self.install_dxil_pipeline(mem,[q(8),q(16),q(24),q(32)],self.root_generation,iid,out)
+    }
+    fn install_dxil_pipeline(&mut self,mem:&mut impl ResourceMemory,shaders:[u64;4],root:u64,iid:u64,out:u64)->u64{
+        let [va,vl,pa,pl]=shaders;
         if va==0||pa==0||!(1..=MAX_SHADER as u64).contains(&vl)||!(1..=MAX_SHADER as u64).contains(&pl){return INVALID;}
         let mut vertex=[0;MAX_SHADER];let mut pixel=[0;MAX_SHADER];
         let (v,p)=(&mut vertex[..vl as usize],&mut pixel[..pl as usize]);
@@ -47,14 +80,14 @@ impl Objects{
         let Ok(program)=Pipeline::compile(v,p)else{return INVALID;};
         let Some(g)=self.pipeline_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,9,iid,out);
-        if status==OK{self.dxil_pipeline=Some(program);self.pipeline_generation=g;}
+        if status==OK{self.dxil_pipeline=Some(program);self.pipeline_generation=g;self.pipeline_root=root;}
         status
     }
     pub(super) fn record_dxil_guest_draw(&mut self,mem:&mut impl ResourceMemory,target:u64,positions:u64,pso:u64,reserved:u64)->u64{
         if !self.recordable()||reserved!=0||self.live(pso)!=Some(9){return self.bind_error();}
         let Some(target)=self.resource(target)else{return self.bind_error();};
         let pipeline=self.pipeline_generation;
-        if !self.dxil_draw_valid(target,pipeline){return self.bind_error();}
+        if self.pipeline_root!=0||!self.dxil_draw_valid(target,pipeline){return self.bind_error();}
         if self.work[..self.count].iter().filter(|w|matches!(w,Work::Dxil{..}|Work::DxilBuffer{..})).count()>=DRAW_LIMIT{return self.bind_error();}
         let mut raw=[0u8;48];
         if !mem.copy_in(positions,&mut raw){return self.bind_error();}
