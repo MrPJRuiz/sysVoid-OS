@@ -52,7 +52,7 @@ fn raster(scratch:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Re
         }){
             let rgba=pipeline.pixel.run([x as f32+0.5,y as f32+0.5,z,1.0]).map_err(|_|Error::Invalid)?
                 .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
-            scratch[y*SIDE+x]=u32::from_le_bytes(rgba);
+            scratch[y*SIDE+x]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],0]);
         }
     }}
     Ok(())
@@ -64,7 +64,7 @@ pub fn qualification(vs:&[u8],ps:&[u8])->Result<()>{
     if Pipeline::compile(ps,vs).is_ok(){return Err(Error::Invalid);}
     let mut d=Device::new(23)?;let target=d.allocate(State::RenderTarget)?;
     let positions=[[-1.0,1.0,0.25,1.0],[0.0,1.0,0.25,1.0],[-1.0,0.0,0.25,1.0]];
-    let clear=0xff201008;
+    let clear=0x201008;
     d.submit(1,&[Command::Clear{target,color:clear}])?;
     let before=d.resources[d.index(target)?].pixels;
     let mut invalid=positions;invalid[1][3]=2.0;
@@ -75,7 +75,7 @@ pub fn qualification(vs:&[u8],ps:&[u8])->Result<()>{
     let image=d.present(target)?;
     for y in 0..SIDE{for x in 0..SIDE{
         let expected=if x+y<=15{
-            u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},64,255])
+            u32::from_le_bytes([if y==0{128}else{255},if x==0{128}else{255},64,0])
         }else{clear};
         if image[y*SIDE+x]!=expected{return Err(Error::Invalid);}
     }}
