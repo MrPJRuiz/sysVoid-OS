@@ -41,3 +41,24 @@ signature references. No ABI layout, SSA operands, control flow, or executable
 shader semantics are validated by this layer.
 
 Next: qualified value-ID resolution and a small typed arithmetic subset.
+
+## Restricted scalar LLVM arithmetic evaluator (staging)
+
+Main advanced to `da58341` after all 77 steps in run 227 passed. Type and
+signature resolution passed the eleven-step focused gate in run 232;
+full regression remains pending.
+
+This milestone adds a deliberately restricted offline CPU evaluator for
+one nonvariadic, attribute-free, straight-line LLVM integer function.
+It resolves backward relative value IDs, bounds argument and instruction
+counts, and evaluates wrapping add/subtract/multiply and bitwise AND/OR/XOR
+on homogeneous i8/i16/i32/i64 values. Globals, constants, calls, memory,
+branches, unsupported records and arithmetic flags are refused. There is
+no JIT or native machine-code execution. The evaluator is not connected to
+D3D12 pipeline creation or a GPU. It is not general LLVM/DXIL validation.
+
+CI compiles an original hand-written LLVM IR fixture and tests the offline
+inspector's explicit `--eval-integer` mode against known normal and wrapping
+results, invalid argument widths, and an unsupported floating-point input.
+Hosted qualification is pending. Next: validate constants and extend typed
+scalar arithmetic only after these checks pass.
