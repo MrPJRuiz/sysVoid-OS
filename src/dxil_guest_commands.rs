@@ -63,6 +63,14 @@ impl Objects{
         let b=self.buffers[view.resource.slot];
         !b.texture&&b.heap==2&&view.offset%4==0&&view.offset.checked_add(view.len).is_some_and(|end|end<=b.size)
     }
+    pub(super) fn dxil_cbv_valid(&self,cbv:Option<View>,target:Resource)->bool{
+        let Some(p)=self.dxil_pipeline.as_ref()else{return false;};
+        if p.needs_cbv()!=cbv.is_some(){return false;}
+        let Some(v)=cbv else{return true;};
+        if !self.current(v.resource)||v.resource.slot==target.slot||v.offset%256!=0||v.len!=256{return false;}
+        let b=self.buffers[v.resource.slot];
+        !b.texture&&b.heap==2&&v.offset.checked_add(v.len).is_some_and(|end|end<=b.size)
+    }
     pub(super) fn record_dxil_bound_draw(&mut self,args:[u64;4])->u64{
         let (Some(target),Some(view))=(self.target,self.dxil_vertex_view)else{return self.bind_error();};
         if !self.recordable()||self.topology!=4||args!=[3,1,0,0]||self.depth_bound.is_some()||
@@ -71,11 +79,15 @@ impl Objects{
         let view=View{len:48,..view};
         if !self.dxil_view_valid(view,target){return self.bind_error();}
         if self.work[..self.count].iter().filter(|w|matches!(w,Work::Dxil{..}|Work::DxilBuffer{..})).count()>=DRAW_LIMIT{return self.bind_error();}
-        self.record(Work::DxilBuffer{target,pipeline:self.pipeline_bound,view,viewport:self.viewport,scissor:self.scissor})
+        let cbv=if self.dxil_pipeline.as_ref().is_some_and(|p|p.needs_cbv()){
+            let Binding::Cbv(v)=self.binding.bindings[0]else{return self.bind_error();};Some(v)
+        }else{None};
+        if !self.dxil_cbv_valid(cbv,target){return self.bind_error();}
+        self.record(Work::DxilBuffer{target,pipeline:self.pipeline_bound,view,cbv,viewport:self.viewport,scissor:self.scissor})
     }
     pub(super) fn dxil_draw_valid(&self,target:Resource,pipeline:u64)->bool{
         if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.dxil_pipeline.is_none()||!self.current(target){return false;}
-        if self.pipeline_root!=0&&(self.refs[8]==0||self.root_generation!=self.pipeline_root||self.root.is_none_or(|r|r.count!=0)){return false;}
+        if self.pipeline_root!=0&&(self.refs[8]==0||self.root_generation!=self.pipeline_root||self.root.is_none_or(|r|if self.dxil_pipeline.as_ref().is_some_and(|p|p.needs_cbv()){r.count!=1||r.kinds!=[1,0,0,0]}else{r.count!=0})){return false;}
         let b=self.buffers[target.slot];
         b.texture&&b.rt_allowed&&b.width==32&&b.height==32&&b.format==28&&b.size==4096&&b.heap==1&&b.mapped==0&&b.maps==0
     }
@@ -102,7 +114,7 @@ impl Objects{
         if !mem.copy_in(descriptor,&mut raw){return POINTER;}
         let w=|i:usize|u32::from_le_bytes(raw[i..i+4].try_into().unwrap());
         let q=|i:usize|u64::from_le_bytes(raw[i..i+8].try_into().unwrap());
-        if self.live(q(0))!=Some(8)||self.root.is_none_or(|r|r.count!=0){return INVALID;}
+        if self.live(q(0))!=Some(8)||self.root.is_none_or(|r|!(r.count==0||r.count==1&&r.kinds==[1,0,0,0])){return INVALID;}
         if [40,48,56,64,72,80,88,104,632,640].into_iter().any(|i|q(i)!=0)||
             [96,112,116,120,124,128,132,464,468,472,480,484,488,492,496,508,568,612,620,624,648].into_iter().any(|i|w(i)!=0)||
             w(448)!=u32::MAX||w(452)!=3||w(456)!=1||w(460)>1||w(476)!=1||
@@ -131,7 +143,8 @@ impl Objects{
             if !input.name.eq_ignore_ascii_case("POSITION")||input.index!=0||input.system!=0||
                 input.component!=3||input.mask!=15||input.register!=0{return INVALID;}
         }
-        let Ok(program)=Pipeline::compile(v,p)else{return INVALID;};
+        let resource=root!=0&&self.root.is_some_and(|r|r.count==1);
+        let Ok(program)=(if resource{Pipeline::compile_cbv(v,p)}else{Pipeline::compile(v,p)})else{return INVALID;};
         let Some(g)=self.pipeline_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,9,iid,out);
         if status==OK{self.dxil_pipeline=Some(program);self.pipeline_generation=g;self.pipeline_root=root;}
@@ -255,14 +268,14 @@ fn failure_case(vs:&[u8],ps:&[u8])->bool{
 }
 fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8],root:&[u8])->bool{
     if !m.descriptor(vs,ps){return false;}
-    if root.len()!=68{return false;}
+    if empty_root(root).is_none()&&single_cbv_root(root).is_none(){return false;}
     m.0[16..32].copy_from_slice(&ROOT);
     let device=d.address(0);
     m.0[ROOT_BLOB..ROOT_BLOB+root.len()].copy_from_slice(root);
     let args=[device,ROOT_BLOB as u64,root.len() as u64,16,104];
     // All meaningful header fields: reject an unknown version, nonempty
     // parameter/sampler declarations, bad offsets and incompatible flags.
-    for (at,value) in [(44usize,99u32),(48,1),(52,25),(56,1),(60,25),(64,0)]{
+    for (at,value) in [(44usize,99u32),(48,2),(52,25),(56,1),(60,25),(64,0)]{
         let prior:[u8;4]=m.0[ROOT_BLOB+at..ROOT_BLOB+at+4].try_into().unwrap();
         m.0[ROOT_BLOB+at..ROOT_BLOB+at+4].copy_from_slice(&value.to_le_bytes());
         let status=d.call(m,176,args);
@@ -417,9 +430,9 @@ pub(super) fn cbv_qualification(root10:&[u8],root11:&[u8])->bool{
         d.buffers[1]=Buffer{size:512,generation:2,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
         let Some(span)=d.storage.plan(1,512)else{return false;};d.storage.install(1,span);
         if d.binding_valid(d.binding)||d.call(&mut m,145,[list,0,d.va(1),0,0])!=OK||!d.binding_valid(d.binding){return false;}
-        // No resource-bearing pipeline can enter the resource-free evaluator.
+        // Incomplete pipeline descriptors still cannot create a pipeline.
         m.0[16..32].copy_from_slice(&PSO);m.put(DESC,d.address(8));
-        if d.call(&mut m,175,[device,DESC as u64,16,OUT as u64,0])!=INVALID||d.refs[9]!=0{return false;}
+        if d.call(&mut m,175,[device,DESC as u64,16,OUT as u64,0])!=NOT_IMPL||d.refs[9]!=0{return false;}
         if d.call(&mut m,145,[list,0,d.va(1)+1,0,0])==OK{return false;}
     }
     true
