@@ -1,6 +1,7 @@
 #![no_std]
 use core::arch::global_asm;
 global_asm!(concat!(r#"
+.set cbv_mode, "#, env!("SYSVOID_DXIL_CBV_MODE"), r#"
 .text
 .globl sysvoid_d3ddxil_entry
 sysvoid_d3ddxil_entry:
@@ -272,6 +273,15 @@ record:
     mov rdx,[rsp+184]
     mov rax,[r13]
     call qword ptr [rax+240]
+.if cbv_mode
+    // Bind the second 256-byte window of the same upload allocation.
+    mov rcx,r13
+    xor edx,edx
+    mov r8,[rsp+400]
+    add r8,256
+    mov rax,[r13]
+    call qword ptr [rax+304]
+.endif
     mov rcx,r13
     mov rdx,r15
     mov rax,[r13]
@@ -304,6 +314,34 @@ record:
     mov qword ptr [rsp+32],0
     mov rax,[r13]
     call qword ptr [rax+96]
+.if cbv_mode
+    // Rebind after DrawInstanced. The recorded draw must retain offset 256,
+    // not the new offset zero (which contains vertex data).
+    mov rcx,r13
+    xor edx,edx
+    mov r8,[rsp+400]
+    mov rax,[r13]
+    call qword ptr [rax+304]
+    // Change CBV contents after recording, then keep the mapping live until
+    // submission so the queue must consume the latest actual user bytes.
+    mov rcx,[rsp+368]
+    xor edx,edx
+    xor r8d,r8d
+    lea r9,[rsp+392]
+    mov rax,[rcx]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rax,[rsp+392]
+    mov dword ptr [rax+256],0x3e800000
+    mov dword ptr [rax+260],0x3f000000
+    mov dword ptr [rax+264],0x40000000
+    mov dword ptr [rax+268],0x3f000000
+    cmp dword ptr [rsp+180],0
+    je cbv_updated
+    mov dword ptr [rax+268],0x3e800000
+cbv_updated:
+.endif
     // The vertex-buffer descriptor must be captured by value.
     mov qword ptr [rsp+400],-1
     mov qword ptr [rsp+408],-1
@@ -433,6 +471,32 @@ pixel:
     lea edx,[rdi+rcx]
     cmp edx,15
     jae check
+.if cbv_mode
+    // Independent integer oracle: p * (.25,.5,2,.5 or .25).
+    // Round pixel centers to RGBA8 without using shader arithmetic.
+    lea eax,[rcx*2+1]
+    imul eax,eax,255
+    add eax,4
+    shr eax,3
+    mov r8d,255
+    cmp eax,r8d
+    cmova eax,r8d
+    lea edx,[rdi*2+1]
+    imul edx,edx,255
+    add edx,2
+    shr edx,2
+    cmp edx,r8d
+    cmova edx,r8d
+    shl edx,8
+    or eax,edx
+    cmp dword ptr [rsp+180],0
+    jne cbv_odd
+    or eax,0x80800000
+    jmp check
+cbv_odd:
+    or eax,0x40ff0000
+    jmp check
+.else
     mov eax,0xff40ffff
     test edi,edi
     jne green
@@ -446,6 +510,7 @@ blue:
     cmp dword ptr [rsp+180],0
     je check
     xor eax,0x00c00000
+.endif
 check:
     mov rdx,[rsp+440]
     cmp [rdx+rcx*4],eax
@@ -470,6 +535,13 @@ padding:
     lea r8,[rip+empty_range]
     mov rax,[rcx]
     call qword ptr [rax+72]
+.if cbv_mode
+    mov rcx,[rsp+368]
+    xor edx,edx
+    xor r8d,r8d
+    mov rax,[rcx]
+    call qword ptr [rax+72]
+.endif
     mov rcx,r15
     mov rax,[r15]
     call qword ptr [rax+16]
