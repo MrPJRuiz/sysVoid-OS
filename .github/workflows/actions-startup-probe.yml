@@ -1,0 +1,13 @@
+name: Actions startup probe
+on:
+  push:
+    branches: [diagnostics/actions-startup]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  startup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Confirm runner startup
+        run: echo 'PASS runner startup'
