@@ -32,6 +32,10 @@ const COMMANDS:usize=16;
 const VA_BASE:u64=0x100000000000;
 const CPU_BASE:u64=0x200000000000;
 const MAX_GENERATION:u64=0xffff_ffff;
+pub const RESOURCE_SLOTS:usize=3;
+const RESOURCE_OBJECTS:[usize;RESOURCE_SLOTS]=[5,7,12];
+const OBJECT_SLOTS:usize=13;
+const DEPTH_SLOT:usize=usize::MAX;
 #[derive(Clone,Copy)]
 struct Buffer{bytes:[u8;4096],size:usize,generation:u64,texture:bool,state:u32,heap:u32,mapped:u64,maps:u32}
 impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0,texture:false,state:COMMON,heap:1,mapped:0,maps:0};}
@@ -216,9 +220,9 @@ pub trait ResourceMemory:UserMemory{
     fn map_resource(&mut self,_slot:usize,_initial:&[u8])->Option<u64>{None}
     fn unmap_resource(&mut self,_address:u64)->bool{false}
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;OBJECT_SLOTS],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;RESOURCE_SLOTS],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;OBJECT_SLOTS],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;RESOURCE_SLOTS],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -235,12 +239,12 @@ impl Objects{
     pub fn clear(&mut self,mem:&mut impl ResourceMemory)->bool{
         if !self.release_maps(mem){return false;}*self=Self::new(self.device,self.fence);true
     }
-    pub fn empty(&self)->bool{self.refs==[0;12]}
+    pub fn empty(&self)->bool{self.refs==[0;OBJECT_SLOTS]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
     fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
-    fn live(&self,a:u64)->Option<usize>{(0..12).find(|&i|self.refs[i]>0&&self.address(i)==a)}
-    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,9=>id==PSO||id==CHILD||id==PAGEABLE,10=>id==RESOURCE||id==CHILD||id==PAGEABLE,11=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
+    fn live(&self,a:u64)->Option<usize>{(0..OBJECT_SLOTS).find(|&i|self.refs[i]>0&&self.address(i)==a)}
+    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7|12=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,9=>id==PSO||id==CHILD||id==PAGEABLE,10=>id==RESOURCE||id==CHILD||id==PAGEABLE,11=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
     fn add(&mut self,mem:&mut impl UserMemory,i:usize,out:u64)->u64{
         let addr=self.address(i);
         if !mem.validate(addr,8,false)||mem.validate(addr,8,true){return INVALID;}
@@ -255,17 +259,23 @@ impl Objects{
         if self.refs[i]!=0||self.refs[0]==u32::MAX{return FAIL;}
         let status=self.add(mem,i,out);if status==OK{self.refs[0]+=1;}status
     }
-    fn slot(i:usize)->Option<usize>{match i{5=>Some(0),7=>Some(1),_=>None}}
+    fn slot(i:usize)->Option<usize>{RESOURCE_OBJECTS.iter().position(|&object|object==i)}
+    // Return distinct validated slots without assuming either is slot zero.
+    fn pair(buffers:&mut [Buffer;RESOURCE_SLOTS],dst:usize,src:usize)->Option<(&mut Buffer,&Buffer)>{
+        if dst==src||dst>=RESOURCE_SLOTS||src>=RESOURCE_SLOTS{return None;}
+        if dst<src{let (a,b)=buffers.split_at_mut(src);Some((&mut a[dst],&b[0]))}
+        else{let (a,b)=buffers.split_at_mut(dst);Some((&mut b[0],&a[src]))}
+    }
     fn resource(&self,address:u64)->Option<Resource>{
         let slot=Self::slot(self.live(address)?)?;
         Some(Resource{slot,generation:self.buffers[slot].generation})
     }
     fn current(&self,r:Resource)->bool{
-        self.refs[if r.slot==0{5}else{7}]!=0&&self.buffers[r.slot].generation==r.generation
+        RESOURCE_OBJECTS.get(r.slot).is_some_and(|&i|self.refs[i]!=0&&self.buffers[r.slot].generation==r.generation)
     }
     // These are task-local synthetic tokens, not CPU pointers or GPU mappings.
     fn va(&self,slot:usize)->u64{
-        VA_BASE+self.buffers[slot].generation*0x2000+slot as u64*0x1000
+        VA_BASE+self.buffers[slot].generation*0x4000+slot as u64*0x1000
     }
     fn resolve_va(&self,address:u64,len:usize)->Option<View>{
         if address%256!=0||len==0||len%256!=0{return None;}
@@ -273,7 +283,7 @@ impl Objects{
     }
     fn resolve_range(&self,address:u64,len:usize)->Option<View>{
         if len==0{return None;}
-        for slot in 0..2{
+        for slot in 0..RESOURCE_SLOTS{
             let r=Resource{slot,generation:self.buffers[slot].generation};
             if !self.current(r)||self.buffers[slot].texture{continue;}
             if let Some(offset)=address.checked_sub(self.va(slot)){
@@ -370,7 +380,7 @@ impl Objects{
     fn execute_work(&mut self)->bool{
         // Buffer states decay to COMMON at each synchronous submission boundary.
         // Preflight the complete list, including live generations, before writing bytes.
-        let mut states=core::array::from_fn::<u32,2,_>(|i|if self.buffers[i].texture||self.buffers[i].heap!=1{self.buffers[i].state}else{COMMON});
+        let mut states=core::array::from_fn::<u32,RESOURCE_SLOTS,_>(|i|if self.buffers[i].texture||self.buffers[i].heap!=1{self.buffers[i].state}else{COMMON});
         let stencil_policy=self.stencil_policy();
         let mut depth_state=self.depth_state;let mut initialized=self.depth_initialized;let mut stencil_initialized=self.stencil_initialized;
         for &w in &self.work[..self.count]{match w{
@@ -406,7 +416,7 @@ impl Objects{
                 for b in state.bindings{if let Binding::Cbv(v)=b{if states[v.resource.slot]==COPY_DEST{return false;}}}
             }
             Work::Barrier{resource:r,before,after}=>{
-                if r.slot==2{if !self.depth_live(r.generation)||depth_state!=before||!matches!(after,COMMON|DEPTH_WRITE){return false;}depth_state=after;continue;}
+                if r.slot==DEPTH_SLOT{if !self.depth_live(r.generation)||depth_state!=before||!matches!(after,COMMON|DEPTH_WRITE){return false;}depth_state=after;continue;}
                 if before==DEPTH_WRITE||after==DEPTH_WRITE||!self.current(r)||states[r.slot]!=before||(!self.buffers[r.slot].texture&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
                 if self.buffers[r.slot].heap!=1&&before!=after{return false;}
                 if self.buffers[r.slot].texture&&(before==GENERIC_READ||after==GENERIC_READ){return false;}
@@ -445,8 +455,7 @@ impl Objects{
                     count=raw.len()/2;
                     for (i,pair) in raw.chunks_exact(2).enumerate(){ids[i]=u16::from_le_bytes(pair.try_into().unwrap())as usize;}
                 }
-                let (a,b)=staged.split_at_mut(1);
-                let (output,source)=if target.slot==0{(&mut a[0],&b[0])}else{(&mut b[0],&a[0])};
+                let Some((output,source))=Self::pair(&mut staged,target.slot,v.resource.slot)else{return false;};
                 let input=&source.bytes[v.offset..v.offset+v.len];
                 if ids[..count].iter().any(|&i|i>=input.len()/4){return false;}
                 for triangle in ids[..count].chunks_exact(3){
@@ -491,8 +500,7 @@ impl Objects{
                 }
             }
             if let Work::BufferTextureCopy{dst,src,region,x,y}=w{
-                let (a,b)=staged.split_at_mut(1);
-                let (target,source)=if dst.resource.slot==0{(&mut a[0],&b[0])}else{(&mut b[0],&a[0])};
+                let Some((target,source))=Self::pair(&mut staged,dst.resource.slot,src.resource.slot)else{return false;};
                 let width=usize::from(region.right-region.left)*4;
                 for row in 0..usize::from(region.bottom-region.top){
                     let from=src.offset+(usize::from(region.top)+row)*src.pitch+usize::from(region.left)*4;
@@ -500,9 +508,8 @@ impl Objects{
                     target.bytes[to..to+width].copy_from_slice(&source.bytes[from..from+width]);
                 }
             }
-            if let Work::TextureCopy{dst,src:_,region,x,y}=w{
-                let (a,b)=staged.split_at_mut(1);
-                let (target,source)=if dst.slot==0{(&mut a[0],&b[0])}else{(&mut b[0],&a[0])};
+            if let Work::TextureCopy{dst,src,region,x,y}=w{
+                let Some((target,source))=Self::pair(&mut staged,dst.slot,src.slot)else{return false;};
                 let width=usize::from(region.right-region.left)*4;
                 for row in 0..usize::from(region.bottom-region.top){
                     let from=((usize::from(region.top)+row)*32+usize::from(region.left))*4;
@@ -511,12 +518,11 @@ impl Objects{
                 }
             }
             if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
-                let (a,b)=staged.split_at_mut(1);
-                let (target,source)=if dst.slot==0{(&mut a[0],&b[0])}else{(&mut b[0],&a[0])};
+                let Some((target,source))=Self::pair(&mut staged,dst.slot,src.slot)else{return false;};
                 target.bytes[dst_offset..dst_offset+len].copy_from_slice(&source.bytes[src_offset..src_offset+len]);
             }
         }
-        for i in 0..2{if staged[i].texture{staged[i].state=states[i];}}
+        for i in 0..RESOURCE_SLOTS{if staged[i].texture{staged[i].state=states[i];}}
         self.buffers=staged;self.depth=staged_depth;self.depth_state=depth_state;self.depth_initialized=initialized;self.stencil=staged_stencil;self.stencil_initialized=stencil_initialized;true
     }
     pub fn release_maps(&mut self,mem:&mut impl ResourceMemory)->bool{
@@ -696,7 +702,7 @@ impl Objects{
                     // 32x32, single mip/array/sample, RGBA8_UNORM, UNKNOWN layout, ALLOW_RENDER_TARGET.
                     if wide(16)!=32||word(24)!=32||word(32)!=28||word(44)!=0||word(48)!=1{return INVALID;}
                 }else if word(0)!=1||!(1..=4096).contains(&n)||word(24)!=1||word(32)!=0||word(44)!=1||word(48)!=0{return INVALID;}
-                let Some(index)=[5,7].into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
+                let Some(index)=RESOURCE_OBJECTS.into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
                 let slot=Self::slot(index).unwrap();
                 let Some(generation)=self.buffers[slot].generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,index,d,e);
@@ -756,7 +762,7 @@ impl Objects{
                 for (j,rec) in raw[..32*n].chunks_exact(32).enumerate(){
                     let word=|p:usize|u32::from_le_bytes(rec[p..p+4].try_into().unwrap());
                     let addr=u64::from_le_bytes(rec[8..16].try_into().unwrap());
-                    let resource=if self.live(addr)==Some(10){Resource{slot:2,generation:self.depth_generation}}else if let Some(r)=self.resource(addr){r}else{self.poisoned=true;return INVALID;};
+                    let resource=if self.live(addr)==Some(10){Resource{slot:DEPTH_SLOT,generation:self.depth_generation}}else if let Some(r)=self.resource(addr){r}else{self.poisoned=true;return INVALID;};
                     let before=word(20);let after=word(24);
                     if word(0)!=0||word(4)!=0||!matches!(word(16),0|u32::MAX)||before==after||!Self::valid_state(before)||!Self::valid_state(after){
                         self.poisoned=true;return INVALID;
@@ -1092,11 +1098,11 @@ mod tests{
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
     }
-    struct MappedMemory{base:M,pages:[[u8;4096];2],active:[bool;2]}
+    struct MappedMemory{base:M,pages:[[u8;4096];RESOURCE_SLOTS],active:[bool;RESOURCE_SLOTS]}
     impl MappedMemory{
-        fn new()->Self{Self{base:M([0;512]),pages:[[0;4096];2],active:[false;2]}}
+        fn new()->Self{Self{base:M([0;512]),pages:[[0;4096];RESOURCE_SLOTS],active:[false;RESOURCE_SLOTS]}}
         fn span(&self,a:u64,n:usize)->Option<(usize,usize)>{
-            (0..2).find_map(|slot|{let base=4096+slot as u64*8192;
+            (0..RESOURCE_SLOTS).find_map(|slot|{let base=4096+slot as u64*8192;
                 (self.active[slot]&&a>=base&&a.checked_add(n as u64).is_some_and(|e|e<=base+4096)).then_some((slot,a.wrapping_sub(base)as usize))})
         }
     }
@@ -1111,11 +1117,11 @@ mod tests{
     }
     impl ResourceMemory for MappedMemory{
         fn map_resource(&mut self,s:usize,initial:&[u8])->Option<u64>{
-            if s>=2||self.active[s]||initial.len()>4096{return None;}
+            if s>=RESOURCE_SLOTS||self.active[s]||initial.len()>4096{return None;}
             self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;Some(4096+s as u64*8192)
         }
         fn unmap_resource(&mut self,a:u64)->bool{
-            let Some(s)=(0..2).find(|&s|a==4096+s as u64*8192&&self.active[s])else{return false;};
+            let Some(s)=(0..RESOURCE_SLOTS).find(|&s|a==4096+s as u64*8192&&self.active[s])else{return false;};
             self.active[s]=false;self.pages[s].fill(0);true
         }
     }
@@ -1179,7 +1185,7 @@ mod tests{
         assert_eq!(d.record(Work::Copy{dst:d.resource(104).unwrap(),src:d.resource(88).unwrap(),dst_offset:0,src_offset:0,len:4}),OK);
         assert_eq!(d.record(Work::Barrier{resource:d.resource(88).unwrap(),before:GENERIC_READ,after:COMMON}),OK);
         d.open=false;assert_eq!(d.call(&mut m,125,[64,1,400,0,0]),REMOVED);assert_eq!(m.pages[1],prior);assert_eq!(&m.pages[0][..4],&0x98765432u32.to_le_bytes());
-        assert!(d.release_maps(&mut m));assert_eq!(m.active,[false,false]);
+        assert!(d.release_maps(&mut m));assert_eq!(m.active,[false;RESOURCE_SLOTS]);
     }
     #[test]fn mapped_upload_texture_readback_with_cpu_heap_states(){
         let mut d=Objects::new(48,56);d.refs[0]=1;let mut m=MappedMemory::new();
@@ -1212,8 +1218,8 @@ mod tests{
         assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);assert!(m.pages[0].iter().all(|&b|b==0));
         let mut other=Objects::new(48,56);other.refs[0]=1;let mut peer=MappedMemory::new();assert_eq!(create_heap_buffer(&mut other,&mut peer,2,GENERIC_READ),OK);
         assert_eq!(other.call(&mut peer,168,[88,0,0,128,0]),OK);assert!(peer.copy_out(4096,&[55;256]));assert!(m.pages[0].iter().all(|&b|b==0));
-        assert!(other.clear(&mut peer));assert!(other.empty());assert_eq!(peer.active,[false,false]);
-        assert!(m.active[0]);assert!(d.clear(&mut m));assert!(d.empty());assert_eq!(m.active,[false,false]);
+        assert!(other.clear(&mut peer));assert!(other.empty());assert_eq!(peer.active,[false;RESOURCE_SLOTS]);
+        assert!(m.active[0]);assert!(d.clear(&mut m));assert!(d.empty());assert_eq!(m.active,[false;RESOURCE_SLOTS]);
     }
     fn query_description(m:&mut M,width:u32,height:u32){
         m.0[256..312].fill(0);
@@ -1810,7 +1816,7 @@ mod tests{
     }
     fn indexed_blend_fixture()->Objects{
         let mut d=Objects::new(48,56);
-        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0];d.open=true;
+        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0];d.open=true;
         d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=4;d.blend_mask=3;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
@@ -1864,7 +1870,7 @@ mod tests{
     }
     #[test]fn blend_factors_masks_snapshots_and_rollback(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=4;d.blend_mask=3;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=4;d.blend_mask=3;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -1891,7 +1897,7 @@ mod tests{
     }
     #[test]fn stencil_replace_equal_and_rollback(){
         let mut d=Objects::new(48,56);
-        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -1919,7 +1925,7 @@ mod tests{
     }
     #[test]fn persistent_depth_and_scissor_rollback(){
         let mut d=Objects::new(48,56);
-        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -1943,7 +1949,7 @@ mod tests{
     #[test]fn viewport_scissor_snapshot_and_clipped_pixels(){
         let mut d=Objects::new(48,56);
         let mut m=M([0;512]);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -1965,7 +1971,7 @@ mod tests{
     }
     #[test]fn texture_clear_draw_and_state_rollback(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,..Buffer::EMPTY};
@@ -1982,7 +1988,7 @@ mod tests{
     }
     #[test]fn indexed_draw_uses_indices_and_rejects_invalid_index(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
@@ -1999,7 +2005,7 @@ mod tests{
     }
     #[test]fn draw_transaction_rasterizes_and_rolls_back(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
@@ -2017,7 +2023,7 @@ mod tests{
     }
     #[test]fn root_binding_snapshot_and_lifetime(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
-        d.refs=[3,0,0,0,1,1,0,0,1,0,0,0];d.open=true;d.root_generation=1;
+        d.refs=[3,0,0,0,1,1,0,0,1,0,0,0,0];d.open=true;d.root_generation=1;
         let raw=*b"SVROOT01\x02\x01\x02\0\0\0\0\0";
         d.root=RootLayout::parse(raw);assert!(d.root.is_some());
         let mut bad=raw;bad[10]=3;assert!(RootLayout::parse(bad).is_none());
@@ -2035,7 +2041,7 @@ mod tests{
     #[test]fn descriptor_generation_bounds_and_live_views(){
         let mut d=Objects::new(48,56);
         let mut m=M([0;512]);
-        d.refs=[3,0,0,0,0,1,1,0,0,0,0,0];
+        d.refs=[3,0,0,0,0,1,1,0,0,0,0,0,0];
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.descriptors=4;d.heap_generation=1;
         let va=d.call(&mut m,138,[88,0,0,0,0]);
@@ -2057,7 +2063,7 @@ mod tests{
     }
     #[test]fn command_transactions_and_stale_generations(){
         let mut d=Objects::new(48,56);
-        d.refs=[1,0,1,1,1,1,0,1,0,0,0,0];d.open=true;d.list_epoch=1;
+        d.refs=[1,0,1,1,1,1,0,1,0,0,0,0,0];d.open=true;d.list_epoch=1;
         d.buffers[0]=Buffer{size:64,generation:1,..Buffer::EMPTY};d.buffers[1]=Buffer{size:64,generation:1,..Buffer::EMPTY};
         d.buffers[0].bytes[..4].copy_from_slice(b"test");
         let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();
