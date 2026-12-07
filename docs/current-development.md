@@ -1,28 +1,28 @@
 # Current development handoff
 
-Main is now `eb117cb`, fully qualified by run 216 (74 steps).
-Continue on `dev/win32-d3d12-128-textures-staging`, based on `601991f`.
+Main is `eb117cb` (fully qualified run 216). The corrected 128-texel branch
+at `5b8ca48` passed all ten focused steps in run 220 (47829209009);
+full regression qualification remains required. Continue shader work on
+`dev/win32-d3d12-dxil-container-staging`.
 
-## 128-texel copy-only dimensions (staging)
+## DirectX shader container inspection (staging)
 
-The 32 KiB eight-page resource milestone passed focused native QEMU run 217
-(47827327019). Full regression qualification is still required.
+An independent, allocation-free Rust parser recognizes DXBC envelopes,
+DXIL shader model 6 headers, and legacy shader-model 4/5 token containers.
+It rejects malformed lengths, offset tables, overlapping/duplicate parts,
+and out-of-range DXIL bitcode. The inspection budget is 1 MiB and 32 parts;
+unknown ancillary parts are reported rather than interpreted. The parser
+neither authenticates container hashes nor validates LLVM instructions,
+metadata, signatures, or GPU executable semantics. Synthetic structural
+fixtures are not compiler-generated executable shaders. Standard shader
+execution and public pipeline creation remain unsupported.
 
-Copy-only dimensions now range independently from 1 to 128, subject to the
-32 KiB tight resource size budget. RGBA8/BGRA8 support up to 128x64 or 64x128;
-RG8 and R8 support 128x128. Public GetCopyableFootprints rounds row bytes up
-to a 256-byte multiple, allowing 512-byte row pitches for wider four-byte
-formats. The final row excludes trailing padding; a placed footprint must
-fit the actual destination buffer. Rendering and depth remain 32x32.
-Hosted tests verify full eight-page transfers, a 65-texel width with row
-padding, exact queried pitches and bounds. Native PE clients exercise 13
-texture cases and compare every readback byte. Qualification pending.
+Reference format: https://github.com/microsoft/DirectXShaderCompiler/blob/main/include/dxc/DxilContainer/DxilContainer.h
+and https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst .
+Build the offline inspector with `rustc --edition=2024 scripts/shader_inspect.rs -o shader-inspect`,
+then run `./shader-inspect FILE`. Native graphics gates require a successful
+structural probe and malformed-range refusal; hosted tests include truncation,
+corruption, legacy token recognition and part ordering. Qualification pending.
 
-Focused native jobs for runs 217 and 218 passed. The full jobs failed in
-the standalone hosted D3D12 harness with an explicit Rust test-thread stack
-overflow, not a reported graphics assertion or native QEMU fault. The
-workflow now uses an 8 MiB hosted test-thread stack for the same unoptimized
-regressions and runs that harness in both qualification jobs. No test is
-skipped or marked successful manually. Production stack sizing is unchanged.
-
-Next: qualify 128-texel copies and investigate standard shader bytecode validation.
+Next: compiler-produced shader fixtures, bounded LLVM bitstream decoding,
+semantic and signature validation, then a qualified execution subset.
