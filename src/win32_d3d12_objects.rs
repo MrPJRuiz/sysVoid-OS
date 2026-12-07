@@ -39,8 +39,8 @@ const RESOURCE_OBJECTS:[usize;RESOURCE_SLOTS]=[5,7,12];
 const OBJECT_SLOTS:usize=13;
 const DEPTH_SLOT:usize=usize::MAX;
 #[derive(Clone,Copy)]
-struct Buffer{bytes:[u8;BUFFER_CAPACITY],size:usize,generation:u64,texture:bool,state:u32,heap:u32,mapped:u64,maps:u32}
-impl Buffer{const EMPTY:Self=Self{bytes:[0;BUFFER_CAPACITY],size:0,generation:0,texture:false,state:COMMON,heap:1,mapped:0,maps:0};}
+struct Buffer{bytes:[u8;BUFFER_CAPACITY],size:usize,generation:u64,texture:bool,width:u8,height:u8,rt_allowed:bool,state:u32,heap:u32,mapped:u64,maps:u32}
+impl Buffer{const EMPTY:Self=Self{bytes:[0;BUFFER_CAPACITY],size:0,generation:0,texture:false,width:32,height:32,rt_allowed:true,state:COMMON,heap:1,mapped:0,maps:0};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -320,7 +320,7 @@ impl Objects{
     fn rtv(&self,h:u64)->Option<Resource>{
         if self.heap_kind!=2{return None;}
         let r=self.rtvs[self.descriptor_slot(h)?]?;
-        (self.current(r)&&self.buffers[r.slot].texture).then_some(r)
+        (self.current(r)&&self.buffers[r.slot].texture&&self.buffers[r.slot].rt_allowed).then_some(r)
     }
     fn depth_live(&self,g:u64)->bool{self.refs[10]!=0&&self.depth_generation==g}
     fn dsv_base(&self)->u64{DSV_BASE+self.dsv_generation*256}
@@ -345,18 +345,26 @@ impl Objects{
     }
     fn draw_valid(&self,binding:RootState,pipeline:u64,target:Resource)->bool{
         if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.pipeline_root!=binding.generation
-            ||!self.binding_valid(binding)||!self.current(target)||self.buffers[target.slot].size!=4096{return false;}
+            ||!self.binding_valid(binding)||!self.current(target)||self.buffers[target.slot].size!=4096
+            ||self.buffers[target.slot].texture&&!self.buffers[target.slot].rt_allowed{return false;}
         match (binding.bindings[0],binding.bindings[1]){
             (Binding::Cbv(v),Binding::Constant(rgb))=>v.resource.slot!=target.slot&&rgb<=0xffffff,
             _=>false
         }
+    }
+    fn texture_location(&self,r:Resource)->Option<CopyLocation>{
+        if !self.current(r){return None;}
+        let b=&self.buffers[r.slot];
+        if !b.texture{return None;}
+        let p=CopyLocation{resource:r,offset:0,pitch:usize::from(b.width)*4,width:b.width,height:b.height,buffer:false};
+        self.copy_location_valid(p).then_some(p)
     }
     fn copy_location(&self,mem:&impl UserMemory,address:u64)->Option<CopyLocation>{
         let mut raw=[0;48];if !mem.copy_in(address,&mut raw){return None;}
         let word=|at|u32::from_le_bytes(raw[at..at+4].try_into().unwrap());
         let r=self.resource(u64::from_le_bytes(raw[..8].try_into().ok()?))?;
         let location=match word(8){
-            0 if word(16)==0=>CopyLocation::texture(r),
+            0 if word(16)==0=>self.texture_location(r)?,
             1 if word(24)==28&&word(36)==1&&word(28)>0&&word(28)<=32&&word(32)>0&&word(32)<=32=>{
                 CopyLocation{resource:r,offset:usize::try_from(u64::from_le_bytes(raw[16..24].try_into().ok()?)).ok()?,
                     pitch:word(40)as usize,width:word(28)as u8,height:word(32)as u8,buffer:true}
@@ -372,7 +380,7 @@ impl Objects{
             !resource.texture&&p.width>0&&p.width<=32&&p.height>0&&p.height<=32
                 &&p.offset%512==0&&p.pitch>0&&p.pitch%256==0&&p.pitch>=usize::from(p.width)*4
                 &&p.pitch.checked_mul(usize::from(p.height-1)).and_then(|n|n.checked_add(usize::from(p.width)*4)).and_then(|n|p.offset.checked_add(n)).is_some_and(|end|end<=resource.size)
-        }else{resource.texture&&resource.size==4096&&p.offset==0&&p.pitch==128&&p.width==32&&p.height==32}
+        }else{resource.texture&&p.width>0&&p.width<=32&&p.height>0&&p.height<=32&&p.width==resource.width&&p.height==resource.height&&p.offset==0&&p.pitch==usize::from(p.width)*4&&resource.size==p.pitch*usize::from(p.height)}
     }
     fn buffer_texture_copy_valid(&self,dst:CopyLocation,src:CopyLocation,r:Region,x:u8,y:u8)->bool{
         self.copy_location_valid(dst)&&self.copy_location_valid(src)&&dst.resource.slot!=src.resource.slot
@@ -383,12 +391,12 @@ impl Objects{
             &&u32::from(y)+u32::from(r.bottom-r.top)<=u32::from(dst.height)
     }
     fn texture_copy_valid(&self,dst:Resource,src:Resource,region:Region,x:u8,y:u8)->bool{
-        self.current(dst)&&self.current(src)&&dst.slot!=src.slot
-            &&self.buffers[dst.slot].texture&&self.buffers[src.slot].texture
-            &&self.buffers[dst.slot].size==4096&&self.buffers[src.slot].size==4096
+        let (Some(dst_p),Some(src_p))=(self.texture_location(dst),self.texture_location(src))else{return false;};
+        dst.slot!=src.slot
             &&Region::checked(region.left.into(),region.top.into(),region.right.into(),region.bottom.into())==Some(region)
-            &&u32::from(x)+u32::from(region.right-region.left)<=32
-            &&u32::from(y)+u32::from(region.bottom-region.top)<=32
+            &&region.right<=src_p.width&&region.bottom<=src_p.height
+            &&u32::from(x)+u32::from(region.right-region.left)<=u32::from(dst_p.width)
+            &&u32::from(y)+u32::from(region.bottom-region.top)<=u32::from(dst_p.height)
     }
     fn recordable(&self)->bool{!self.removed&&self.open&&!self.poisoned}
     fn bind_error(&mut self)->u64{self.poisoned=true;INVALID}
@@ -412,7 +420,7 @@ impl Objects{
             }
             Work::ClearStencil{generation,..}|Work::ClearBoth{generation,..}=>{if !self.depth_live(generation)||depth_state!=DEPTH_WRITE||!self.stencil_enabled{return false;}stencil_initialized=true;if matches!(w,Work::ClearBoth{..}){initialized=true;}}
             Work::ClearDepth{generation,..}=>{if !self.depth_live(generation)||depth_state!=DEPTH_WRITE{return false;}initialized=true;}
-            Work::Clear{target,..}=>{if !self.current(target)||!self.buffers[target.slot].texture||states[target.slot]!=RENDER_TARGET{return false;}}
+            Work::Clear{target,..}=>{if !self.current(target)||!self.buffers[target.slot].texture||!self.buffers[target.slot].rt_allowed||states[target.slot]!=RENDER_TARGET{return false;}}
             Work::Draw{binding,pipeline,target,indices,vertices,depth,..}=>{
                 if !self.draw_valid(binding,pipeline,target)||states[target.slot]!=if self.buffers[target.slot].texture{RENDER_TARGET}else{COMMON}{return false;}
                 let Binding::Cbv(v)=binding.bindings[0]else{return false;};
@@ -433,7 +441,7 @@ impl Objects{
             }
             Work::Barrier{resource:r,before,after}=>{
                 if r.slot==DEPTH_SLOT{if !self.depth_live(r.generation)||depth_state!=before||!matches!(after,COMMON|DEPTH_WRITE){return false;}depth_state=after;continue;}
-                if before==DEPTH_WRITE||after==DEPTH_WRITE||!self.current(r)||states[r.slot]!=before||(!self.buffers[r.slot].texture&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
+                if before==DEPTH_WRITE||after==DEPTH_WRITE||!self.current(r)||states[r.slot]!=before||((!self.buffers[r.slot].texture||!self.buffers[r.slot].rt_allowed)&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
                 if self.buffers[r.slot].heap!=1&&before!=after{return false;}
                 if self.buffers[r.slot].texture&&(before==GENERIC_READ||after==GENERIC_READ){return false;}
                 states[r.slot]=after;
@@ -528,8 +536,8 @@ impl Objects{
                 let Some((target,source))=Self::pair(&mut staged,dst.slot,src.slot)else{return false;};
                 let width=usize::from(region.right-region.left)*4;
                 for row in 0..usize::from(region.bottom-region.top){
-                    let from=((usize::from(region.top)+row)*32+usize::from(region.left))*4;
-                    let to=((usize::from(y)+row)*32+usize::from(x))*4;
+                    let from=((usize::from(region.top)+row)*usize::from(source.width)+usize::from(region.left))*4;
+                    let to=((usize::from(y)+row)*usize::from(target.width)+usize::from(x))*4;
                     target.bytes[to..to+width].copy_from_slice(&source.bytes[from..from+width]);
                 }
             }
@@ -701,7 +709,7 @@ impl Objects{
                 let word=|p:usize|u32::from_le_bytes(desc[p..p+4].try_into().unwrap());
                 let wide=|p:usize|u64::from_le_bytes(desc[p..p+8].try_into().unwrap());
                 let texture=word(0)==3;
-                let n=if texture{4096}else{wide(16)};
+                let n=if texture{wide(16).checked_mul(u64::from(word(24))).and_then(|n|n.checked_mul(4)).unwrap_or(0)}else{wide(16)};
                 let heap=u32::from_le_bytes(h[..4].try_into().unwrap());
                 if !matches!(heap,1|2|3)||h[4..]!=[0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0]||flags!=0||clear!=0
                     ||state!=match heap{2=>GENERIC_READ,3=>COPY_DEST,_=>COMMON}||texture&&heap!=1
@@ -715,14 +723,16 @@ impl Objects{
                     return status;
                 }
                 if texture{
-                    // 32x32, single mip/array/sample, RGBA8_UNORM, UNKNOWN layout, ALLOW_RENDER_TARGET.
-                    if wide(16)!=32||word(24)!=32||word(32)!=28||word(44)!=0||word(48)!=1{return INVALID;}
+                    // Copy-only RGBA8 textures may have any dimensions 1..=32.
+                    // Render targets retain the qualified 32x32 raster contract.
+                    if !(1..=32).contains(&wide(16))||!(1..=32).contains(&word(24))||word(32)!=28||word(44)!=0||!matches!(word(48),0|1)
+                        ||word(48)==1&&(wide(16)!=32||word(24)!=32){return INVALID;}
                 }else if word(0)!=1||!(1..=BUFFER_CAPACITY as u64).contains(&n)||word(24)!=1||word(32)!=0||word(44)!=1||word(48)!=0{return INVALID;}
                 let Some(index)=RESOURCE_OBJECTS.into_iter().find(|&i|self.refs[i]==0)else{return FAIL;};
                 let slot=Self::slot(index).unwrap();
                 let Some(generation)=self.buffers[slot].generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,index,d,e);
-                if status==OK{self.buffers[slot]=Buffer{bytes:[0;BUFFER_CAPACITY],size:n as usize,generation,texture,state,heap,mapped:0,maps:0};}status
+                if status==OK{self.buffers[slot]=Buffer{bytes:[0;BUFFER_CAPACITY],size:n as usize,generation,texture,width:if texture{wide(16)as u8}else{0},height:if texture{word(24)as u8}else{0},rt_allowed:texture&&word(48)==1,state,heap,mapped:0,maps:0};}status
             }
             130 if i==0=>{
                 let mut desc=[0;16];
@@ -944,7 +954,7 @@ impl Objects{
                 if self.removed{return REMOVED;}
                 let Some(target)=self.resource(b)else{self.removed=true;return INVALID;};
                 let Some(slot)=self.descriptor_slot(d)else{self.removed=true;return INVALID;};
-                if self.heap_kind!=2||c!=0||!self.buffers[target.slot].texture{self.removed=true;return INVALID;}
+                if self.heap_kind!=2||c!=0||!self.buffers[target.slot].texture||!self.buffers[target.slot].rt_allowed{self.removed=true;return INVALID;}
                 self.rtvs[slot]=Some(target);OK
             }
             // OMSetRenderTargets: one handle, no depth/stencil view.
@@ -1161,7 +1171,7 @@ mod tests{
         let u=d.address(5);let r=d.address(7);let t=d.address(12);
         assert_eq!(create_heap_buffer(&mut d,&mut m,1,COMMON),OK);
         let texture=d.resource(t).unwrap();
-        d.buffers[2].texture=true;d.buffers[2].size=4096;
+        d.buffers[2].texture=true;d.buffers[2].size=4096;d.buffers[2].width=32;d.buffers[2].height=32;d.buffers[2].rt_allowed=true;
         assert_eq!(d.call(&mut m,168,[u,0,0,128,0]),OK);
         assert_eq!(d.call(&mut m,168,[r,0,0,136,0]),OK);
         let up=u64::from_le_bytes(m.base.0[128..136].try_into().unwrap());
