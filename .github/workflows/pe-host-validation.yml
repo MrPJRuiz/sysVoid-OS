@@ -162,6 +162,7 @@ jobs:
           clang -cc1 -triple dxil-pc-shadermodel6.0-library -x hlsl -emit-llvm-bc -o target/registry-host/shader-sample.bc target/registry-host/shader-sample.hlsl
           target/registry-host/shader-inspect --bitcode target/registry-host/shader-sample.bc
           clang -x ir -emit-llvm -c scripts/fixtures/shader_arithmetic.ll -o target/registry-host/shader-arithmetic.bc
+          target/registry-host/shader-inspect --records target/registry-host/shader-arithmetic.bc
           target/registry-host/shader-inspect --eval-integer target/registry-host/shader-arithmetic.bc 4 7 | grep -x 'result=12'
           target/registry-host/shader-inspect --eval-integer target/registry-host/shader-arithmetic.bc 4294967295 2 | grep -x 'result=3'
           if target/registry-host/shader-inspect --eval-integer target/registry-host/shader-arithmetic.bc 4294967296 2; then exit 1; fi
@@ -295,6 +296,7 @@ jobs:
           clang -cc1 -triple dxil-pc-shadermodel6.0-library -x hlsl -emit-llvm-bc -o target/registry-host/shader-sample.bc target/registry-host/shader-sample.hlsl
           target/registry-host/shader-inspect --bitcode target/registry-host/shader-sample.bc
           clang -x ir -emit-llvm -c scripts/fixtures/shader_arithmetic.ll -o target/registry-host/shader-arithmetic.bc
+          target/registry-host/shader-inspect --records target/registry-host/shader-arithmetic.bc
           target/registry-host/shader-inspect --eval-integer target/registry-host/shader-arithmetic.bc 4 7 | grep -x 'result=12'
           target/registry-host/shader-inspect --eval-integer target/registry-host/shader-arithmetic.bc 4294967295 2 | grep -x 'result=3'
           if target/registry-host/shader-inspect --eval-integer target/registry-host/shader-arithmetic.bc 4294967296 2; then exit 1; fi
