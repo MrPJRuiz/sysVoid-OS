@@ -36,6 +36,10 @@ pub struct UserPages {
     dynamic_entries:[u64;crate::win32_dynamic::PAGES],
     #[cfg(feature = "win32-dynamic-self-test")]
     dynamic_mapped:bool,
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    graphics_frames:[u64;2],
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    graphics_mapped:[bool;2],
     previous_root: u64,
     pub entry: u64,
     pub stack_top: u64,
@@ -178,6 +182,10 @@ impl UserPages {
             dynamic_entries:[0;crate::win32_dynamic::PAGES],
             #[cfg(feature = "win32-dynamic-self-test")]
             dynamic_mapped:false,
+            #[cfg(feature="win32-d3d12-object-self-test")]
+            graphics_frames:[0;2],
+            #[cfg(feature="win32-d3d12-object-self-test")]
+            graphics_mapped:[false;2],
             previous_root: old_root,
             entry: program.entry() as u64,
             stack_top: (BASE + APERTURE_PAGES * PAGE_SIZE) as u64,
@@ -374,6 +382,24 @@ impl UserPages {
         }
         true
     }
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    pub fn prepare_graphics_buffers(&mut self,frames:&mut FrameAllocator)->Option<()>{
+        if self.graphics_frames!=[0;2]||!self.graphics_buffers_empty(){return None;}
+        for slot in 0..2{let mut frame=frames.allocate()?;frame.clear();self.graphics_frames[slot]=frame.address();}
+        Some(())
+    }
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    fn graphics_address(slot:usize)->u64{BASE as u64+0x180000+slot as u64*65536}
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    fn graphics_entry(&self,slot:usize)->*mut u64{
+        core::ptr::without_provenance_mut::<u64>(self.leaf_table as usize)
+            .wrapping_add(((Self::graphics_address(slot)-BASE as u64)/PAGE_SIZE as u64)as usize)
+    }
+    #[cfg(feature="win32-d3d12-object-self-test")]
+    pub fn graphics_buffers_empty(&self)->bool{
+        (0..2).all(|slot|!self.graphics_mapped[slot]&&unsafe{self.graphics_entry(slot).read_volatile()}==0
+            &&self.buffer_plan(Self::graphics_address(slot),1,false).is_none())
+    }
     pub fn activate(&self) {
         // Enable NX before loading any entries that use the NX bit.
         let low: u32;
@@ -420,5 +446,25 @@ impl crate::file_calls::UserMemory for UserPages {
     }
     fn copy_out(&mut self, address: u64, bytes: &[u8]) -> bool {
         self.copy_to_user(address, bytes)
+    }
+}
+
+#[cfg(feature="win32-d3d12-object-self-test")]
+impl crate::win32_d3d12_objects::ResourceMemory for UserPages{
+    fn map_resource(&mut self,slot:usize,initial:&[u8])->Option<u64>{
+        if slot>=2||initial.is_empty()||initial.len()>PAGE_SIZE||self.graphics_frames[slot]==0
+            ||self.graphics_mapped[slot]||unsafe{self.graphics_entry(slot).read_volatile()}!=0{return None;}
+        let frame=core::ptr::without_provenance_mut::<u8>(self.graphics_frames[slot]as usize);
+        unsafe{core::ptr::write_bytes(frame,0,PAGE_SIZE);core::ptr::copy_nonoverlapping(initial.as_ptr(),frame,initial.len());
+            self.graphics_entry(slot).write_volatile(self.graphics_frames[slot]|PRESENT|USER|WRITABLE|NX);}
+        self.graphics_mapped[slot]=true;Some(Self::graphics_address(slot))
+    }
+    fn unmap_resource(&mut self,address:u64)->bool{
+        let Some(slot)=(0..2).find(|&s|Self::graphics_address(s)==address&&self.graphics_mapped[s])else{return false;};
+        let entry=unsafe{self.graphics_entry(slot).read_volatile()};
+        if (entry & !((1<<5)|(1<<6)))!=(self.graphics_frames[slot]|PRESENT|USER|WRITABLE|NX){return false;}
+        unsafe{self.graphics_entry(slot).write_volatile(0);
+            core::ptr::write_bytes(core::ptr::without_provenance_mut::<u8>(self.graphics_frames[slot]as usize),0,PAGE_SIZE);}
+        self.graphics_mapped[slot]=false;true
     }
 }

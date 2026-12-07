@@ -109,23 +109,19 @@ unsupported_work:
     int 0x80
     ret
 create_buffer:
-    // this, heap properties, heap flags, desc; stack state, clear, IID, out.
-    mov r10,[rsp+64]
-    or r8d,[rsp+40]
-    cmp qword ptr [rsp+48],0
-    je 1f
-    or r8d,1
-1:
-    test r8d,r8d
-    jnz 2f
+    // Preserve the initial state and heap flags; kernel validates all fields.
+    mov r10d,r8d
     mov r8,r9
-    mov r9,[rsp+56]
-    jmp 3f
-2:
-    xor r8d,r8d
-    mov r9,[rsp+56]
-3:
-    mov eax,129
+    lea r9,[rsp+40]
+    mov eax,170
+    int 0x80
+    ret
+map_buffer:
+    mov eax,168
+    int 0x80
+    ret
+unmap_buffer:
+    mov eax,169
     int 0x80
     ret
 create_descriptor_heap:
@@ -515,8 +511,8 @@ buffer_table:
     .quad unsupported
     .quad unsupported
     .quad get_device
-    .quad unsupported
-    .quad unsupported
+    .quad map_buffer
+    .quad unmap_buffer
     .quad unsupported
     .quad gpu_va
     .quad unsupported

@@ -270,7 +270,7 @@ impl Task {
         #[cfg(feature = "win32-render-self-test")]
         if matches!(action,1|5){if let Some(d)=self.software.as_mut(){d.clear();}}
         #[cfg(feature="win32-d3d12-object-self-test")]
-        if matches!(action,1|5){if let Some(d)=self.d3objects.as_mut(){d.clear();}}
+        if matches!(action,1|5){if let Some(d)=self.d3objects.as_mut(){if !d.clear(&mut self.pages){return Err(b"D3D12 mapping cleanup failed");}}}
         match action {
             1 => {
                 self.log(b" exited with status=");
@@ -789,7 +789,7 @@ extern "efiapi" fn sysvoid_user_event(context: &mut Context, timer_interrupt: u6
         #[cfg(feature = "win32-render-self-test")]
         96..=106 => 17,
         #[cfg(feature="win32-d3d12-object-self-test")]
-        107..=167 => 18,
+        107..=170 => 18,
         crate::file_calls::FIRST..=crate::file_calls::LAST => 4, // Defer onto the owned kernel stack.
         _ => {
             registers.rax = u64::MAX;
@@ -2306,7 +2306,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
         if root==b.pages.root_address(){return Err(&b"DXGI roots overlap"[..]);}
         for task in [&mut a,&mut b]{task.context.gs_base=TEB as u64;if library==crate::pe_binding::Library::Dxgi{task.dxgi=Some(crate::win32_dxgi::Dxgi::new(0x7f8000072000,0x7f8000073000));}else if library==crate::pe_binding::Library::D3d12{task.d3d12=true;
                 #[cfg(feature="win32-d3d12-object-self-test")]
-                if matches!(first,0x5701|0x5801|0x5901|0x5a01|0x5b01|0x5c01|0x5d01|0x5e01|0x5f01|0x6001|0x6101|0x6201|0x6301|0x6401|0x6501|0x6601|0x6701){task.d3objects=Some(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008));}
+                if matches!(first,0x5701|0x5801|0x5901|0x5a01|0x5b01|0x5c01|0x5d01|0x5e01|0x5f01|0x6001|0x6101|0x6201|0x6301|0x6401|0x6501|0x6601|0x6701|0x6801){task.pages.prepare_graphics_buffers(frames).ok_or(&b"D3D12 mapping frames unavailable"[..])?;task.d3objects=Some(crate::win32_d3d12_objects::Objects::new(0x7f8000092000,0x7f8000092008));}
             }
             #[cfg(feature = "win32-render-self-test")]
             if library==crate::pe_binding::Library::SvRender{task.pages.prepare_win32_heap(frames).ok_or(&b"software readback heap unavailable"[..])?;task.software=Some(crate::software_gpu::Device::new(task.id as u32).map_err(|_| &b"software device refused"[..])?);}}
@@ -2366,7 +2366,7 @@ fn verify_win32_dxgi_pair(frames:&mut FrameAllocator,timer_verified:bool,first:u
                 #[cfg(feature="virtio-texture-self-test")]
                 if capture.is_some(){return Err(&b"guest texture publication missing"[..]);}
                 #[cfg(feature="win32-d3d12-object-self-test")]
-                if [&a,&b].iter().any(|t|t.d3objects.as_ref().is_some_and(|d|!d.empty())){return Err(&b"D3D12 object cleanup failed"[..]);}
+                if [&a,&b].iter().any(|t|t.d3objects.as_ref().is_some_and(|d|!d.empty()||!t.pages.graphics_buffers_empty())){return Err(&b"D3D12 object cleanup failed"[..]);}
                 if [&a,&b].iter().any(|t|t.dxgi.as_ref().is_some_and(|d|!d.empty())){return Err(&b"DXGI graphics cleanup failed"[..]);}
                 #[cfg(feature = "win32-render-self-test")]
                 if [&a,&b].iter().any(|t|t.software.as_ref().is_some_and(|d|!d.empty()||!t.pages.win32_heap_empty())){return Err(&b"software resource teardown failed"[..]);}
@@ -2452,6 +2452,8 @@ fn verify_win32_dxgi(frames:&mut FrameAllocator,timer_verified:bool,
                                                         serial::write(b"sysVoid: two isolated PE D3D12 footprint clients verified uploads readback row padding offsets chained visibility and rollback\r\n");
                                                         verify_win32_dxgi_pair(frames,timer_verified,0x6701,include_bytes!("../target/pe-fixture/win32/d3dlayout.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
                                                         serial::write(b"sysVoid: two isolated PE D3D12 layout query clients verified sizes optional outputs failure sentinel and queried upload readback\r\n");
+                                                        verify_win32_dxgi_pair(frames,timer_verified,0x6801,include_bytes!("../target/pe-fixture/win32/d3dmap.exe"),include_bytes!("../target/pe-fixture/win32/d3d12.dll"),Library::D3d12,None)?;
+                                                        serial::write(b"sysVoid: two isolated PE D3D12 mapping clients verified CPU heaps persistent pointers fences state rollback and page revocation\r\n");
                                                     }
                                                 }
                                             }

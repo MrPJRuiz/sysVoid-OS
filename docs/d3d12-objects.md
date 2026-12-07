@@ -437,9 +437,9 @@ The same public CopyTextureRegion slot now accepts a placed-buffer footprint
 on one side and a 32x32 RGBA8 texture subresource on the other. It supports
 both buffer-to-texture uploads and texture-to-buffer readback. Texture-to-texture
 copies retain their previous behavior; two footprint/buffer locations are
-rejected. CPU initialization and inspection still use the private checked
-buffer diagnostics. Standard UPLOAD/READBACK heaps, Map/Unmap and hardware DMA
-are not implemented by this section.
+rejected. The initial footprint proof used private checked buffer diagnostics for CPU
+initialization and inspection. The mapping section below adds UPLOAD/READBACK
+heap types and Map/Unmap; hardware DMA remains unimplemented.
 
 The location's published x64 union is parsed as follows:
 
@@ -565,11 +565,86 @@ Qualification completed locally:
 
 The native pair uses IDs 0x6701/0x6702, the normal 1024-dispatch allowance and
 12288-byte mapped EXE. Completion requires its dedicated marker and both normal
-exits in the combined gate. Standard buffer mapping/heaps and physical GPU
-acceleration remain subsequent work.
+exits in the combined gate. Mapped heap support is described below; physical GPU acceleration remains
+subsequent work.
 
 Public contract:
 https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints .
 The last-row byte convention and BaseOffset-independent total also follow the
 published DirectX-Headers resource-helper layout calculation:
 https://github.com/microsoft/DirectX-Headers/blob/main/include/directx/d3dx12_resource_helpers.h .
+
+## CPU heap types and standard buffer Map/Unmap
+
+The committed-buffer constructor now supports DEFAULT (1), UPLOAD (2) and
+READBACK (3) heap types with validated initial states and accurate
+GetHeapProperties output. The published CreateCommittedResource thunk preserves
+heap flags, initial state, clear pointer, IID and output instead of treating
+nonzero states as unsupported descriptor input.
+
+| Heap | Required initial and subsequent state | CPU Map |
+| --- | --- | --- |
+| DEFAULT | COMMON initially; existing transition/promotion rules | Rejected |
+| UPLOAD | GENERIC_READ, 0xAC3, fixed | Supported |
+| READBACK | COPY_DEST, 0x400, fixed | Supported |
+
+CPU heap types support row-major buffers of 1–4096 bytes, zero heap flags, null
+clear value, abstract CPU/memory-pool properties and single-node masks. CPU-heap
+textures, CUSTOM/GPU_UPLOAD heap types and other property combinations remain
+unsupported. UPLOAD can supply buffer and texture copies; READBACK can receive
+them. Attempts to change either fixed state reject the submission. DEFAULT
+buffer decay and texture-state persistence retain their original behavior.
+
+Resource Map and Unmap use public vtable slots 8 and 9. Only subresource zero
+is admitted. Read/written range hints are optional; a nonempty range must fit
+the buffer. End <= Begin denotes no access, and pointers returned by Map are
+never shifted by the range. Null ppData is supported. Nested calls are counted
+and return the same pointer while the mapping remains live. Written-range
+hints do not filter actual writes. Invalid arguments preserve an existing map.
+
+Pointers identify real task-private user pages, not kernel backing or synthetic
+GPU tokens. Each task has two reserved mapping frames at disjoint 64KiB-spaced
+virtual slots, with RW/user/NX permissions and unmapped surrounding pages.
+Backing and unused page tails are zero-initialized. CPU and kernel views are
+reconciled at API boundaries: persistent upload writes are consumed before
+submission, and successful synchronous command execution publishes readback
+bytes before returning. Nested Map never overwrites newer CPU data. A rejected
+submission leaves readback data unchanged; existing CPU writes remain visible.
+This is the original synchronous software backend, without physical GPU DMA
+or hardware write-combine/cache-policy claims.
+
+The last Unmap revokes the user PTE and clears its complete physical frame,
+while preserving buffer contents for a later map. Resource destruction revokes
+all nested mappings. Task exit or contained fault also revokes remaining views
+before resetting graphics state; cleanup verifies no mapped user pages remain.
+Recreation zeroes backing and uses a new resource generation. Page aliases in
+different tasks refer to different physical frames. Map's page granularity does
+not authorize application access beyond the resource's logical byte size.
+
+Qualification completed locally:
+
+- 57 hosted tests, including CPU heap/state creation, returned properties,
+  default-map refusal, nested/null mapping, range validation, unoffset pointers,
+  hint-independent writes, persistent copy visibility, rejected-transition
+  rollback, release/recreation zeroing, forced cleanup and task isolation.
+  A mapped upload-to-texture-to-readback test verifies CPU heap states and
+  frame reuse through the existing footprint path.
+- Reproducible PE/parser validation builds the original `d3dmap.exe`; release
+  graphics UEFI and baseline builds pass, followed by the combined QEMU gate.
+- Both native clients create real UPLOAD/READBACK resources and use public Map,
+  Unmap, GetHeapProperties and copy/fence methods. They write PID-specific data
+  directly through mapped pointers, verify two persistent fenced submissions,
+  nested/unoffset/null maps, and unchanged readback after a late forbidden
+  heap transition. One client explicitly unmaps/releases and verifies checked
+  reads from revoked pointers fail. The other deliberately exits with both
+  mappings live, exercising forced page teardown without affecting its peer.
+  All prior graphics clients pass with the new creation thunk and page manager.
+
+The mapping pair uses IDs 0x6801/0x6802, the ordinary 1024-dispatch allowance
+and a 12288-byte mapped EXE. The combined gate requires its dedicated marker,
+both normal exits and verified empty graphics mappings. Standard device
+creation/feature-level support and physical GPU acceleration remain future work.
+
+Public contracts:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12resource-map
+and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type .

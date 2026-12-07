@@ -22,6 +22,7 @@ const ROOT:[u8;16]=[0x66,0x6b,0x4a,0xc5,0xdf,0x72,0xe8,0x4e,0x8b,0xe5,0xa9,0x46,
 const PSO:[u8;16]=[0xf3,0x30,0x5a,0x76,0x24,0xf6,0x6f,0x4c,0xa8,0x28,0xac,0xe9,0x48,0x62,0x24,0x45];
 const REMOVED:u64=0x887a0005;
 const COMMON:u32=0;
+const GENERIC_READ:u32=0xac3;
 const RENDER_TARGET:u32=4;
 const DEPTH_WRITE:u32=16;
 const DSV_BASE:u64=0x300000000000;
@@ -32,8 +33,8 @@ const VA_BASE:u64=0x100000000000;
 const CPU_BASE:u64=0x200000000000;
 const MAX_GENERATION:u64=0xffff_ffff;
 #[derive(Clone,Copy)]
-struct Buffer{bytes:[u8;4096],size:usize,generation:u64,texture:bool,state:u32}
-impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0,texture:false,state:COMMON};}
+struct Buffer{bytes:[u8;4096],size:usize,generation:u64,texture:bool,state:u32,heap:u32,mapped:u64,maps:u32}
+impl Buffer{const EMPTY:Self=Self{bytes:[0;4096],size:0,generation:0,texture:false,state:COMMON,heap:1,mapped:0,maps:0};}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Resource{slot:usize,generation:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -210,6 +211,11 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
+// CPU mappings are owned by the task's page manager, never kernel pointers.
+pub trait ResourceMemory:UserMemory{
+    fn map_resource(&mut self,_slot:usize,_initial:&[u8])->Option<u64>{None}
+    fn unmap_resource(&mut self,_address:u64)->bool{false}
+}
 pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
     pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
@@ -226,7 +232,9 @@ impl Objects{
         }
         true
     }
-    pub fn clear(&mut self){*self=Self::new(self.device,self.fence);}
+    pub fn clear(&mut self,mem:&mut impl ResourceMemory)->bool{
+        if !self.release_maps(mem){return false;}*self=Self::new(self.device,self.fence);true
+    }
     pub fn empty(&self)->bool{self.refs==[0;12]}
     fn iid(mem:&impl UserMemory,p:u64)->Option<[u8;16]>{let mut b=[0;16];(p!=0&&mem.copy_in(p,&mut b)).then_some(b)}
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
@@ -302,7 +310,7 @@ impl Objects{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
     }
-    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE|RENDER_TARGET|DEPTH_WRITE)}
+    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE|RENDER_TARGET|DEPTH_WRITE|GENERIC_READ)}
     fn binding_valid(&self,state:RootState)->bool{
         let Some(layout)=self.root else{return false;};
         self.refs[8]!=0&&state.generation==self.root_generation&&(0..layout.count).all(|i|match (layout.kinds[i],state.bindings[i]){
@@ -362,7 +370,7 @@ impl Objects{
     fn execute_work(&mut self)->bool{
         // Buffer states decay to COMMON at each synchronous submission boundary.
         // Preflight the complete list, including live generations, before writing bytes.
-        let mut states=core::array::from_fn::<u32,2,_>(|i|if self.buffers[i].texture{self.buffers[i].state}else{COMMON});
+        let mut states=core::array::from_fn::<u32,2,_>(|i|if self.buffers[i].texture||self.buffers[i].heap!=1{self.buffers[i].state}else{COMMON});
         let stencil_policy=self.stencil_policy();
         let mut depth_state=self.depth_state;let mut initialized=self.depth_initialized;let mut stencil_initialized=self.stencil_initialized;
         for &w in &self.work[..self.count]{match w{
@@ -370,8 +378,8 @@ impl Objects{
             Work::BufferTextureCopy{dst,src,region,x,y}=>{
                 if !self.buffer_texture_copy_valid(dst,src,region,x,y){return false;}
                 let source=states[src.resource.slot];let target=states[dst.resource.slot];
-                if !(source==COPY_SOURCE||(src.buffer&&source==COMMON))||!(target==COPY_DEST||(dst.buffer&&target==COMMON)){return false;}
-                states[src.resource.slot]=COPY_SOURCE;states[dst.resource.slot]=COPY_DEST;
+                if !(source==COPY_SOURCE||(src.buffer&&matches!(source,COMMON|GENERIC_READ)))||!(target==COPY_DEST||(dst.buffer&&target==COMMON)){return false;}
+                if source==COMMON{states[src.resource.slot]=COPY_SOURCE;}states[dst.resource.slot]=COPY_DEST;
             }
             Work::TextureCopy{dst,src,region,x,y}=>{
                 if !self.texture_copy_valid(dst,src,region,x,y)||states[dst.slot]!=COPY_DEST||states[src.slot]!=COPY_SOURCE{return false;}
@@ -400,14 +408,16 @@ impl Objects{
             Work::Barrier{resource:r,before,after}=>{
                 if r.slot==2{if !self.depth_live(r.generation)||depth_state!=before||!matches!(after,COMMON|DEPTH_WRITE){return false;}depth_state=after;continue;}
                 if before==DEPTH_WRITE||after==DEPTH_WRITE||!self.current(r)||states[r.slot]!=before||(!self.buffers[r.slot].texture&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
+                if self.buffers[r.slot].heap!=1&&before!=after{return false;}
+                if self.buffers[r.slot].texture&&(before==GENERIC_READ||after==GENERIC_READ){return false;}
                 states[r.slot]=after;
             }
             Work::Copy{dst,src,dst_offset,src_offset,len}=>{
                 if !self.current(dst)||!self.current(src)||dst.slot==src.slot||len==0||self.buffers[dst.slot].texture||self.buffers[src.slot].texture
                     ||dst_offset.checked_add(len).is_none_or(|n|n>self.buffers[dst.slot].size)
                     ||src_offset.checked_add(len).is_none_or(|n|n>self.buffers[src.slot].size)
-                    ||!matches!(states[dst.slot],COMMON|COPY_DEST)||!matches!(states[src.slot],COMMON|COPY_SOURCE){return false;}
-                states[dst.slot]=COPY_DEST;states[src.slot]=COPY_SOURCE;
+                    ||!matches!(states[dst.slot],COMMON|COPY_DEST)||!matches!(states[src.slot],COMMON|COPY_SOURCE|GENERIC_READ){return false;}
+                states[dst.slot]=COPY_DEST;if states[src.slot]==COMMON{states[src.slot]=COPY_SOURCE;}
             }
         }}
         // Stage all writes so malformed vertex data discovered after a copy
@@ -509,7 +519,22 @@ impl Objects{
         for i in 0..2{if staged[i].texture{staged[i].state=states[i];}}
         self.buffers=staged;self.depth=staged_depth;self.depth_state=depth_state;self.depth_initialized=initialized;self.stencil=staged_stencil;self.stencil_initialized=stencil_initialized;true
     }
-    pub fn call(&mut self,mem:&mut impl UserMemory,op:u64,args:[u64;5])->u64{
+    pub fn release_maps(&mut self,mem:&mut impl ResourceMemory)->bool{
+        for b in &mut self.buffers{if b.mapped!=0{if !mem.unmap_resource(b.mapped){return false;}b.mapped=0;b.maps=0;}}
+        true
+    }
+    pub fn call(&mut self,mem:&mut impl ResourceMemory,op:u64,args:[u64;5])->u64{
+        // Mirror real task-private CPU pages at syscall boundaries. Persistent
+        // upload writes are consumed on submission; readback publishes only
+        // after successful synchronous execution. No GPU work is asynchronous.
+        for b in &mut self.buffers{if b.mapped!=0{
+            if !mem.validate(b.mapped,b.size,true)||!mem.copy_in(b.mapped,&mut b.bytes[..b.size]){return POINTER;}
+        }}
+        let result=self.dispatch(mem,op,args);
+        if result==OK&&matches!(op,125|133){for b in &self.buffers{if b.mapped!=0&&!mem.copy_out(b.mapped,&b.bytes[..b.size]){self.removed=true;return REMOVED;}}}
+        result
+    }
+    fn dispatch(&mut self,mem:&mut impl ResourceMemory,op:u64,args:[u64;5])->u64{
         let [a,b,c,d,e]=args;
         if op==107{
             // Private, explicit opt-in constructor; exact trusted object addresses.
@@ -534,6 +559,10 @@ impl Objects{
                 // external device pointer after all external refs are gone.
                 let internal=if i==0{self.refs[1..].iter().filter(|&&n|n!=0).count() as u32}else if i==3&&self.refs[4]!=0{1}else{0};
                 if self.refs[i]<=internal{return u64::from(self.refs[i]);}
+                if self.refs[i]==1{if let Some(slot)=Self::slot(i){
+                    let b=&mut self.buffers[slot];
+                    if b.mapped!=0{if !mem.unmap_resource(b.mapped){return FAIL;}b.mapped=0;b.maps=0;}
+                }}
                 self.refs[i]-=1;
                 if i!=0&&self.refs[i]==0{
                     self.refs[0]-=1;
@@ -635,7 +664,12 @@ impl Objects{
             }
             128 if i==4=>{self.poisoned=true;NOT_IMPL}
             128 if i==2=>{self.removed=true;REMOVED},
-            129 if i==0=>{
+            129|170 if i==0=>{
+                let (state,clear,flags,d,e)=if op==170{
+                    let mut raw=[0;32];if !mem.copy_in(d,&mut raw){return POINTER;}
+                    (u32::from_le_bytes(raw[..4].try_into().unwrap()),u64::from_le_bytes(raw[8..16].try_into().unwrap()),e,
+                        u64::from_le_bytes(raw[16..24].try_into().unwrap()),u64::from_le_bytes(raw[24..32].try_into().unwrap()))
+                }else{(0,0,0,d,e)};
                 // Packed by the trusted thunk: heap properties, descriptor,
                 // IID, output. Flags, initial state and clear value must be zero.
                 let mut h=[0;20];let mut desc=[0;56];
@@ -646,7 +680,10 @@ impl Objects{
                 let wide=|p:usize|u64::from_le_bytes(desc[p..p+8].try_into().unwrap());
                 let texture=word(0)==3;
                 let n=if texture{4096}else{wide(16)};
-                if h!=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0]||!matches!(wide(8),0|65536)||word(28)!=0x10001||word(36)!=1||word(40)!=0{return INVALID;}
+                let heap=u32::from_le_bytes(h[..4].try_into().unwrap());
+                if !matches!(heap,1|2|3)||h[4..]!=[0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0]||flags!=0||clear!=0
+                    ||state!=match heap{2=>GENERIC_READ,3=>COPY_DEST,_=>COMMON}||texture&&heap!=1
+                    ||!matches!(wide(8),0|65536)||word(28)!=0x10001||word(36)!=1||word(40)!=0{return INVALID;}
                 if texture&&matches!(word(32),55|45){
                     // D16_UNORM depth-only, single mip/sample, COMMON initial state.
                     if wide(16)!=32||word(24)!=32||word(44)!=0||word(48)!=2{return INVALID;}
@@ -663,7 +700,7 @@ impl Objects{
                 let slot=Self::slot(index).unwrap();
                 let Some(generation)=self.buffers[slot].generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,index,d,e);
-                if status==OK{self.buffers[slot]=Buffer{bytes:[0;4096],size:n as usize,generation,texture,state:COMMON};}status
+                if status==OK{self.buffers[slot]=Buffer{bytes:[0;4096],size:n as usize,generation,texture,state,heap,mapped:0,maps:0};}status
             }
             130 if i==0=>{
                 let mut desc=[0;16];
@@ -685,7 +722,8 @@ impl Objects{
             }
             131 if i==0=>if matches!(b,0|2|3){32}else{0},
             132 if Self::slot(i).is_some()||i==10=>{
-                let heap=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0];
+                let mut heap=[1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0];
+                if let Some(slot)=Self::slot(i){heap[..4].copy_from_slice(&self.buffers[slot].heap.to_le_bytes());}
                 if (b!=0&&!mem.validate(b,20,true))||(c!=0&&!mem.validate(c,4,true)){return POINTER;}
                 if b!=0&&!mem.copy_out(b,&heap){return POINTER;}
                 if c!=0&&!mem.copy_out(c,&[0;4]){return POINTER;}OK
@@ -960,6 +998,33 @@ impl Objects{
                 let Some(blend)=Blend::parse(raw)else{return self.bind_error();};
                 self.blend=blend;OK
             }
+            168|169 if Self::slot(i).is_some()=>{
+                let slot=Self::slot(i).unwrap();let buffer=&mut self.buffers[slot];
+                if op==168&&self.removed{return REMOVED;}
+                let range=if c==0{None}else{
+                    let mut raw=[0;16];if !mem.copy_in(c,&mut raw){return POINTER;}
+                    Some((u64::from_le_bytes(raw[..8].try_into().unwrap()),u64::from_le_bytes(raw[8..].try_into().unwrap())))
+                };
+                if op==168&&d!=0&&!Self::output(mem,d,0){return POINTER;}
+                if b!=0||buffer.texture||!matches!(buffer.heap,2|3)
+                    ||range.is_some_and(|(begin,end)|end>begin&&end>buffer.size as u64){return INVALID;}
+                if op==168{
+                    if buffer.maps==u32::MAX{return FAIL;}
+                    if buffer.maps==0{
+                        let Some(address)=mem.map_resource(slot,&buffer.bytes[..buffer.size])else{return FAIL;};
+                        if !mem.validate(address,buffer.size,true){mem.unmap_resource(address);return FAIL;}
+                        buffer.mapped=address;
+                    }
+                    if d!=0&&!Self::output(mem,d,buffer.mapped){
+                        if buffer.maps==0{mem.unmap_resource(buffer.mapped);buffer.mapped=0;}return POINTER;
+                    }
+                    buffer.maps+=1;OK
+                }else{
+                    if buffer.maps==0{return INVALID;}
+                    if buffer.maps==1{if !mem.unmap_resource(buffer.mapped){return FAIL;}buffer.mapped=0;}
+                    buffer.maps-=1;OK
+                }
+            }
             // Public GetCopyableFootprints slot, optional single-element outputs.
             167 if i==0=>{
                 if self.removed{return REMOVED;}
@@ -1021,10 +1086,134 @@ impl Objects{
 mod tests{
     use super::*;
     struct M([u8;512]);
+    impl ResourceMemory for M{}
     impl UserMemory for M{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    struct MappedMemory{base:M,pages:[[u8;4096];2],active:[bool;2]}
+    impl MappedMemory{
+        fn new()->Self{Self{base:M([0;512]),pages:[[0;4096];2],active:[false;2]}}
+        fn span(&self,a:u64,n:usize)->Option<(usize,usize)>{
+            (0..2).find_map(|slot|{let base=4096+slot as u64*8192;
+                (self.active[slot]&&a>=base&&a.checked_add(n as u64).is_some_and(|e|e<=base+4096)).then_some((slot,a.wrapping_sub(base)as usize))})
+        }
+    }
+    impl UserMemory for MappedMemory{
+        fn validate(&self,a:u64,n:usize,w:bool)->bool{self.base.validate(a,n,w)||self.span(a,n).is_some()}
+        fn copy_in(&self,a:u64,out:&mut[u8])->bool{
+            if let Some((s,o))=self.span(a,out.len()){out.copy_from_slice(&self.pages[s][o..o+out.len()]);true}else{self.base.copy_in(a,out)}
+        }
+        fn copy_out(&mut self,a:u64,b:&[u8])->bool{
+            if let Some((s,o))=self.span(a,b.len()){self.pages[s][o..o+b.len()].copy_from_slice(b);true}else{self.base.copy_out(a,b)}
+        }
+    }
+    impl ResourceMemory for MappedMemory{
+        fn map_resource(&mut self,s:usize,initial:&[u8])->Option<u64>{
+            if s>=2||self.active[s]||initial.len()>4096{return None;}
+            self.pages[s].fill(0);self.pages[s][..initial.len()].copy_from_slice(initial);self.active[s]=true;Some(4096+s as u64*8192)
+        }
+        fn unmap_resource(&mut self,a:u64)->bool{
+            let Some(s)=(0..2).find(|&s|a==4096+s as u64*8192&&self.active[s])else{return false;};
+            self.active[s]=false;self.pages[s].fill(0);true
+        }
+    }
+    fn create_heap_buffer(d:&mut Objects,m:&mut MappedMemory,heap:u32,state:u32)->u64{
+        m.base.0[32..48].copy_from_slice(&RESOURCE);m.base.0[160..180].fill(0);
+        for (at,v) in [(160,heap),(172,1),(176,1)]{m.base.0[at..at+4].copy_from_slice(&v.to_le_bytes());}
+        m.base.0[192..248].fill(0);
+        for (at,v) in [(192,1u32),(216,1),(220,0x10001),(228,1),(236,1)]{m.base.0[at..at+4].copy_from_slice(&v.to_le_bytes());}
+        m.base.0[208..216].copy_from_slice(&256u64.to_le_bytes());m.base.0[256..288].fill(0);
+        m.base.0[256..260].copy_from_slice(&state.to_le_bytes());m.base.0[272..280].copy_from_slice(&32u64.to_le_bytes());m.base.0[280..288].copy_from_slice(&128u64.to_le_bytes());
+        d.call(m,170,[48,160,192,256,0])
+    }
+    #[test]fn cpu_heap_creation_properties_and_fixed_state_rejection(){
+        for (heap,state) in [(1,COMMON),(2,GENERIC_READ),(3,COPY_DEST)]{
+            let mut d=Objects::new(48,56);d.refs[0]=1;let mut m=MappedMemory::new();
+            assert_eq!(create_heap_buffer(&mut d,&mut m,heap,state),OK);assert_eq!(d.buffers[0].heap,heap);assert_eq!(d.buffers[0].state,state);
+            assert_eq!(d.call(&mut m,132,[88,300,324,0,0]),OK);assert_eq!(&m.base.0[300..304],&heap.to_le_bytes());
+            assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),if heap==1{INVALID}else{OK});
+            assert!(d.release_maps(&mut m));
+        }
+        for (heap,state) in [(1,GENERIC_READ),(2,COMMON),(2,COPY_DEST),(3,COMMON),(3,GENERIC_READ),(4,COMMON)]{
+            let mut d=Objects::new(48,56);d.refs[0]=1;let mut m=MappedMemory::new();
+            assert_eq!(create_heap_buffer(&mut d,&mut m,heap,state),INVALID);assert_eq!(d.refs[5],0);assert!(!m.active[0]);
+        }
+    }
+    #[test]fn nested_mapping_hints_and_final_revocation(){
+        let mut d=Objects::new(48,56);d.refs[0]=1;let mut m=MappedMemory::new();assert_eq!(create_heap_buffer(&mut d,&mut m,2,GENERIC_READ),OK);
+        m.base.0[288..296].copy_from_slice(&8u64.to_le_bytes());m.base.0[296..304].copy_from_slice(&12u64.to_le_bytes());
+        assert_eq!(d.call(&mut m,168,[88,0,288,128,0]),OK);let ptr=u64::from_le_bytes(m.base.0[128..136].try_into().unwrap());assert_eq!(ptr,4096);
+        assert!(m.copy_out(ptr+64,&0x12345678u32.to_le_bytes()));
+        assert_eq!(d.call(&mut m,168,[88,0,0,136,0]),OK);assert_eq!(&m.base.0[128..136],&m.base.0[136..144]);assert_eq!(&m.pages[0][64..68],&0x12345678u32.to_le_bytes());
+        assert_eq!(d.call(&mut m,168,[88,0,0,0,0]),OK);assert_eq!(d.buffers[0].maps,3);
+        // Hints do not limit writes: an empty Unmap range still preserves byte 64.
+        m.base.0[288..304].fill(0);
+        for remaining in [2,1,0]{assert_eq!(d.call(&mut m,169,[88,0,288,0,0]),OK);assert_eq!(d.buffers[0].maps,remaining);assert_eq!(m.validate(ptr,1,false),remaining!=0);}
+        assert_eq!(&d.buffers[0].bytes[64..68],&0x12345678u32.to_le_bytes());assert!(m.pages[0].iter().all(|&b|b==0));
+        assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);assert_eq!(&m.pages[0][64..68],&0x12345678u32.to_le_bytes());
+        assert!(d.release_maps(&mut m));assert!(!m.active[0]);
+    }
+    #[test]fn invalid_map_arguments_preserve_existing_mapping(){
+        let mut d=Objects::new(48,56);d.refs[0]=1;let mut m=MappedMemory::new();assert_eq!(create_heap_buffer(&mut d,&mut m,2,GENERIC_READ),OK);
+        assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);
+        m.base.0[288..296].fill(0);m.base.0[296..304].copy_from_slice(&257u64.to_le_bytes());
+        for (args,status) in [([88,1,0,128,0],INVALID),([88,0,288,128,0],INVALID),([88,0,500,128,0],POINTER),([88,0,0,508,0],POINTER)]{
+            assert_eq!(d.call(&mut m,168,args),status);assert_eq!(d.buffers[0].maps,1);assert!(m.active[0]);
+        }
+        assert_eq!(d.call(&mut m,169,[88,1,0,0,0]),INVALID);assert_eq!(d.buffers[0].maps,1);assert!(d.release_maps(&mut m));
+    }
+    #[test]fn persistent_upload_readback_and_failed_submission_visibility(){
+        let mut d=Objects::new(48,56);d.refs[0]=1;let mut m=MappedMemory::new();
+        assert_eq!(create_heap_buffer(&mut d,&mut m,2,GENERIC_READ),OK);assert_eq!(create_heap_buffer(&mut d,&mut m,3,COPY_DEST),OK);
+        for address in [88,104]{assert_eq!(d.call(&mut m,168,[address,0,0,128,0]),OK);}
+        d.refs[2]=1;d.refs[3]=2;d.refs[4]=1;d.open=true;d.list_epoch=d.epoch;
+        for value in [0x12345678u32,0xabcdef01]{
+            assert!(m.copy_out(4096,&value.to_le_bytes()));if !d.open{assert_eq!(d.call(&mut m,124,[80,72,0,0,0]),OK);}d.reset_work();
+            assert_eq!(d.record(Work::Copy{dst:d.resource(104).unwrap(),src:d.resource(88).unwrap(),dst_offset:0,src_offset:0,len:4}),OK);
+            d.open=false;m.base.0[400..408].copy_from_slice(&80u64.to_le_bytes());assert_eq!(d.call(&mut m,125,[64,1,400,0,0]),OK);
+            assert_eq!(&m.pages[1][..4],&value.to_le_bytes());assert_eq!(d.buffers[0].state,GENERIC_READ);assert_eq!(d.buffers[1].state,COPY_DEST);
+        }
+        let prior=m.pages[1];assert!(m.copy_out(4096,&0x98765432u32.to_le_bytes()));assert_eq!(d.call(&mut m,124,[80,72,0,0,0]),OK);d.reset_work();
+        assert_eq!(d.record(Work::Copy{dst:d.resource(104).unwrap(),src:d.resource(88).unwrap(),dst_offset:0,src_offset:0,len:4}),OK);
+        assert_eq!(d.record(Work::Barrier{resource:d.resource(88).unwrap(),before:GENERIC_READ,after:COMMON}),OK);
+        d.open=false;assert_eq!(d.call(&mut m,125,[64,1,400,0,0]),REMOVED);assert_eq!(m.pages[1],prior);assert_eq!(&m.pages[0][..4],&0x98765432u32.to_le_bytes());
+        assert!(d.release_maps(&mut m));assert_eq!(m.active,[false,false]);
+    }
+    #[test]fn mapped_upload_texture_readback_with_cpu_heap_states(){
+        let mut d=Objects::new(48,56);d.refs[0]=1;let mut m=MappedMemory::new();
+        assert_eq!(create_heap_buffer(&mut d,&mut m,2,GENERIC_READ),OK);
+        d.refs[7]=1;d.refs[0]+=1;d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:COPY_DEST,..Buffer::EMPTY};
+        assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);assert!(m.copy_out(4096,&[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]));
+        m.base.0[128..176].fill(0);m.base.0[128..136].copy_from_slice(&104u64.to_le_bytes());
+        footprint_location(&mut m.base,176,88,0,4,1,256);
+        d.refs[2]=1;d.refs[3]=2;d.refs[4]=1;d.open=true;d.list_epoch=d.epoch;
+        assert_eq!(d.call(&mut m,166,[80,128,2|(3<<32),176,0]),OK);
+        d.open=false;m.base.0[400..408].copy_from_slice(&80u64.to_le_bytes());
+        assert_eq!(d.call(&mut m,125,[64,1,400,0,0]),OK);
+        assert_eq!(&d.buffers[1].bytes[4*(3*32+2)..4*(3*32+2)+16],&[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]);
+        assert_eq!(d.call(&mut m,110,[88,0,0,0,0]),0);assert!(!m.active[0]);
+        assert_eq!(create_heap_buffer(&mut d,&mut m,3,COPY_DEST),OK);assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);
+        assert!(m.pages[0].iter().all(|&v|v==0));assert_eq!(d.call(&mut m,124,[80,72,0,0,0]),OK);
+        assert_eq!(d.record(Work::Barrier{resource:d.resource(104).unwrap(),before:COPY_DEST,after:COPY_SOURCE}),OK);
+        m.base.0[128..176].fill(0);m.base.0[128..136].copy_from_slice(&104u64.to_le_bytes());
+        footprint_location(&mut m.base,176,88,0,4,1,256);source_box(&mut m.base,2,3,6,4);
+        assert_eq!(d.call(&mut m,166,[80,176,0,128,240]),OK);d.open=false;
+        assert_eq!(d.call(&mut m,125,[64,1,400,0,0]),OK);
+        assert_eq!(&m.pages[0][..16],&[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]);
+        assert!(m.pages[0][16..].iter().all(|&v|v==0));assert!(d.clear(&mut m));
+    }
+    #[test]fn mapped_resource_release_recreation_zeroing_and_task_isolation(){
+        let mut d=Objects::new(48,56);d.refs[0]=1;let mut m=MappedMemory::new();assert_eq!(create_heap_buffer(&mut d,&mut m,2,GENERIC_READ),OK);
+        assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);assert!(m.copy_out(4096,&[99;256]));
+        assert_eq!(d.call(&mut m,110,[88,0,0,0,0]),0);assert!(!m.validate(4096,1,false));assert!(m.pages[0].iter().all(|&b|b==0));
+        assert_eq!(create_heap_buffer(&mut d,&mut m,3,COPY_DEST),OK);assert_eq!(d.buffers[0].generation,2);
+        assert_eq!(d.call(&mut m,168,[88,0,0,128,0]),OK);assert!(m.pages[0].iter().all(|&b|b==0));
+        let mut other=Objects::new(48,56);other.refs[0]=1;let mut peer=MappedMemory::new();assert_eq!(create_heap_buffer(&mut other,&mut peer,2,GENERIC_READ),OK);
+        assert_eq!(other.call(&mut peer,168,[88,0,0,128,0]),OK);assert!(peer.copy_out(4096,&[55;256]));assert!(m.pages[0].iter().all(|&b|b==0));
+        assert!(other.clear(&mut peer));assert!(other.empty());assert_eq!(peer.active,[false,false]);
+        assert!(m.active[0]);assert!(d.clear(&mut m));assert!(d.empty());assert_eq!(m.active,[false,false]);
     }
     fn query_description(m:&mut M,width:u32,height:u32){
         m.0[256..312].fill(0);
