@@ -236,6 +236,19 @@ mod tests{
         s.event(rec(12,2,&[2,1,0])).unwrap();s.event(rec(12,10,&[1])).unwrap();s.event(Event::Exit{block:12}).unwrap();
         assert_eq!(s.finish().unwrap().run_vector(&[255,2,1,3]),Ok([0,5,0,0]));
     }
+    #[test]fn typed_lane_operations_preserve_other_components_and_reject_invalid_indices(){
+        let mut s=State::new(32,3);s.p.float=true;s.p.lanes=4;
+        let vector=s.p.return_shape();let index=Shape{width:32,float:false,lanes:1};
+        s.p.shapes[1]=Some(vector);s.p.shapes[2]=Some(vector.scalar());s.p.shapes[3]=Some(index);
+        for e in [rec(8,1,&[1]),rec(8,8,&[0,0,0]),Event::Enter{block:12,parent:Some(8)},rec(12,1,&[1]),
+            rec(12,7,&[3,2,1]),rec(12,10,&[1]),Event::Exit{block:12}]{s.event(e).unwrap();}
+        let p=s.finish().unwrap();let mut input=[0u64;6];for (v,n) in input[..5].iter_mut().zip([1.0f32,2.0,3.0,4.0,9.0]){*v=u64::from(n.to_bits());}
+        input[5]=1;assert_eq!(p.run_vector(&input),Ok([1.0f32,9.0,3.0,4.0].map(|n|u64::from(n.to_bits()))));
+        input[5]=4;assert_eq!(p.run_vector(&input),Err(Error::Arguments));
+        input[5]=u32::MAX as u64;assert_eq!(p.run_vector(&input),Err(Error::Arguments));
+        let mut s=start();assert!(s.event(rec(12,6,&[2,1])).is_err());
+        s.p.lanes=2;assert!(s.event(rec(12,6,&[2,1])).is_err());
+    }
     #[test]fn refuses_unsafe_or_unknown_instruction_shapes(){
         for a in [&[2,1,0,1][..],&[2,1,3],&[2,1,7],&[0,1,0],&[3,1,0]]{
             assert!(start().event(rec(12,2,a)).is_err());
