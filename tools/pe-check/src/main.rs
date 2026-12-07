@@ -175,3 +175,7 @@ mod file_calls;
 #[cfg(test)]
 #[path = "../../../src/win32_files.rs"]
 mod win32_files;
+
+#[cfg(test)]
+#[path = "../../../src/frame_span.rs"]
+mod frame_span;
