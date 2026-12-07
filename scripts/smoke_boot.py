@@ -198,6 +198,10 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
 
 
 def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
+    if mode == "dxil-stage":
+        if b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified" not in output:
+            return None
+        return boot_outcome(output, "normal", ext4_damage)
     if mode == "win32-desktop":
         markers=[
             b"sysVoid: account UI account created",
@@ -1289,6 +1293,7 @@ def main() -> None:
     expectation.add_argument("--expect-virtio-depth", dest="mode", action="store_const", const="virtio-depth")
     expectation.add_argument("--expect-virtio-scanout", dest="mode", action="store_const", const="virtio-scanout")
     expectation.add_argument("--expect-virtio-gpu", dest="mode", action="store_const", const="virtio-gpu")
+    expectation.add_argument("--expect-dxil-stage", dest="mode", action="store_const", const="dxil-stage")
     expectation.add_argument("--expect-win32-render", dest="mode", action="store_const", const="win32-render")
     expectation.add_argument("--expect-win32-d3blend", dest="mode", action="store_const", const="win32-d3blend")
     expectation.add_argument("--expect-win32-d3stencil", dest="mode", action="store_const", const="win32-d3stencil")
