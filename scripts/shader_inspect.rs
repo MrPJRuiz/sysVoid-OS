@@ -23,7 +23,7 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -42,6 +42,7 @@ fn run()->Result<(),String>{
     let signatures=first=="--signatures";
     let metadata=first=="--dxil-metadata";
     let entry=first=="--dxil-entry";
+    let cbuffer=first=="--dxil-cbuffer";
     let binding=first=="--dxil-binding";
     let io=first=="--dxil-io";
     let eval_io=first=="--dxil-eval-io";
@@ -50,10 +51,10 @@ fn run()->Result<(),String>{
     let float=first=="--eval-f32";
     let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
     let evaluate=first=="--eval-integer"||float||stage.is_some();
-    let path=if raw||evaluate||records||signatures||metadata||entry||binding||io||eval_io{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records||signatures||metadata||entry||cbuffer||binding||io||eval_io{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate||eval_io{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
@@ -104,6 +105,17 @@ fn run()->Result<(),String>{
     if raw{return inspect_bitcode(&bytes);}
     let container=shader_container::Container::parse(&bytes).map_err(|e|format!("{e:?}"))?;
     let program=container.program().map_err(|e|format!("{e:?}"))?;
+    if cbuffer{
+        if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for resource metadata".into());}
+        let row=shader_metadata::inspect_cbuffer(program.payload,program.stage).map_err(|e|format!("DXIL constant-buffer metadata: {e:?}"))?;
+        println!("single_cbuffer_metadata=true");
+        println!("name={:?} symbol_type={} symbol_value={}",core::str::from_utf8(&row.name[..row.len]).unwrap_or(""),row.symbol.ty,row.symbol.value);
+        for (name,value) in ["resource_id","space","register","range","byte_size"].into_iter().zip(row.fields){
+            println!("{name}_type={} {name}_value_id={}",value.ty,value.value);
+        }
+        println!("Unresolved metadata references only; no shader resource execution.");
+        return Ok(());
+    }
     if entry||binding||io||eval_io{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for entry metadata".into());}
         let m=shader_metadata::inspect(program.payload,program.stage).map_err(|e|format!("DXIL entry metadata: {e:?}"))?;
