@@ -1,24 +1,26 @@
 # Current development handoff
 
-Main at `fae8afd` is fully qualified (CI 213). Continue on `dev/win32-d3d12-large-textures-staging`.
+Main remains at fully qualified `fae8afd`. Continue on `dev/win32-d3d12-owned-backing-staging`, based on `85cf6e9`.
 
-## 64x64 copy-only textures (staging)
+## Supervisor-owned graphics context storage (staging)
 
-The cumulative graphics-page-pool build at `fae8afd` passed all 74 steps
-of CI run 213 (47823344576), including both native QEMU jobs, and was
-fast-forwarded to main. The opt-in graphics qualification stack is 4 MiB;
-the normal bootstrap stack remains unchanged.
+The larger texture branch at `85cf6e9` passed focused native QEMU
+qualification (run 214, 47825474343). The full suite must still pass.
 
-This branch expands independent copy-only dimensions from 1..32 to 1..64
-for RGBA8, BGRA8, RG8 and R8. The largest texture occupies 16 KiB of tight
-storage. Copy region validation is separate from the 32x32 raster domain.
-Placed footprints retain 256-byte pitch alignment and 512-byte placement
-alignment, with full-span buffer validation and identical-format copies.
-Render and depth targets remain restricted to 32x32; general GPU support
-is not advertised. Hosted tests cover all formats at maximum dimensions,
-footprints, out-of-range placement, and the protected 16 KiB mapped round
-trip. Native clients exercise nine cases, including four 64x64 textures.
-Qualification pending until both focused and complete CI jobs succeed.
+The new branch places each experimental D3D12 context in a dedicated,
+page-aligned span of writable conventional physical memory rather than
+embedding its large resource arrays in every Task stack record. Frame
+selection uses a private allocator cursor, skips the framebuffer and
+commits the cursor only on success. The typed owner is unique, remains
+supervisor-only, and scrubs the whole span on drop. The native scheduler
+checks peer spans do not overlap, neither is readable via guest pointers,
+and every word is zero after retirement before rewinding its checkpoint.
+Hosted tests verify span alignment, exclusion, overflow and drop scrubbing.
 
-Next: replace fixed inline resource backing with a separately owned bounded
-allocator, then expand shader and rendering support.
+The 16 KiB per-resource bound and three slots remain. This milestone
+moves committed resource storage off the task stack but does not yet
+implement independent variable-size resource allocations or replace the
+inline transactional submission snapshot. Normal kernel stack sizing is
+unchanged. Qualification pending.
+
+Next: variable-size resource backing and off-stack transactional scratch storage.
