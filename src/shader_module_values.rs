@@ -205,7 +205,7 @@ pub struct Binding{pub values:usize,pub major:u8,pub minor:u8,pub function_id:u6
 pub struct StageIo{pub load:u64,pub store:u64}
 /// Offline resource declaration type inspection. Does not resolve the
 /// metadata value IDs, authorize a binding, or execute resource instructions.
-/// Inspect the exact single t0/space0 Texture2D<float> declaration subset.
+/// Inspect one t0/space0 Texture2D SRV with binary32 element metadata.
 /// No descriptor heap, texture loads, sampling or native execution enabled.
 pub fn inspect_texture_binding(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<(),Error>{
     if m.stage!=0||major!=6||minor!=0{return Err(Error::Unsupported);}
