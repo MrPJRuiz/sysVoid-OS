@@ -99,7 +99,7 @@ struct DepthPolicy{compare:u8,write:bool}
 impl DepthPolicy{
     const DEFAULT:Self=Self{compare:2,write:true};
     fn parse(selector:u64)->Option<Self>{
-        let control=selector>>16;
+        let control=(selector>>16)&63;
         if control==0{return Some(Self::DEFAULT);}
         if control&!63!=0||control&1==0{return None;}
         let compare=((control>>1)&15)as u8;let write=control&32!=0;
@@ -109,6 +109,31 @@ impl DepthPolicy{
     fn passes(self,src:u16,dst:u16)->bool{
         match self.compare{0|8=>true,1=>false,2=>src<dst,3=>src==dst,
             4=>src<=dst,5=>src>dst,6=>src!=dst,7=>src>=dst,_=>false}
+    }
+}
+// Optional stencil policy occupies bits 22..54 of the private selector.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct StencilPolicy{read:u8,write:u8,compare:u8,fail:u8,depth_fail:u8,pass:u8}
+impl StencilPolicy{
+    fn parse(selector:u64)->Option<Option<Self>>{
+        let bits=selector>>22;
+        if bits==0{return Some(None);}
+        if bits>>33!=0||bits&1==0{return None;}
+        let p=Self{read:(bits>>1)as u8,write:(bits>>9)as u8,
+            compare:((bits>>17)&15)as u8,fail:((bits>>21)&15)as u8,
+            depth_fail:((bits>>25)&15)as u8,pass:((bits>>29)&15)as u8};
+        [p.compare,p.fail,p.depth_fail,p.pass].iter().all(|v|(1..=8).contains(v)).then_some(Some(p))
+    }
+    fn legacy(mode:u64)->Option<Self>{
+        matches!(mode,2|3).then_some(Self{read:255,write:255,compare:if mode==2{8}else{3},fail:1,depth_fail:1,pass:if mode==2{3}else{1}})
+    }
+    fn passes(self,reference:u8,value:u8)->bool{
+        DepthPolicy{compare:self.compare,write:false}.passes(u16::from(reference&self.read),u16::from(value&self.read))
+    }
+    fn apply(self,op:u8,reference:u8,old:u8)->u8{
+        let value=match op{1=>old,2=>0,3=>reference,4=>old.saturating_add(1),
+            5=>old.saturating_sub(1),6=>!old,7=>old.wrapping_add(1),8=>old.wrapping_sub(1),_=>old};
+        (old&!self.write)|(value&self.write)
     }
 }
 #[derive(Clone,Copy)]
@@ -131,9 +156,9 @@ impl RootLayout{
         Some(Self{count,kinds})
     }
 }
-pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{device:u64,fence:u64,refs:[u32;12],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;2],depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 impl Objects{
-    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+    pub const fn new(device:u64,fence:u64)->Self{Self{device,fence,refs:[0;12],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;2],depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -240,10 +265,12 @@ impl Objects{
     }
     fn recordable(&self)->bool{!self.removed&&self.open&&!self.poisoned}
     fn bind_error(&mut self)->u64{self.poisoned=true;INVALID}
+    fn stencil_policy(&self)->Option<StencilPolicy>{self.pipeline_stencil.or_else(||StencilPolicy::legacy(self.pipeline_mode))}
     fn execute_work(&mut self)->bool{
         // Buffer states decay to COMMON at each synchronous submission boundary.
         // Preflight the complete list, including live generations, before writing bytes.
         let mut states=core::array::from_fn::<u32,2,_>(|i|if self.buffers[i].texture{self.buffers[i].state}else{COMMON});
+        let stencil_policy=self.stencil_policy();
         let mut depth_state=self.depth_state;let mut initialized=self.depth_initialized;let mut stencil_initialized=self.stencil_initialized;
         for &w in &self.work[..self.count]{match w{
             Work::None=>return false,
@@ -260,7 +287,7 @@ impl Objects{
                 }
                 if let Some(v)=vertices{if !self.current(v.resource)||v.resource.slot==target.slot||states[v.resource.slot]==COPY_DEST{return false;}}
                 if let Some(g)=depth{if !self.depth_live(g)||depth_state!=DEPTH_WRITE||(self.depth_policy.compare!=0&&!initialized)||!self.buffers[target.slot].texture{return false;}}
-                if matches!(self.pipeline_mode,2|3)&&(depth.is_none()||!self.stencil_enabled||!stencil_initialized){return false;}
+                if stencil_policy.is_some()&&(depth.is_none()||!self.stencil_enabled||!stencil_initialized){return false;}
                 if self.pipeline_mode==4&&!self.buffers[target.slot].texture{return false;}
                 if !self.buffers[target.slot].texture{states[target.slot]=COPY_DEST;}
             }
@@ -317,15 +344,22 @@ impl Objects{
                     // depth: an unbound DSV disables depth tests and writes.
                     fragments(vertices,program,indices.is_some(),|j,z,pixel|{
                         if !viewport.contains(j%32,j/32)||!scissor.contains(j%32,j/32){return;}
-                        if self.pipeline_mode==3&&staged_stencil[j]!=stencil_ref{return;}
+                        if let Some(p)=stencil_policy{
+                            if !p.passes(stencil_ref,staged_stencil[j]){
+                                staged_stencil[j]=p.apply(p.fail,stencil_ref,staged_stencil[j]);return;
+                            }
+                        }
                         if depth_binding.is_some(){
-                            if !self.depth_policy.passes(z,staged_depth[j]){return;}
+                            if !self.depth_policy.passes(z,staged_depth[j]){
+                                if let Some(p)=stencil_policy{staged_stencil[j]=p.apply(p.depth_fail,stencil_ref,staged_stencil[j]);}
+                                return;
+                            }
                             if self.depth_policy.compare!=0&&self.depth_policy.write{staged_depth[j]=z;}
                         }else if !texture{
                             if z>=private_depth[j]{return;}
                             private_depth[j]=z;
                         }
-                        if self.pipeline_mode==2{staged_stencil[j]=stencil_ref;}
+                        if let Some(p)=stencil_policy{staged_stencil[j]=p.apply(p.pass,stencil_ref,staged_stencil[j]);}
                         let out=&mut output.bytes[4*j..4*j+4];
                         let src=if texture{pixel|0xff000000}else{pixel};
                         let color=if self.pipeline_mode==4{
@@ -655,10 +689,11 @@ impl Objects{
                 if self.removed{return REMOVED;}
                 let mode=c&255;let base=c&0xffff;
                 let Some(depth_policy)=DepthPolicy::parse(c)else{return INVALID;};
+                let Some(stencil_policy)=StencilPolicy::parse(c)else{return INVALID;};
                 if self.live(b)!=Some(8)||!(matches!(base,1|2|3)||mode==4&&base<=0xf04)||self.root.is_none_or(|r|r.count!=2||r.kinds!=[1,2,0,0]){return INVALID;}
                 let Some(g)=self.pipeline_generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return FAIL;};
                 let status=self.create_child(mem,9,d,e);
-                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.depth_policy=depth_policy;self.blend_mask=if mode==4{(base>>8)as u8}else{15};}status
+                if status==OK{self.pipeline_generation=g;self.pipeline_root=self.root_generation;self.pipeline_mode=mode;self.depth_policy=depth_policy;self.pipeline_stencil=stencil_policy;self.blend_mask=if mode==4{(base>>8)as u8}else{15};}status
             }
             149 if i==4=>{
                 if !self.recordable()||self.live(b)!=Some(9){return self.bind_error();}
@@ -799,6 +834,83 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    fn stencil_selector(p:StencilPolicy)->u64{
+        ((1u64|(u64::from(p.read)<<1)|(u64::from(p.write)<<9)|(u64::from(p.compare)<<17)
+            |(u64::from(p.fail)<<21)|(u64::from(p.depth_fail)<<25)|(u64::from(p.pass)<<29))<<22)|0x110304
+    }
+    #[test]fn stencil_comparison_and_operation_oracles(){
+        let truth=[[false,false,false],[true,false,false],[false,true,false],[true,true,false],
+            [false,false,true],[true,false,true],[false,true,true],[true,true,true]];
+        for compare in 1..=8{for mask in [0,15,240,255]{
+            let p=StencilPolicy{read:mask,write:255,compare,fail:1,depth_fail:1,pass:1};
+            for reference in 0..=255u8{for old in 0..=255u8{
+                let a=reference&mask;let b=old&mask;let col=if a<b{0}else if a==b{1}else{2};
+                assert_eq!(p.passes(reference,old),truth[compare as usize-1][col]);
+            }}
+        }}
+        for op in 1..=8{for mask in [0,15,240,85,255]{
+            let p=StencilPolicy{read:255,write:mask,compare:8,fail:1,depth_fail:1,pass:op};
+            for reference in [0,1,127,254,255,165,90]{for old in [0,1,127,254,255,165,90]{
+                let v=match op{1=>old,2=>0,3=>reference,4=>(u16::from(old)+1).min(255)as u8,
+                    5=>if old==0{0}else{old-1},6=>255-old,7=>((u16::from(old)+1)%256)as u8,
+                    8=>((u16::from(old)+255)%256)as u8,_=>unreachable!()};
+                assert_eq!(p.apply(op,reference,old),(old&!mask)|(v&mask));
+            }}
+        }}
+    }
+    #[test]fn stencil_constructor_validation_immutable_policy_and_legacy_reset(){
+        let mut d=indexed_blend_fixture();let mut m=M([0;512]);m.0[16..32].copy_from_slice(&PSO);
+        let p=StencilPolicy{read:15,write:240,compare:3,fail:6,depth_fail:8,pass:4};
+        let selector=stencil_selector(p);let g=d.pipeline_generation;
+        for bad in [selector|(1<<55),selector&!(1<<22),stencil_selector(StencilPolicy{compare:0,..p}),
+            stencil_selector(StencilPolicy{compare:9,..p}),stencil_selector(StencilPolicy{fail:0,..p}),
+            stencil_selector(StencilPolicy{depth_fail:9,..p}),stencil_selector(StencilPolicy{pass:0,..p})]{
+            assert_eq!(d.call(&mut m,148,[48,112,bad,16,128]),INVALID);
+            assert_eq!(d.pipeline_stencil,None);assert_eq!(d.pipeline_generation,g);assert!(!d.removed);
+            assert_eq!(&m.0[128..136],&[0;8]);
+        }
+        assert_eq!(d.call(&mut m,148,[48,112,selector,16,128]),FAIL);
+        assert_eq!(d.pipeline_stencil,None);
+        assert_eq!(d.call(&mut m,110,[120,0,0,0,0]),0);
+        assert_eq!(d.call(&mut m,148,[48,112,selector,16,128]),OK);
+        assert_eq!(d.pipeline_stencil,Some(p));assert_eq!(d.depth_policy,DepthPolicy{compare:8,write:false});
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),INVALID);
+        assert_eq!(d.call(&mut m,110,[120,0,0,0,0]),0);
+        assert_eq!(d.call(&mut m,148,[48,112,2,16,128]),OK);
+        assert_eq!(d.pipeline_stencil,None);assert_eq!(d.stencil_policy(),StencilPolicy::legacy(2));
+    }
+    #[test]fn stencil_outcomes_masks_scissor_blend_and_late_rollback(){
+        for op in 1..=8{for outcome in 0..3{for old in [0u8,165,255]{for mask in [0,15,240,255]{
+            let mut d=indexed_blend_fixture();let mut m=M([0;512]);
+            let p=StencilPolicy{read:255,write:mask,compare:if outcome==0{1}else{8},
+                fail:if outcome==0{op}else{1},depth_fail:if outcome==1{op}else{1},pass:if outcome==2{op}else{1}};
+            d.pipeline_stencil=Some(p);d.depth_policy=DepthPolicy{compare:if outcome==1{1}else{8},write:true};
+            d.depth_bound=Some(1);d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_initialized=true;d.depth.fill(123);
+            d.stencil_enabled=true;d.stencil_initialized=true;d.stencil.fill(old);d.stencil_ref=9;
+            d.scissor=Region::checked(0,0,12,32).unwrap();let target=d.target.unwrap();
+            assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+            assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);d.stencil_ref=99;
+            assert!(d.execute_work());
+            let v=match op{1=>old,2=>0,3=>9,4=>(u16::from(old)+1).min(255)as u8,
+                5=>if old==0{0}else{old-1},6=>255-old,7=>((u16::from(old)+1)%256)as u8,
+                8=>((u16::from(old)+255)%256)as u8,_=>unreachable!()};
+            for y in 0..32{for x in 0..32{let j=y*32+x;let covered=(4..12).contains(&x)&&(4..24).contains(&y);
+                assert_eq!(d.stencil[j],if covered{(old&!mask)|(v&mask)}else{old});
+                assert_eq!(d.depth[j],if covered&&outcome==2{65535}else{123});
+                let color=if covered&&outcome==2{0xffff0080u32}else{0xffff0000};
+                assert_eq!(&d.buffers[1].bytes[j*4..j*4+4],&color.to_le_bytes());
+            }}
+            let color=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
+            d.buffers[0].bytes[12]=99;assert!(!d.execute_work());
+            assert_eq!(d.buffers[1].bytes,color);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+            // Every policy still requires a live, initialized stencil-capable DSV.
+            d.buffers[0].bytes[12]=24;d.stencil_initialized=false;assert!(!d.execute_work());
+            d.stencil_initialized=true;d.stencil_enabled=false;assert!(!d.execute_work());
+            d.stencil_enabled=true;d.depth_bound=None;d.work[1]=Work::Draw{binding:d.binding,pipeline:1,target,
+                indices:d.index_view,vertices:None,viewport:Region::FULL,scissor:d.scissor,depth:None,stencil_ref:9,blend:d.blend};
+            assert!(!d.execute_work());
+        }}}}
     }
     #[test]fn depth_policy_selector_validation_and_pipeline_lifetime(){
         let mut d=indexed_blend_fixture();let mut m=M([0;512]);

@@ -103,7 +103,8 @@ selector. This extends the private experiment, not standard PSO serialization.
 | 16 | Explicit depth-policy tag; required when any upper bit is set |
 | 17–20 | Comparison: 0 disables depth; 1 NEVER; 2 LESS; 3 EQUAL; 4 LESS_EQUAL; 5 GREATER; 6 NOT_EQUAL; 7 GREATER_EQUAL; 8 ALWAYS |
 | 21 | Enable depth writes after a passing comparison |
-| 22–63 | Reserved; rejected |
+| 22–54 | Optional stencil policy extension (see below) |
+| 55–63 | Reserved; rejected |
 
 Zero upper bits retain LESS with writes enabled. Explicit disabled depth
 requires writes off. For example, `0x250304` selects constant-factor blending
@@ -157,3 +158,77 @@ https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_compari
 and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_depth_write_mask .
 This remains a bounded 32x32 integer software pipeline, with no standard D3D12
 feature level, arbitrary shader execution or physical GPU acceleration.
+
+## Configurable stencil masks and outcome operations
+
+The private pipeline selector now accepts an immutable stencil policy alongside
+the existing depth and blend controls. It applies the same policy to both
+triangle windings. This is a bounded original software interface, not standard
+D3D12 PSO serialization or full front/back stencil-state support.
+
+| Selector bits | Meaning |
+| --- | --- |
+| 22 | Explicit stencil-policy tag |
+| 23–30 | Eight-bit stencil read mask |
+| 31–38 | Eight-bit stencil write mask |
+| 39–42 | Comparison, public numeric values 1–8 |
+| 43–46 | Operation on stencil-test failure, values 1–8 |
+| 47–50 | Operation on depth-test failure after stencil passes, values 1–8 |
+| 51–54 | Operation when stencil and depth pass, values 1–8 |
+| 55–63 | Reserved; rejected |
+
+Comparisons are NEVER, LESS, EQUAL, LESS_EQUAL, GREATER, NOT_EQUAL,
+GREATER_EQUAL and ALWAYS (1–8 respectively). They compare
+`reference & read_mask` against `stored_stencil & read_mask` in that order.
+Operations are KEEP, ZERO, REPLACE, increment saturating, decrement saturating,
+INVERT, increment wrapping and decrement wrapping (1–8 respectively).
+REPLACE uses the original unmasked reference. Arithmetic operates on the full
+eight-bit stored value before applying the write mask. All operations preserve
+bits outside that mask: `(old & ~write_mask) | (result & write_mask)`.
+
+Zero stencil-extension bits retain the original mode-2 ALWAYS/REPLACE and
+mode-3 EQUAL/KEEP behavior; modes 1 and 4 have no stencil test unless an explicit
+policy is present. An explicit policy overrides the legacy mode's stencil
+behavior and can therefore combine with the constant-factor blend mode. A
+nonzero extension requires its tag and valid nonzero comparison/operation
+values. Failed construction preserves the existing PSO and its generation.
+Recreation without an extension restores the legacy policy. Pipeline generation
+checks and recorded stencil-reference snapshots remain in effect.
+
+The output merger applies scissor and viewport first, then stencil comparison,
+then depth comparison. Stencil failure applies only the fail operation and
+suppresses depth/color writes. Depth failure applies only the depth-fail
+operation and suppresses depth/color writes. Successful samples apply the pass
+operation, optional depth writes and color/blend output. Depth-disabled samples
+follow the successful-depth path after stencil passes. All stencil changes,
+including failure operations, remain staged until the complete submission
+validates. Later malformed geometry rolls back stencil, depth, color and clears.
+
+An explicit policy still requires a live, initialized stencil-capable DSV in
+DEPTH_WRITE state, even when the masks are zero. D16-only resources, missing or
+stale DSVs and uncleared stencil planes fail closed. Front/back policies,
+read-only DSVs and physical GPU execution remain unimplemented.
+
+Qualification completed locally:
+
+- 32 hosted tests. New coverage includes all masked reference/stored-value
+  combinations for eight comparisons, operation boundary/wrap cases, selector
+  rejection and lifetime, and 288 complete-image outcome/mask cases with
+  scissor, blending, reference snapshots, depth writes and late rollback.
+- Reproducible PE fixture rebuild, shared parser/staging/refusal checks and
+  release UEFI build with the combined blend/depth/stencil test feature.
+- Native combined QEMU gate: both isolated stencil EXEs each verify 192 cases
+  (96 outcome-operation/write-mask cases and 96 masked-comparison cases).
+  Every case checks all 1024 primary-render pixels, then submits a separate
+  full-target EQUAL/KEEP draw and checks all 1024 pixels to verify the stored
+  stencil plane, including untouched pixels outside the first triangle.
+  Existing 102-case depth policies and indexed blending clients also pass.
+
+The stencil test pair has a finite 32768-dispatch allowance for its 384 complete
+row-readback submissions; the depth pair retains 16384 and other pairs retain
+1024. Native completion requires the new 192-case marker and successful exits
+from both isolated clients, plus all prerequisite markers.
+
+Public operation and outcome contracts:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_stencil_op
+and https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_depth_stencilop_desc .
