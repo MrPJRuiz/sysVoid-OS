@@ -271,7 +271,282 @@ pixel_check:
     inc edi
     cmp edi,32
     jb row_loop
-    // Resubmission with a stale COMMON before-state must fail; release pipeline too.
+    // Indexed mesh: reuse the allocator/list, with depth disabled.
+    mov rcx,r12
+    mov rax,[r12]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r12
+    xor r8d,r8d
+    mov rax,[r13]
+    call qword ptr [rax+80]
+    test eax,eax
+    jnz fail
+    mov rcx,r14
+    mov edx,256
+    lea r8,[rip+mesh_vertices]
+    mov r9d,16
+    call qword ptr [rip+__imp_SvWriteExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    mov rcx,r14
+    mov edx,288
+    lea r8,[rip+mesh_indices]
+    mov r9d,12
+    call qword ptr [rip+__imp_SvWriteExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r15
+    mov rax,[r13]
+    call qword ptr [rax+240]
+    mov rcx,r13
+    xor edx,edx
+    mov r8,[rsp+128]
+    mov rax,[r13]
+    call qword ptr [rax+304]
+    mov rcx,r13
+    mov edx,1
+    mov r8d,0xff
+    xor r9d,r9d
+    mov rax,[r13]
+    call qword ptr [rax+272]
+    mov rcx,r13
+    mov rdx,[rsp+144]
+    mov rax,[r13]
+    call qword ptr [rax+200]
+    mov rcx,r13
+    mov edx,4
+    mov rax,[r13]
+    call qword ptr [rax+160]
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+160]
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+368]
+    mov rcx,r13
+    mov rdx,[rsp+160]
+    lea r8,[rip+clear_color]
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+384]
+    mov dword ptr [rsp+176],16
+    mov rcx,r13
+    xor edx,edx
+    mov r8d,1
+    lea r9,[rsp+168]
+    mov rax,[r13]
+    call qword ptr [rax+352]
+    mov rax,[rsp+128]
+    add rax,288
+    mov [rsp+352],rax
+    mov dword ptr [rsp+360],12
+    mov dword ptr [rsp+364],57
+    mov rcx,r13
+    lea rdx,[rsp+352]
+    mov rax,[r13]
+    call qword ptr [rax+344]
+    mov rcx,r13
+    lea rdx,[rip+factor1]
+    mov rax,[r13]
+    call qword ptr [rax+184]
+    mov rcx,r13
+    mov edx,6
+    mov r8d,1
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov qword ptr [rsp+40],0
+    mov rax,[r13]
+    call qword ptr [rax+104]
+    mov rcx,r13
+    mov rax,[r13]
+    call qword ptr [rax+72]
+    test eax,eax
+    jnz fail
+    mov rcx,rsi
+    mov edx,1
+    lea r8,[rsp+88]
+    mov rax,[rsi]
+    call qword ptr [rax+80]
+    mov rcx,rbx
+    mov rax,[rbx]
+    call qword ptr [rax+296]
+    test eax,eax
+    jnz fail
+    xor edi,edi
+mesh_row:
+    mov rcx,[rsp+136]
+    mov edx,edi
+    shl edx,7
+    lea r8,[rsp+192]
+    mov r9d,128
+    call qword ptr [rip+__imp_SvReadExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    xor ecx,ecx
+mesh_pixel:
+    mov eax,0xffff0000
+    cmp edi,4
+    jb mesh_check
+    cmp ecx,4
+    jb mesh_check
+    cmp edi,24
+    jae mesh_check
+    cmp ecx,24
+    jae mesh_check
+    mov eax,0xffff0080
+mesh_check:
+    cmp [rsp+192+rcx*4],eax
+    jne fail
+    inc ecx
+    cmp ecx,32
+    jb mesh_pixel
+    inc edi
+    cmp edi,32
+    jb mesh_row
+    // Indexed overlap: reuse the allocator/list, with depth disabled.
+    mov rcx,r12
+    mov rax,[r12]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r12
+    xor r8d,r8d
+    mov rax,[r13]
+    call qword ptr [rax+80]
+    test eax,eax
+    jnz fail
+    mov rcx,r14
+    mov edx,256
+    lea r8,[rip+mesh_vertices]
+    mov r9d,16
+    call qword ptr [rip+__imp_SvWriteExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    mov rcx,r14
+    mov edx,288
+    lea r8,[rip+overlap_indices]
+    mov r9d,12
+    call qword ptr [rip+__imp_SvWriteExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r15
+    mov rax,[r13]
+    call qword ptr [rax+240]
+    mov rcx,r13
+    xor edx,edx
+    mov r8,[rsp+128]
+    mov rax,[r13]
+    call qword ptr [rax+304]
+    mov rcx,r13
+    mov edx,1
+    mov r8d,0xff
+    xor r9d,r9d
+    mov rax,[r13]
+    call qword ptr [rax+272]
+    mov rcx,r13
+    mov rdx,[rsp+144]
+    mov rax,[r13]
+    call qword ptr [rax+200]
+    mov rcx,r13
+    mov edx,4
+    mov rax,[r13]
+    call qword ptr [rax+160]
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+160]
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+368]
+    mov rcx,r13
+    mov rdx,[rsp+160]
+    lea r8,[rip+clear_color]
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov rax,[r13]
+    call qword ptr [rax+384]
+    mov dword ptr [rsp+176],16
+    mov rcx,r13
+    xor edx,edx
+    mov r8d,1
+    lea r9,[rsp+168]
+    mov rax,[r13]
+    call qword ptr [rax+352]
+    mov rax,[rsp+128]
+    add rax,288
+    mov [rsp+352],rax
+    mov dword ptr [rsp+360],12
+    mov dword ptr [rsp+364],57
+    mov rcx,r13
+    lea rdx,[rsp+352]
+    mov rax,[r13]
+    call qword ptr [rax+344]
+    mov rcx,r13
+    lea rdx,[rip+factor1]
+    mov rax,[r13]
+    call qword ptr [rax+184]
+    mov rcx,r13
+    mov edx,6
+    mov r8d,1
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    mov qword ptr [rsp+40],0
+    mov rax,[r13]
+    call qword ptr [rax+104]
+    mov rcx,r13
+    mov rax,[r13]
+    call qword ptr [rax+72]
+    test eax,eax
+    jnz fail
+    mov rcx,rsi
+    mov edx,1
+    lea r8,[rsp+88]
+    mov rax,[rsi]
+    call qword ptr [rax+80]
+    mov rcx,rbx
+    mov rax,[rbx]
+    call qword ptr [rax+296]
+    test eax,eax
+    jnz fail
+    xor edi,edi
+overlap_row:
+    mov rcx,[rsp+136]
+    mov edx,edi
+    shl edx,7
+    lea r8,[rsp+192]
+    mov r9d,128
+    call qword ptr [rip+__imp_SvReadExperimentalBuffer]
+    test eax,eax
+    jnz fail
+    xor ecx,ecx
+overlap_pixel:
+    mov eax,0xffff0000
+    cmp edi,4
+    jb overlap_check
+    cmp ecx,4
+    jb overlap_check
+    lea edx,[rdi+rcx]
+    cmp edx,27
+    jae overlap_check
+    mov eax,0xffff00c0
+overlap_check:
+    cmp [rsp+192+rcx*4],eax
+    jne fail
+    inc ecx
+    cmp ecx,32
+    jb overlap_pixel
+    inc edi
+    cmp edi,32
+    jb overlap_row
+    // A stale released pipeline must reject resubmission.
     mov rcx,[rsp+144]
     mov rax,[rcx]
     call qword ptr [rax+16]
@@ -385,6 +660,12 @@ clear_color:
     .long 0,0,0x3f800000,0x3f800000
 vertices:
     .byte 4,4,0,0,24,4,0,0,4,24,0,0
+mesh_vertices:
+    .byte 4,4,255,255,24,4,255,255,4,24,255,255,24,24,255,255
+mesh_indices:
+    .short 0,1,2,2,1,3
+overlap_indices:
+    .short 0,1,2,0,1,2
 factor1:
     .long 0x3f000000,0x3f000000,0x3f000000,0x3f000000
 factor2:

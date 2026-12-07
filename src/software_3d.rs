@@ -29,17 +29,31 @@ pub fn valid(v:[Vertex;3])->bool{
     v.iter().all(|v|usize::from(v.x)<=SIDE&&usize::from(v.y)<=SIDE)
         &&edge(v[0],v[1],2*i64::from(v[2].x),2*i64::from(v[2].y))!=0
 }
-pub fn raster(color:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],v:[Vertex;3],p:Program){
+// Visit covered samples independently of depth testing. Indexed meshes use
+// top-left edge ownership so a shared edge contributes exactly one fragment.
+// Legacy private triangle commands retain their original inclusive boundaries.
+pub fn fragments(v:[Vertex;3],p:Program,top_left:bool,mut emit:impl FnMut(usize,u16,u32)){
+    if !valid(v){return;}
     let area=edge(v[0],v[1],2*i64::from(v[2].x),2*i64::from(v[2].y));
     let sign=area.signum();let denom=area.abs();
+    let owns=|a:Vertex,b:Vertex|{
+        let dx=(i64::from(b.x)-i64::from(a.x))*sign;
+        let dy=(i64::from(b.y)-i64::from(a.y))*sign;
+        dy<0||(dy==0&&dx>0)
+    };
+    let owned=[owns(v[1],v[2]),owns(v[2],v[0]),owns(v[0],v[1])];
     for y in 0..SIDE{for x in 0..SIDE{
         let (px,py)=(2*x as i64+1,2*y as i64+1);
         let w=[edge(v[1],v[2],px,py)*sign,edge(v[2],v[0],px,py)*sign,edge(v[0],v[1],px,py)*sign];
-        if w.iter().any(|&n|n<0){continue;}
+        if w.iter().enumerate().any(|(i,&n)|n<0||(top_left&&n==0&&!owned[i])){continue;}
         let z=(w.iter().zip(v).map(|(&w,v)|w*i64::from(v.z)).sum::<i64>()/denom)as u16;
-        let i=y*SIDE+x;
-        if z<depth[i]{depth[i]=z;color[i]=p.shade(x,y);}
+        emit(y*SIDE+x,z,p.shade(x,y));
     }}
+}
+pub fn raster(color:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],v:[Vertex;3],p:Program){
+    fragments(v,p,false,|i,z,rgb|{
+        if z<depth[i]{depth[i]=z;color[i]=rgb;}
+    });
 }
 pub fn expected(x:usize,y:usize)->u32{
     let far=x>=4&&y>=4&&x+y<=27;
@@ -62,6 +76,21 @@ pub fn commands(target:super::Handle)->[super::Command;5]{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn indexed_shared_edges_have_one_owner_in_both_windings(){
+        let v=|x,y|Vertex{x,y,z:u16::MAX};
+        let p=Program::new([0x010000ff,0x02000000,0x03000000,0]).unwrap();
+        for mesh in [
+            [[v(4,4),v(24,4),v(4,24)],[v(4,24),v(24,4),v(24,24)]],
+            [[v(4,4),v(24,4),v(24,24)],[v(4,4),v(24,24),v(4,24)]],
+        ]{for reverse in [false,true]{
+            let mut hits=[0u8;PIXELS];
+            for mut triangle in mesh{
+                if reverse{triangle.swap(0,2);}
+                fragments(triangle,p,true,|i,z,rgb|{hits[i]+=1;assert_eq!(z,u16::MAX);assert_eq!(rgb,255);});
+            }
+            for y in 0..SIDE{for x in 0..SIDE{assert_eq!(hits[y*SIDE+x],u8::from((4..24).contains(&x)&&(4..24).contains(&y)));}}
+        }}
+    }
     #[test]fn shader_and_triangle_validation(){
         assert!(Program::new([0x01801020,0x02000004,0x03000400,0]).is_some());
         for words in [[0,0x02000000,0x03000000,0],[0x01000000,0x02000000,0x03000000,1],[0x01000000,0x03000000,0x02000000,0]]{

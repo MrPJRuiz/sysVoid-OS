@@ -1,7 +1,7 @@
 name: Hosted PE validation
 on:
   push:
-    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging, dev/win32-d3d12-queue-staging, dev/win32-d3d12-resource-staging, dev/win32-d3d12-copy-staging, dev/win32-d3d12-view-staging, dev/win32-d3d12-root-staging, dev/win32-d3d12-draw-staging, dev/win32-d3d12-present-staging, dev/win32-d3d12-frames-staging, dev/win32-d3d12-indexed-staging, dev/win32-d3d12-rtv-staging, dev/win32-d3d12-viewport-staging, dev/win32-d3d12-depth-staging, dev/win32-d3d12-stencil-staging, dev/win32-d3d12-blend-staging]
+    branches: [dev/pe-binding-staging, dev/win32-install-staging, dev/win32-graphics-staging, dev/win32-presentation-staging, dev/win32-desktop-staging, dev/win32-dxgi-staging, dev/win32-render-staging, dev/win32-render-abi-staging, dev/win32-gaming-foundation, dev/virtio-gpu-staging, dev/virtio-scanout-staging, dev/win32-depth-staging, dev/win32-texture-present-staging, dev/win32-perspective-staging, dev/win32-clipping-staging, dev/win32-d3d12-objects-staging, dev/win32-d3d12-queue-staging, dev/win32-d3d12-resource-staging, dev/win32-d3d12-copy-staging, dev/win32-d3d12-view-staging, dev/win32-d3d12-root-staging, dev/win32-d3d12-draw-staging, dev/win32-d3d12-present-staging, dev/win32-d3d12-frames-staging, dev/win32-d3d12-indexed-staging, dev/win32-d3d12-rtv-staging, dev/win32-d3d12-viewport-staging, dev/win32-d3d12-depth-staging, dev/win32-d3d12-stencil-staging, dev/win32-d3d12-blend-staging, dev/win32-d3d12-indexed-blend-staging]
   pull_request:
     branches: [main]
 concurrency:
@@ -152,6 +152,10 @@ jobs:
         run: |
           rustc --edition=2024 --test scripts/dxgi_host.rs --target x86_64-unknown-linux-gnu -o target/registry-host/dxgi-tests
           target/registry-host/dxgi-tests
+      - name: Test experimental D3D12 objects and transactional output merger
+        run: |
+          rustc --edition=2024 --test scripts/d3dobjects_host.rs --target x86_64-unknown-linux-gnu -o target/registry-host/d3dobjects-tests
+          target/registry-host/d3dobjects-tests
       - name: Validate original DXGI software adapter and D3D12 capability probe
         run: |
           cargo build --release --locked --offline --features win32-dxgi-self-test --target-dir target/win32-dxgi-native
@@ -250,7 +254,7 @@ jobs:
         run: |
           cargo build --release --locked --offline --features win32-d3d12-stencil-self-test --target-dir target/d3stencil-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/d3stencil-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-d3stencil
-      - name: Verify D3D12 constant blend factors and RGBA color masks
+      - name: Verify D3D12 blend factors, indexed overlap and shared edges
         run: |
           cargo build --release --locked --offline --features win32-d3d12-blend-self-test --target-dir target/d3blend-native
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/d3blend-native/x86_64-unknown-uefi/release/sysvoid.efi --expect-win32-d3blend

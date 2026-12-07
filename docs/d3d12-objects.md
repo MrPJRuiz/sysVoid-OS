@@ -59,3 +59,34 @@ The experimental D24_UNORM_S8_UINT resource adds a persistent eight-bit stencil 
 ## Constant-factor blending and write masks
 
 Private PSO selector 4 | (RGBA write mask << 8) implements BLEND_FACTOR / INV_BLEND_FACTOR and ADD on a 32x32 RGBA8 texture. OMSetBlendFactor accepts one four-float array with exact factors 0, 0.5, or 1; null restores all ones. Factors are snapshotted per draw. Integer nearest rounding (half upward) combines opaque source and existing destination; mask bits preserve disabled RGBA channels. Each admitted nonindexed triangle blends on depth pass, and clears are unaffected. The full submission still rolls back on invalid vertex data. Hosted and isolated PE tests verify all 1024 pixels across two overlapping draws, changing factors, write mask preservation, null reset and invalid input. General source-alpha shader output, arbitrary float factors, blend operations, indexed overlap and multiple render targets remain unsupported. Qualification pending.
+
+## Indexed blending and fragment merge qualification
+
+The bounded indexed path now admits the existing constant-factor blend PSO.
+Each triangle merges its covered samples in primitive order, applying scissor,
+stencil, strict LESS depth (only with a DSV), blending, and RGBA write masks.
+An unbound DSV disables depth testing and depth writes for texture targets,
+including vertices at z=65535; the legacy private COLORREF buffer proof retains
+its internal depth buffer. Indexed triangles use top-left edge ownership in
+both windings, preventing shared-edge double blending. Legacy nonindexed
+private triangles retain their inclusive boundary convention.
+
+The complete list still uses staging: invalid indices or malformed geometry in
+a later primitive cannot commit earlier color/depth/stencil changes or clears.
+Synthetic addresses, generation validation and the existing 3/6-index limit
+remain in effect. This is a 32x32 original software experiment; standard device
+creation, feature-level support, arbitrary shader execution and hardware
+acceleration are still unavailable.
+
+Local qualification passed: all 25 hosted graphics/object tests; reproducible
+PE fixture rebuild and parser/staging validation; release UEFI kernel and ring-3
+ELF builds; and the `--expect-win32-d3blend` QEMU gate. Both isolated native PE
+clients now check three complete 1024-pixel images: nonindexed factor snapshots,
+a shared-edge indexed quad, and twice-blended overlapping indexed triangles at
+z=65535 with no DSV. Hosted checks additionally verify equal-depth rejection
+with a bound DSV, scissor-limited depth writes, reversed winding, both quad
+diagonals, and rollback after malformed second-primitive geometry. CI now
+explicitly runs the hosted D3D12 object suite as well as the expanded native gate.
+
+Reference for indexed edge ownership:
+https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-rasterizer-stage-rules

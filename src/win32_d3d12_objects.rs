@@ -241,7 +241,7 @@ impl Objects{
                 if let Some(v)=vertices{if !self.current(v.resource)||v.resource.slot==target.slot||states[v.resource.slot]==COPY_DEST{return false;}}
                 if let Some(g)=depth{if !self.depth_live(g)||depth_state!=DEPTH_WRITE||!initialized||!self.buffers[target.slot].texture{return false;}}
                 if matches!(self.pipeline_mode,2|3)&&(depth.is_none()||!self.stencil_enabled||!stencil_initialized){return false;}
-                if self.pipeline_mode==4&&(!self.buffers[target.slot].texture||indices.is_some()){return false;}
+                if self.pipeline_mode==4&&!self.buffers[target.slot].texture{return false;}
                 if !self.buffers[target.slot].texture{states[target.slot]=COPY_DEST;}
             }
             Work::CheckBindings(state)=>{
@@ -272,38 +272,48 @@ impl Objects{
             if let Work::Draw{binding,target,indices,vertices,viewport,scissor,depth:depth_binding,stencil_ref,blend,..}=w{
                 let (Binding::Cbv(v),Binding::Constant(rgb))=(binding.bindings[0],binding.bindings[1])else{return false;};
                 let v=vertices.unwrap_or(v);
-                let input=&staged[v.resource.slot].bytes[v.offset..v.offset+v.len];
-                use crate::software_gpu::depth::{Vertex,Program,valid,raster};
+                use crate::software_gpu::depth::{Vertex,Program,valid,fragments};
                 if rgb>0xffffff{return false;}
                 let program=Program::new([0x01000000|rgb,0x02000000,0x03000000,0]).unwrap();
-                let mut pixels=[0u32;1024];let mut depth=if depth_binding.is_some(){staged_depth}else{[u16::MAX;1024]};
-                let prior_depth=depth;
-                if staged[target.slot].texture{for (p,b) in pixels.iter_mut().zip(staged[target.slot].bytes.chunks_exact(4)){*p=u32::from_le_bytes(b.try_into().unwrap());}}
+                let texture=staged[target.slot].texture;
+                // Preserve the original private buffer draw's per-command clear.
+                if !texture{for (j,out) in staged[target.slot].bytes.chunks_exact_mut(4).enumerate(){if viewport.contains(j%32,j/32)&&scissor.contains(j%32,j/32){out.fill(0);}}}
+                let mut private_depth=[u16::MAX;1024];
                 let mut ids=[0usize,1,2,0,0,0];let mut count=3;
                 if let Some(index)=indices{
                     let raw=&staged[index.resource.slot].bytes[index.offset..index.offset+index.len];
                     count=raw.len()/2;
                     for (i,pair) in raw.chunks_exact(2).enumerate(){ids[i]=u16::from_le_bytes(pair.try_into().unwrap())as usize;}
                 }
+                let (a,b)=staged.split_at_mut(1);
+                let (output,source)=if target.slot==0{(&mut a[0],&b[0])}else{(&mut b[0],&a[0])};
+                let input=&source.bytes[v.offset..v.offset+v.len];
                 if ids[..count].iter().any(|&i|i>=input.len()/4){return false;}
                 for triangle in ids[..count].chunks_exact(3){
                     let vertices=core::array::from_fn(|i|{let at=4*triangle[i];Vertex{x:input[at],y:input[at+1],z:u16::from_le_bytes([input[at+2],input[at+3]])}});
                     if !valid(vertices){return false;}
                     let vertices=vertices.map(|v|viewport.transform(v));
-                    // An otherwise valid triangle may become degenerate at small viewports.
-                    if valid(vertices){raster(&mut pixels,&mut depth,vertices,program);}
-
+                    // Merge each primitive in order. Coverage is independent of
+                    // depth: an unbound DSV disables depth tests and writes.
+                    fragments(vertices,program,indices.is_some(),|j,z,pixel|{
+                        if !viewport.contains(j%32,j/32)||!scissor.contains(j%32,j/32){return;}
+                        if self.pipeline_mode==3&&staged_stencil[j]!=stencil_ref{return;}
+                        if depth_binding.is_some(){
+                            if z>=staged_depth[j]{return;}
+                            staged_depth[j]=z;
+                        }else if !texture{
+                            if z>=private_depth[j]{return;}
+                            private_depth[j]=z;
+                        }
+                        if self.pipeline_mode==2{staged_stencil[j]=stencil_ref;}
+                        let out=&mut output.bytes[4*j..4*j+4];
+                        let src=if texture{pixel|0xff000000}else{pixel};
+                        let color=if self.pipeline_mode==4{
+                            blend.apply(src,u32::from_le_bytes(out.try_into().unwrap()),self.blend_mask)
+                        }else{src};
+                        out.copy_from_slice(&color.to_le_bytes());
+                    });
                 }
-                let texture=staged[target.slot].texture;
-                for (j,(out,pixel)) in staged[target.slot].bytes.chunks_exact_mut(4).zip(pixels).enumerate(){if !viewport.contains(j%32,j/32)||!scissor.contains(j%32,j/32){continue;}
-                    if self.pipeline_mode==3&&staged_stencil[j]!=stencil_ref{continue;}
-                    if self.pipeline_mode==2&&depth[j]!=prior_depth[j]{staged_stencil[j]=stencil_ref;}
-                    if depth_binding.is_some(){staged_depth[j]=depth[j];}
-                    let p=if self.pipeline_mode==4{
-                        let old=u32::from_le_bytes(out.try_into().unwrap());
-                        if depth[j]!=prior_depth[j]{blend.apply(pixel|0xff000000,old,self.blend_mask)}else{old}
-                    }else if texture&&depth[j]!=prior_depth[j]{pixel|0xff000000}else{pixel};
-                    out.copy_from_slice(&p.to_le_bytes());}
             }
             if let Work::Copy{dst,src,dst_offset,src_offset,len}=w{
                 let (a,b)=staged.split_at_mut(1);
@@ -768,6 +778,60 @@ mod tests{
         fn validate(&self,a:u64,n:usize,w:bool)->bool{a>=16&&a.checked_add(n as u64).is_some_and(|e|e<=512)&&(!w||a>=128)}
         fn copy_in(&self,a:u64,o:&mut[u8])->bool{if !self.validate(a,o.len(),false){return false;}o.copy_from_slice(&self.0[a as usize..a as usize+o.len()]);true}
         fn copy_out(&mut self,a:u64,b:&[u8])->bool{if !self.validate(a,b.len(),true){return false;}self.0[a as usize..a as usize+b.len()].copy_from_slice(b);true}
+    }
+    fn indexed_blend_fixture()->Objects{
+        let mut d=Objects::new(48,56);
+        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0];d.open=true;
+        d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=4;d.blend_mask=3;
+        d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
+        d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
+        d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
+        d.buffers[0].bytes[..16].copy_from_slice(&[4,4,255,255,24,4,255,255,4,24,255,255,24,24,255,255]);
+        d.buffers[0].bytes[256..268].copy_from_slice(&[0,0,1,0,2,0,2,0,1,0,3,0]);
+        d.binding=RootState{generation:1,bindings:[Binding::Cbv(d.resolve_va(d.va(0),256).unwrap()),Binding::Constant(0xff),Binding::Empty,Binding::Empty]};
+        d.target=d.resource(104);d.pipeline_bound=1;d.topology=4;
+        d.index_view=d.resolve_range(d.va(0)+256,12);d.blend=Blend{factor:[1;4]};d
+    }
+    #[test]fn indexed_blend_shared_edges_overlap_depth_and_late_rollback(){
+        let mut m=M([0;512]);let mut d=indexed_blend_fixture();let target=d.target.unwrap();
+        // z=65535 must still produce fragments when there is no DSV.
+        assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);
+        assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{
+            let expected=if (4..24).contains(&x)&&(4..24).contains(&y){0xffff0080u32}else{0xffff0000};
+            assert_eq!(&d.buffers[1].bytes[4*(y*32+x)..4*(y*32+x)+4],&expected.to_le_bytes());
+        }}
+        // Malformed geometry in primitive two is discovered after primitive
+        // one has already written to staging; nothing may reach live backing.
+        let saved=d.buffers[1].bytes;d.buffers[0].bytes[12]=99;
+        assert!(!d.execute_work());assert_eq!(d.buffers[1].bytes,saved);
+        d.buffers[0].bytes[12]=24;
+        // Two identical primitives blend twice, including equal-depth samples.
+        d.count=0;d.buffers[0].bytes[262..268].copy_from_slice(&[0,0,1,0,2,0]);
+        assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{
+            let expected=if x>=4&&y>=4&&x+y<27{0xffff00c0u32}else{0xffff0000};
+            assert_eq!(&d.buffers[1].bytes[4*(y*32+x)..4*(y*32+x)+4],&expected.to_le_bytes());
+        }}
+        // An invalid second primitive must roll back the first and the clear.
+        let saved=d.buffers[1].bytes;let depth=d.depth;let stencil=d.stencil;
+        d.buffers[0].bytes[266]=64;assert!(!d.execute_work());
+        assert_eq!(d.buffers[1].bytes,saved);assert_eq!(d.depth,depth);assert_eq!(d.stencil,stencil);
+        // With a DSV, strict LESS admits only the first equal-depth primitive.
+        d.buffers[0].bytes[266]=2;for i in [2,6,10,14]{d.buffers[0].bytes[i..i+2].copy_from_slice(&10u16.to_le_bytes());}
+        d.count=0;d.depth_generation=1;d.depth_state=DEPTH_WRITE;d.depth_bound=Some(1);
+        d.scissor=Region::checked(0,0,12,32).unwrap();
+        assert_eq!(d.record(Work::Clear{target,color:0xffff0000}),OK);
+        assert_eq!(d.record(Work::ClearDepth{generation:1,value:u16::MAX}),OK);
+        assert_eq!(d.call(&mut m,154,[80,6,1,0,0]),OK);assert!(d.execute_work());
+        for y in 0..32{for x in 0..32{
+            let inside=x>=4&&x<12&&y>=4&&x+y<27;let j=y*32+x;
+            let expected=if inside{0xffff0080u32}else{0xffff0000};
+            assert_eq!(&d.buffers[1].bytes[4*j..4*j+4],&expected.to_le_bytes());
+            assert_eq!(d.depth[j],if inside{10}else{u16::MAX});
+        }}
     }
     #[test]fn blend_factors_masks_snapshots_and_rollback(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
