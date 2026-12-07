@@ -113,6 +113,34 @@ mod tests {
     fn fixture(name: &str) -> Vec<u8> {
         std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pe-fixture/win32").join(name)).unwrap()
     }
+    // Exercise the exact native loader before QEMU, including the enlarged
+    // footprint executable. Parser-only checks cannot catch a staging-size
+    // mismatch or an unsupported import in a real three-image plan.
+    #[test]
+    fn all_d3d12_fixtures_bind_with_native_staging_limits() {
+        let kernel=fixture("Kernel32.dll");
+        let dll=fixture("d3d12.dll");
+        assert_eq!(pe::Image::inspect_dll(&kernel).unwrap().image_size(),12288);
+        assert_eq!(pe::Image::inspect_dll(&dll).unwrap().image_size(),12288);
+        for name in ["d3d12.exe","d3dobjects.exe","d3dqueue.exe","d3dresource.exe",
+            "d3dcopy.exe","d3dview.exe","d3droot.exe","d3ddraw.exe","d3dframes.exe",
+            "d3dindexed.exe","d3drtv.exe","d3dviewport.exe","d3ddepth.exe",
+            "d3dstencil.exe","d3dblend.exe","d3dtexturecopy.exe","d3dfootprint.exe",
+            "d3dlayout.exe","d3dmap.exe"] {
+            let exe=fixture(name);
+            let size=pe::Image::parse(&exe).unwrap().image_size();
+            assert!(size==12288||(name=="d3dfootprint.exe"&&size==16384),"{name}: size {size}");
+            let mut e=vec![0xa5;size];let mut k=vec![0x5a;12288];let mut d=vec![0x55;12288];
+            // Rejection with a wrong-size span must not mutate any image.
+            assert!(matches!(Plan::fixed_selected(Library::D3d12,&exe,&kernel,&dll,
+                &mut e[..size-1],&mut k,&mut d),Err(Error::Address)));
+            assert!(e.iter().all(|&b|b==0xa5)&&k.iter().all(|&b|b==0x5a)&&d.iter().all(|&b|b==0x55));
+            let plan=Plan::fixed_selected(Library::D3d12,&exe,&kernel,&dll,&mut e,&mut k,&mut d)
+                .unwrap_or_else(|err|panic!("{name}: {err:?}"));
+            assert!(plan.layout().is_ok(),"{name}: native layout rejected");
+        }
+    }
+
     #[test]
     fn binds_both_libraries_and_rejects_wrong_identity_without_writes() {
         let exe = fixture("multi.exe");
