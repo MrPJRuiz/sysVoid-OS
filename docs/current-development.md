@@ -85,3 +85,11 @@ results. An older refusal test assumed all constant blocks were unsupported;
 it now verifies global/invalid constants and repeated blocks are refused.
 The revised qualification is pending. This is not a public D3D12 shader
 pipeline or hardware shader execution.
+
+## Fixed-vector arithmetic (staging)
+
+The corrected scalar constants and binary32 implementation passed the eleven-step focused gate in run 240 (47834061648). Full OS regression is still running.
+
+The offline evaluator now accepts homogeneous fixed vectors of two through four lanes. Each lane uses the existing bounded scalar evaluator, with argument-major flattened inputs, finite floating-point checks and modulo integer arithmetic. A failed lane prevents any result from being returned. Vector constants are restricted to whole-vector zero. Scalable vectors, mixed types, lane insertion/extraction, shuffles, memory access and calls remain unsupported. Compiler-assembled vector fixtures check four-lane f32 addition/multiplication, two-lane i8 wraparound, invalid lane counts and nonfinite input refusal. Qualification pending. This remains an offline CPU evaluator, not a D3D12 pipeline or GPU shader runtime.
+
+Next: qualify vector arithmetic and add typed lane extraction/insertion with explicit index bounds.
