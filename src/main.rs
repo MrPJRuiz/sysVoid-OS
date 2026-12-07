@@ -159,6 +159,8 @@ mod win32_d3d12_objects;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_container;
 #[cfg(feature="win32-d3d12-object-self-test")]
+mod shader_signature;
+#[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_bitstream;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_types;
@@ -352,6 +354,8 @@ fn kernel_main(
         serial::write(b"sysVoid: post-PE graphics stack guard verified\r\n");
         if !shader_container::qualification(){serial::write(b"sysVoid: shader structural inspection failed\r\n");halt();}
         serial::write(b"sysVoid: bounded DirectX shader container structure and malformed range rejection verified\r\n");
+        if !shader_signature::qualification(){serial::write(b"sysVoid: shader signature qualification failed\r\n");halt();}
+        serial::write(b"sysVoid: bounded SM6 signature rows and private float4 linkage verified\r\n");
         if !shader_bitstream::qualification(){serial::write(b"sysVoid: LLVM bitstream structural decoding failed\r\n");halt();}
         serial::write(b"sysVoid: bounded LLVM bitstream record decoding and malformed block rejection verified\r\n");
         if !shader_stage::qualification(){serial::write(b"sysVoid: private float4 shader stage qualification failed\r\n");halt();}
