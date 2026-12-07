@@ -82,6 +82,7 @@ def check_structural(inspector, root):
     invoke(link + [v], expected_error="missing pixel container")
     invoke(link + [v, p, "extra"], expected_error="usage: shader-inspect --link-signatures VERTEX PIXEL")
     invoke([inspector, "--signatures", bad], expected_error="signature: Name")
+    invoke([inspector, "--dxil-entry", v], expected_error="DXIL entry metadata: Structure")
     print("Structural signature/linkage gate passed; compiler output and execution not tested.")
 
 
@@ -130,6 +131,7 @@ def main():
                     raise RuntimeError(f"{name}: missing DXIL metadata inventory")
                 print(f"{name} metadata records:")
                 print(inventory.strip())
+                print(invoke([inspector, "--dxil-entry", str(binary)], marker=f"entry_stage={stage} entry_name=main").strip())
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
