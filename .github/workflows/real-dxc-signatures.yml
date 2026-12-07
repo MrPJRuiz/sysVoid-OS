@@ -105,13 +105,16 @@ jobs:
           printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), CBV(b0, flags=DATA_VOLATILE)"' > "$fixtures/cbv11.hlsl"
           "$work/bin/dxc" -T rootsig_1_0 -E ROOT_SIGNATURE -Fo "$fixtures/cbv10.bin" "$fixtures/cbv10.hlsl"
           "$work/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/cbv11.bin" "$fixtures/cbv11.hlsl"
+          printf '%s\n' 'cbuffer C : register(b0) { float4 tint; }; float4 main(float4 p : SV_Position) : SV_Target { return p * tint; }' > "$fixtures/cbv_pixel.hlsl"
+          "$work/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/cbv_pixel.dxil" "$fixtures/cbv_pixel.hlsl"
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o target/dxc-host/check-dxil-draw
-          target/dxc-host/check-dxil-draw "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin"
+          target/dxc-host/check-dxil-draw "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin" "$fixtures/cbv_pixel.dxil"
       - name: Build opt-in native DXIL EFI and boot-check images
         shell: bash
         run: |
           set -euo pipefail
           fixtures="$RUNNER_TEMP/sysvoid-dxc/native-fixtures"
+          export SYSVOID_DXIL_CBV_PIXEL_FIXTURE="$fixtures/cbv_pixel.dxil"
           export SYSVOID_DXIL_CBV10_FIXTURE="$fixtures/cbv10.bin"
           export SYSVOID_DXIL_CBV11_FIXTURE="$fixtures/cbv11.bin"
           export SYSVOID_DXIL_ROOT10_FIXTURE="$fixtures/root10.bin"
