@@ -203,7 +203,11 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             return None
         if not all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x6a01,0x6a02)):
             return None
-        return boot_outcome(output, "dxil-stage", ext4_damage)
+        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified")):
+            return None
+        if boot_outcome(output, "win32-d3objects", ext4_damage) is None:
+            return None
+        return "isolated PE standard DXIL clients and D3D12 object regression verified"
     if mode == "dxil-stage":
         if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified")):
             return None
@@ -919,6 +923,12 @@ def smoke(
     iso: Path | None = None, iso_usb: bool = False, ext4_damage: str = "superblock",
     interrupt_image: Path | None = None, recovery_image: Path | None = None,
 ) -> None:
+    # The DXIL PE feature includes the cumulative Win32/D3D12 object tests.
+    # Reuse their disposable writable NVMe fixture and all disk checks, but
+    # require the additional DXIL-specific serial/exit-status oracle.
+    qualification_mode = mode
+    if mode == "dxil-pe":
+        mode = "win32-d3objects"
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
         if iso is not None:
@@ -1143,7 +1153,7 @@ def smoke(
                                         ack.sendall(b"K")
                                     scanout_verified+=1
                                     print("PASS: independent virtio GPU scanout screenshot verifies all 4096 pixels")
-                    outcome = boot_outcome(output, mode, ext4_damage)
+                    outcome = boot_outcome(output, qualification_mode, ext4_damage)
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
                     if mode not in NVME_FAILURE_MODES:
                         markers += (TIMER, b"sysVoid: owned kernel stack and boundary canary verified")
