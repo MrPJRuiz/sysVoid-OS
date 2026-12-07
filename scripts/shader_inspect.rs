@@ -9,25 +9,40 @@ mod shader_ir;
 mod shader_types;
 #[path="../src/shader_arithmetic.rs"]
 mod shader_arithmetic;
+#[path="../src/shader_stage.rs"]
+mod shader_stage;
 use std::io::Read;
 fn main(){
     if let Err(e)=run(){eprintln!("Shader inspection refused: {e}");std::process::exit(1);}
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
-    let evaluate=first=="--eval-integer"||float;
+    let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
+    let evaluate=first=="--eval-integer"||float||stage.is_some();
     let path=if raw||evaluate||records{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
     if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Err("regular file required".into());}
     let mut bytes=Vec::new();
     file.take(shader_container::MAX_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if let Some(stage)=stage{
+        let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
+        if raw_inputs.len()!=p.inputs()*4{return Err("incorrect stage input count".into());}
+        let mut registers=[[0.0f32;4];2];
+        for (i,v) in raw_inputs.iter().enumerate(){registers[i/4][i%4]=v.to_str().ok_or("non-UTF8 input")?.parse().map_err(|_|"invalid f32")?;}
+        let registers=&registers[..p.inputs()];
+        match stage{
+            shader_stage::Stage::Vertex=>{let [a,b,c,d]=p.vertex_position(registers).map_err(|e|format!("stage execution: {e:?}"))?;println!("position={a},{b},{c},{d}");},
+            shader_stage::Stage::Pixel=>{let [a,b,c,d]=p.pixel_rgba8(registers).map_err(|e|format!("stage execution: {e:?}"))?;println!("rgba8={a},{b},{c},{d}");}
+        }
+        return Ok(());
+    }
     if evaluate{
         let p=shader_arithmetic::compile(&bytes).map_err(|e|format!("restricted arithmetic: {e:?}"))?;
         if p.is_float()!=float{return Err("arithmetic mode does not match function type".into());}
