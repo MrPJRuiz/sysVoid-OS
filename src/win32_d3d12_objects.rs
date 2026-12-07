@@ -406,6 +406,20 @@ impl Objects{
         }
         true
     }
+    /// Capture only the committed first programmed submission from the
+    /// original PE probe. No guest address or uncommitted backing escapes.
+    #[cfg(feature="virtio-d3d12-present-self-test")]
+    pub fn capture_programmed_draw(&self,out:&mut [u32;1024])->bool{
+        if self.removed||self.open||self.poisoned||self.submitted!=1||self.count!=2{return false;}
+        let (Work::Barrier{resource,before:COMMON,after:RENDER_TARGET},Work::Programmed{target,pipeline,..})=(self.work[0],self.work[1])else{return false;};
+        if resource!=target||!self.guest_draw_valid(target,pipeline)||self.buffers[target.slot].state!=RENDER_TARGET{return false;}
+        let bytes=self.storage.get(target.slot);
+        if bytes.len()<4096{return false;}
+        for (pixel,raw) in out.iter_mut().zip(bytes[..4096].chunks_exact(4)){
+            *pixel=u32::from_le_bytes(raw.try_into().unwrap());
+        }
+        true
+    }
     /// Supervisor-only programmed draw bridge. No guest syscall or public
     /// pipeline descriptor can reach it. Validate the captured resource
     /// generation before accessing its backing; publish only after success.
