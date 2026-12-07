@@ -205,6 +205,29 @@ pub struct Binding{pub values:usize,pub major:u8,pub minor:u8,pub function_id:u6
 pub struct StageIo{pub load:u64,pub store:u64}
 /// Offline resource declaration type inspection. Does not resolve the
 /// metadata value IDs, authorize a binding, or execute resource instructions.
+/// Inspect the exact single t0/space0 Texture2D<float> declaration subset.
+/// No descriptor heap, texture loads, sampling or native execution enabled.
+pub fn inspect_texture_binding(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<(),Error>{
+    if m.stage!=0||major!=6||minor!=0{return Err(Error::Unsupported);}
+    let row=shader_metadata::inspect_texture(bytes,m.stage).map_err(|_|Error::Entry)?;
+    let types=shader_types::inspect(bytes).map_err(Error::Types)?;
+    let mut state=State::new(&types);let mut error=None;
+    shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
+    if let Some(e)=error{return Err(e);}
+    state.finish(m,major,minor)?;
+    let ty=state.type_id(row.symbol.ty)?;
+    if state.value(row.symbol.value)?!=(Value::Undef{ty}){return Err(Error::Type);}
+    let ptr=types.get(ty).ok_or(Error::Type)?;
+    if ptr.kind!=(Kind::Pointer{address_space:0,opaque:false})||ptr.references().len()!=1{return Err(Error::Type);}
+    let shape=types.get(ptr.references()[0]).ok_or(Error::Type)?;
+    if !matches!(shape.kind,Kind::Struct{packed:false}){return Err(Error::Type);}
+    let mut fields=[0;8];
+    for (out,v) in fields.iter_mut().zip(row.fields){*out=state.typed_integer(v,32)?;}
+    // Resource class SRV (list slot 0), resource kind Texture2D (2),
+    // one descriptor, non-MS (0), element type tag (0), F32 (9).
+    if fields!=[0,0,0,1,2,0,0,9]{return Err(Error::Unsupported);}
+    Ok(())
+}
 pub fn inspect_cbuffer_types(bytes:&[u8],row:&shader_metadata::CBufferRow)->Result<(),Error>{
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let symbol=types.get(u16::try_from(row.symbol.ty).map_err(|_|Error::Type)?).ok_or(Error::Type)?;
