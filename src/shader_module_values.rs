@@ -6,7 +6,7 @@ const NAME_LIMIT:usize=128;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Structure,Unsupported,Limit,Reference,Type,Entry,Version}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),CbHandle,CbRow,TextureHandle,SamplerHandle,TextureRow{ x:u16,y:u16 },SampleRow{u:u8,v:u8},Other}
+enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),CbHandle,CbRow,TextureHandle,SamplerHandle,TextureRow{ x:u16,y:u16 },SampleRow{u:u8,v:u8,lod:Option<u8>},Other}
 #[derive(Clone,Copy)]
 struct Symbol{bytes:[u8;NAME_LIMIT],len:usize}
 const EMPTY_SYMBOL:Symbol=Symbol{bytes:[0;NAME_LIMIT],len:0};
@@ -307,7 +307,7 @@ pub fn inspect(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Resul
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct IoProgram{outputs:[u8;4],ops:[FloatOp;32],count:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum FloatOp{Sample{u:u8,v:u8,lane:u8},Texture{ x:u16,y:u16,lane:u8 },CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
+enum FloatOp{SampleMip{u:u8,v:u8,lod:u8,lane:u8},Sample{u:u8,v:u8,lane:u8},Texture{ x:u16,y:u16,lane:u8 },CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
 /// Explicit CPU-only, single-mip RGBA32F or RGBA8 UNORM image, row-major and bounded.
 #[derive(Clone,Copy)]
 pub struct TextureView<'a>{width:usize,height:usize,texels:TexturePixels<'a>}
@@ -502,23 +502,27 @@ impl IoProgram{
         self.run_with_cbv(input,None)
     }
     pub fn run_with_cbv(&self,input:[f32;4],cbv:Option<[f32;4]>)->Result<[f32;4],Error>{
-        self.run_resources(input,cbv,None,None)
+        self.run_resources(input,cbv,None,None,None)
     }
     pub fn run_with_texture(&self,input:[f32;4],texture:TextureView<'_>)->Result<[f32;4],Error>{
-        self.run_resources(input,None,Some(texture),None)
+        self.run_resources(input,None,Some(texture),None,None)
     }
     pub fn run_with_sampler(&self,input:[f32;4],texture:TextureView<'_>,filter:TextureFilter)->Result<[f32;4],Error>{
         self.run_with_addressed_sampler(input,texture,TextureSampler::clamp(filter))
     }
     pub fn run_with_addressed_sampler(&self,input:[f32;4],texture:TextureView<'_>,sampler:TextureSampler)->Result<[f32;4],Error>{
-        self.run_resources(input,None,Some(texture),Some(sampler))
+        self.run_resources(input,None,Some(texture),Some(sampler),None)
     }
-    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureSampler>)->Result<[f32;4],Error>{
+    pub fn run_with_mip_sampler(&self,input:[f32;4],texture:TextureMipChain<'_>,sampler:TextureSampler)->Result<[f32;4],Error>{
+        self.run_resources(input,None,None,Some(sampler),Some(texture))
+    }
+    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureSampler>,mips:Option<TextureMipChain<'_>>)->Result<[f32;4],Error>{
         if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
         let mut values=[0.0f32;36];values[..4].copy_from_slice(&input);
         for (i,&op) in self.ops[..self.count].iter().enumerate(){
             let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
             let v=match op{
+                FloatOp::SampleMip{u,v,lod,lane}=>*mips.as_ref().ok_or(Error::Unsupported)?.sample_level(get(u)?,get(v)?,get(lod)?,filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Sample{u,v,lane}=>*texture.as_ref().ok_or(Error::Unsupported)?.sample_addressed(get(u)?,get(v)?,filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Texture{x,y,lane}=>texture.as_ref().ok_or(Error::Unsupported)?.load(x,y,lane)?,
                 FloatOp::CBuffer(lane)=>*cbv.as_ref().ok_or(Error::Unsupported)?.get(lane as usize).ok_or(Error::Reference)?,
@@ -537,12 +541,12 @@ struct Body<'a,'t>{
     state:&'a mut State<'t>,io:StageIo,active:bool,seen:bool,declared:bool,
     local:bool,local_seen:bool,ty:Option<u16>,calls:usize,returned:bool,
     outputs:[u8;4],written:u8,ops:[FloatOp;32],op_count:usize,
-    cbv:Option<[u64;2]>,texture:Option<[u64;2]>,sampled:bool,precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
+    cbv:Option<[u64;2]>,texture:Option<[u64;2]>,sampled:bool,mipped:bool,precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
 }
 impl<'a,'t> Body<'a,'t>{
     fn new(state:&'a mut State<'t>,io:StageIo,precise:Option<shader_metadata::Precise>)->Self{
         Self{state,io,active:false,seen:false,declared:false,local:false,local_seen:false,
-            cbv:None,texture:None,sampled:false,ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
+            cbv:None,texture:None,sampled:false,mipped:false,ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
     }
     fn relative(&self,distance:u64)->Result<Value,Error>{
         if distance==0{return Err(Error::Reference);}
@@ -649,7 +653,8 @@ impl<'a,'t> Body<'a,'t>{
             if *lane>=4{return Err(Error::Unsupported);}
             let op=match self.relative(*aggregate)?{
                 Value::TextureRow{x,y} if !self.sampled=>FloatOp::Texture{x,y,lane:*lane as u8},
-                Value::SampleRow{u,v} if self.sampled=>FloatOp::Sample{u,v,lane:*lane as u8},
+                Value::SampleRow{u,v,lod:None} if self.sampled=>FloatOp::Sample{u,v,lane:*lane as u8},
+                Value::SampleRow{u,v,lod:Some(lod)} if self.mipped=>FloatOp::SampleMip{u,v,lod,lane:*lane as u8},
                 _=>return Err(Error::Type),
             };
             let id=self.emit(op)?;
@@ -687,8 +692,9 @@ impl<'a,'t> Body<'a,'t>{
                     _ if self.integer(operand,32)?==0=>{},_=>return Err(Error::Unsupported),
                 }}
                 let lod=self.float_ref(a[14])?;
+                if self.mipped{return self.state.push(Value::SampleRow{u,v,lod:Some(lod)});}
                 if lod<4||self.ops.get(usize::from(lod)-4)!=Some(&FloatOp::Constant(0)){return Err(Error::Unsupported);}
-                return self.state.push(Value::SampleRow{u,v});
+                return self.state.push(Value::SampleRow{u,v,lod:None});
             }
             if callee==load{
                 if a.len()!=13||opcode!=66||self.relative(a[5])?!=Value::TextureHandle||self.integer(a[6],32)?!=0{return Err(Error::Unsupported);}
@@ -734,21 +740,27 @@ impl<'a,'t> Body<'a,'t>{
     }
 }
 pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
-    compile_io(bytes,m,major,minor,sig,false,false,false)
+    compile_io(bytes,m,major,minor,sig,false,false,false,false)
 }
 pub fn compile_stage_cbv(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
     if m.stage!=0{return Err(Error::Unsupported);}
-    compile_io(bytes,m,major,minor,sig,true,false,false)
+    compile_io(bytes,m,major,minor,sig,true,false,false,false)
 }
 pub fn compile_stage_texture(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
     inspect_texture_binding(bytes,m,major,minor)?;
-    compile_io(bytes,m,major,minor,sig,false,true,false)
+    compile_io(bytes,m,major,minor,sig,false,true,false,false)
 }
 pub fn compile_stage_sampled(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
     inspect_texture_kind(bytes,m,major,minor,true)?;
-    compile_io(bytes,m,major,minor,sig,false,true,true)
+    compile_io(bytes,m,major,minor,sig,false,true,true,false)
 }
-fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>,cbv:bool,texture:bool,sampled:bool)->Result<IoProgram,Error>{
+/// Offline mip-enabled shader compiler. Native PSO construction retains
+/// compile_stage_sampled and its strict mip-zero instruction policy.
+pub fn compile_stage_mipped(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
+    inspect_texture_kind(bytes,m,major,minor,true)?;
+    compile_io(bytes,m,major,minor,sig,false,true,true,true)
+}
+fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>,cbv:bool,texture:bool,sampled:bool,mipped:bool)->Result<IoProgram,Error>{
     if major!=6||minor!=0{return Err(Error::Unsupported);}
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let mut state=State::new(&types);let mut error=None;
@@ -766,7 +778,7 @@ fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&cra
     if let Some(p)=m.precise{if state.integer32(p.value,p.ty)?!=1{return Err(Error::Unsupported);}}
     let mut body=Body::new(&mut state,io,m.precise);
     body.cbv=cbv_intrinsics;
-    body.sampled=sampled;
+    body.sampled=sampled;body.mipped=mipped;
     if texture{body.texture=Some(body.state.texture_intrinsics(sampled)?);}
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=body.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
@@ -861,6 +873,10 @@ mod io_tests{
         assert_eq!(chain.sample_level(0.5,0.5,1.5,linear),Ok([0.5,0.0,0.0,1.0]));
         assert_eq!(chain.sample_level(0.5,0.5,f32::MAX,linear),Ok([1.0,0.0,0.0,1.0]));
         assert_eq!(chain.sample_level(0.5,0.5,f32::NAN,linear),Err(Error::Unsupported));
+        let mut ops=[FloatOp::Constant(0);32];for i in 0..4{ops[i]=FloatOp::SampleMip{u:0,v:1,lod:2,lane:i as u8};}
+        let program=IoProgram{outputs:[4,5,6,7],ops,count:4};
+        assert_eq!(program.run_with_mip_sampler([0.5,0.5,1.5,1.0],chain,linear),Ok([0.5,0.0,0.0,1.0]));
+        assert_eq!(program.run_with_sampler([0.5,0.5,1.5,1.0],chain.level(0).unwrap(),TextureFilter::Linear),Err(Error::Unsupported));
         assert!(chain.level(3).is_err());assert!(TextureMipChain::new(4,5,3,TextureFormat::R8,&pixels).is_err());
         assert!(TextureMipChain::new(1,1,2,TextureFormat::R8,&[0;2]).is_err());
     }
