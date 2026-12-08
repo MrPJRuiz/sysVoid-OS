@@ -316,6 +316,39 @@ enum TexturePixels<'a>{Float(&'a [[f32;4]]),Rgba8(&'a [u8])}
 /// Reference sampling policy only; not yet exposed through a D3D12 sampler.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TextureFilter{Point,Linear}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TextureAddress{Clamp,Wrap,Mirror,Border}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct TextureSampler{pub filter:TextureFilter,pub u:TextureAddress,pub v:TextureAddress,pub border:[f32;4]}
+impl TextureSampler{
+    pub fn clamp(filter:TextureFilter)->Self{Self{filter,u:TextureAddress::Clamp,v:TextureAddress::Clamp,border:[0.0;4]}}
+}
+// Reduce before scaling, preserving the signed fractional part even for
+// negative coordinates near zero. At |c| >= 2^24 all finite binary32
+// coordinates are even integers, so both repeat periods reduce to zero.
+fn address_coordinate(c:f32,mode:TextureAddress)->f64{
+    match mode{
+        TextureAddress::Clamp=>f64::from(c.clamp(0.0,1.0)),
+        TextureAddress::Border=>f64::from(c.clamp(-1.0,2.0)),
+        TextureAddress::Wrap|TextureAddress::Mirror=>{
+            if c.abs()>=16777216.0{return 0.0;}
+            let whole=c as i32;
+            let fraction=f64::from(c)-f64::from(whole);
+            if mode==TextureAddress::Mirror{f64::from(whole.rem_euclid(2))+fraction}else{fraction}
+        }
+    }
+}
+fn floor_texel(x:f64)->i32{let i=x as i32;if x<f64::from(i){i-1}else{i}}
+fn address_texel(i:i32,n:usize,mode:TextureAddress)->Option<u16>{
+    let n=n as i32;
+    let i=match mode{
+        TextureAddress::Clamp=>i.clamp(0,n-1),
+        TextureAddress::Wrap=>i.rem_euclid(n),
+        TextureAddress::Mirror=>{let j=i.rem_euclid(2*n);if j<n{j}else{2*n-1-j}},
+        TextureAddress::Border=>{if i<0||i>=n{return None;}i},
+    };
+    Some(i as u16)
+}
 impl<'a> TextureView<'a>{
     pub fn new(width:usize,height:usize,texels:&'a [[f32;4]])->Result<Self,Error>{
         if !(1..=64).contains(&width)||!(1..=64).contains(&height)||width.checked_mul(height)!=Some(texels.len()){return Err(Error::Limit);}
@@ -359,6 +392,41 @@ impl<'a> TextureView<'a>{
         if result.iter().any(|x|!x.is_finite()){return Err(Error::Unsupported);}
         Ok(result)
     }
+    // Explicit per-axis addressing. Linear taps are addressed separately
+    // so wrap blends across the seam, mirror repeats edge texels, and
+    // border participates in interpolation without an out-of-bounds read.
+    pub fn sample_addressed(&self,u:f32,v:f32,sampler:TextureSampler)->Result<[f32;4],Error>{
+        if !u.is_finite()||!v.is_finite()||sampler.border.iter().any(|x|!x.is_finite()){return Err(Error::Unsupported);}
+        if sampler.u==TextureAddress::Clamp&&sampler.v==TextureAddress::Clamp{return self.sample_clamp(u,v,sampler.filter);}
+        let x=address_coordinate(u,sampler.u)*self.width as f64;
+        let y=address_coordinate(v,sampler.v)*self.height as f64;
+        let tap=|x:i32,y:i32,lane:u8|->Result<f32,Error>{
+            match (address_texel(x,self.width,sampler.u),address_texel(y,self.height,sampler.v)){
+                (Some(x),Some(y))=>self.load(x,y,lane),
+                _=>Ok(sampler.border[lane as usize]),
+            }
+        };
+        let mut out=[0.0;4];
+        if sampler.filter==TextureFilter::Point{
+            for (lane,value) in out.iter_mut().enumerate(){*value=tap(floor_texel(x),floor_texel(y),lane as u8)?;}
+        }else{
+            let x=x-0.5;let y=y-0.5;
+            let x0=floor_texel(x);let y0=floor_texel(y);
+            let tx=(x-f64::from(x0))as f32;let ty=(y-f64::from(y0))as f32;
+            for (lane,value) in out.iter_mut().enumerate(){
+                let lane=lane as u8;
+                let row=|j:i32|->Result<f32,Error>{
+                    if tx==1.0{return tap(x0+1,j,lane);}
+                    let a=tap(x0,j,lane)?;
+                    if tx==0.0{return Ok(a);}
+                    blend_texels(a,tap(x0+1,j,lane)?,tx)
+                };
+                *value=if ty==0.0{row(y0)?}else if ty==1.0{row(y0+1)?}else{blend_texels(row(y0)?,row(y0+1)?,ty)?};
+            }
+        }
+        if out.iter().any(|x|!x.is_finite()){return Err(Error::Unsupported);}
+        Ok(out)
+    }
     fn load(&self,x:u16,y:u16,lane:u8)->Result<f32,Error>{
         let (x,y)=(usize::from(x),usize::from(y));
         if lane>=4{return Err(Error::Reference);}
@@ -390,15 +458,18 @@ impl IoProgram{
         self.run_resources(input,None,Some(texture),None)
     }
     pub fn run_with_sampler(&self,input:[f32;4],texture:TextureView<'_>,filter:TextureFilter)->Result<[f32;4],Error>{
-        self.run_resources(input,None,Some(texture),Some(filter))
+        self.run_with_addressed_sampler(input,texture,TextureSampler::clamp(filter))
     }
-    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureFilter>)->Result<[f32;4],Error>{
+    pub fn run_with_addressed_sampler(&self,input:[f32;4],texture:TextureView<'_>,sampler:TextureSampler)->Result<[f32;4],Error>{
+        self.run_resources(input,None,Some(texture),Some(sampler))
+    }
+    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureSampler>)->Result<[f32;4],Error>{
         if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
         let mut values=[0.0f32;36];values[..4].copy_from_slice(&input);
         for (i,&op) in self.ops[..self.count].iter().enumerate(){
             let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
             let v=match op{
-                FloatOp::Sample{u,v,lane}=>*texture.as_ref().ok_or(Error::Unsupported)?.sample_clamp(get(u)?,get(v)?,filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
+                FloatOp::Sample{u,v,lane}=>*texture.as_ref().ok_or(Error::Unsupported)?.sample_addressed(get(u)?,get(v)?,filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Texture{x,y,lane}=>texture.as_ref().ok_or(Error::Unsupported)?.load(x,y,lane)?,
                 FloatOp::CBuffer(lane)=>*cbv.as_ref().ok_or(Error::Unsupported)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Constant(bits)=>f32::from_bits(bits),
@@ -689,6 +760,46 @@ mod io_tests{
         assert_eq!(t.sample_clamp(1.0,1.0,Point),Ok(pixels[3]));
         assert_eq!(t.sample_clamp(f32::NAN,0.0,Point),Err(Error::Unsupported));
         assert_eq!(t.sample_clamp(0.0,f32::INFINITY,Linear),Err(Error::Unsupported));
+    }
+    #[test]fn addressing_modes_handle_seams_and_signed_coordinates(){
+        use TextureAddress::{Clamp,Wrap,Mirror,Border};
+        use TextureFilter::{Point,Linear};
+        let pixels=[[0.0;4],[1.0;4]];
+        let t=TextureView::new(2,1,&pixels).unwrap();
+        let sample=|u,mode,filter|t.sample_addressed(u,0.5,TextureSampler{filter,u:mode,v:Clamp,border:[0.25;4]});
+        assert_eq!(sample(1.25,Wrap,Point),Ok([0.0;4]));
+        assert_eq!(sample(-0.25,Wrap,Point),Ok([1.0;4]));
+        assert_eq!(sample(-f32::from_bits(1),Wrap,Point),Ok([1.0;4]));
+        for c in [0.0,1.0,-1.0,2.0,f32::MAX,-f32::MAX]{
+            assert_eq!(sample(c,Wrap,Linear),Ok([0.5;4]));
+        }
+        assert_eq!(sample(1.25,Mirror,Point),Ok([1.0;4]));
+        assert_eq!(sample(-0.25,Mirror,Point),Ok([0.0;4]));
+        assert_eq!(sample(1.0,Mirror,Linear),Ok([1.0;4]));
+        assert_eq!(sample(2.0,Mirror,Linear),Ok([0.0;4]));
+        assert_eq!(sample(16777215.0,Mirror,Point),Ok([1.0;4]));
+        assert_eq!(sample(f32::MAX,Mirror,Point),Ok([0.0;4]));
+        assert_eq!(sample(1.0,Border,Point),Ok([0.25;4]));
+        assert_eq!(sample(-2.0,Border,Linear),Ok([0.25;4]));
+        assert_eq!(sample(0.0,Border,Linear),Ok([0.125;4]));
+        assert_eq!(sample(1.0,Border,Linear),Ok([0.625;4]));
+        assert_eq!(sample(f32::NAN,Wrap,Point),Err(Error::Unsupported));
+    }
+    #[test]fn addressed_shader_sampling_is_per_axis_and_bounded(){
+        use TextureAddress::{Wrap,Border,Mirror};
+        use TextureFilter::{Point,Linear};
+        let image=TextureView::rgba8(2,2,&[0,0,0,255,255,0,0,255,0,255,0,255,255,255,255,255]).unwrap();
+        let sampler=TextureSampler{filter:Linear,u:Wrap,v:Border,border:[0.0;4]};
+        assert_eq!(image.sample_addressed(0.0,0.0,sampler),Ok([0.25,0.0,0.0,0.5]));
+        let mut ops=[FloatOp::Constant(0);32];
+        for i in 0..4{ops[i]=FloatOp::Sample{u:0,v:1,lane:i as u8};}
+        let p=IoProgram{outputs:[4,5,6,7],ops,count:4};
+        assert_eq!(p.run_with_addressed_sampler([0.0,0.0,0.0,1.0],image,sampler),Ok([0.25,0.0,0.0,0.5]));
+        let one=TextureView::new(1,1,&[[1.0;4]]).unwrap();
+        let repeat=TextureSampler{filter:Linear,u:Mirror,v:Wrap,border:[0.0;4]};
+        assert_eq!(one.sample_addressed(-100.75,5.25,repeat),Ok([1.0;4]));
+        let invalid=TextureSampler{filter:Point,border:[f32::NAN;4],..repeat};
+        assert_eq!(one.sample_addressed(0.5,0.5,invalid),Err(Error::Unsupported));
     }
     #[test]fn filtering_unorm_non_square_and_degenerate_images(){
         use TextureFilter::{Point,Linear};
