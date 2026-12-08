@@ -51,6 +51,8 @@ jobs:
           target/network-tests/rtl8126-ocp
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/rtl8126_setup.rs -o target/network-tests/rtl8126-setup
           target/network-tests/rtl8126-setup
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/iommu_inventory.rs -o target/network-tests/iommu
+          target/network-tests/iommu
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_pci.rs -o target/network-tests/pci
           target/network-tests/pci
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_slaac.rs -o target/network-tests/slaac
