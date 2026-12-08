@@ -140,6 +140,11 @@ unsafe fn report_controller(services:*const BootServices,pci: *mut PciIo, _inven
                                     serial::write(b"\r\n");
                                     if let Some(rev)=crate::rtl8126_revision::identify(config[0],class as u16,tx_config){
                                         serial::write(rev.marker());
+                                        if aperture.length>=0x6d{
+                                            let mut status=0xffu8;
+                                            if unsafe{((*pci).read_memory)(pci,0,index as u8,0x6c,1,(&mut status as *mut u8).cast())}!=0{status=0xff;}
+                                            serial::write(crate::rtl8126_revision::link_marker(status));
+                                        }
                                         serial::write(b"sysVoid: expected Realtek firmware asset (not loaded): ");
                                         serial::write(rev.firmware_name().as_bytes());
                                         serial::write(b"\r\n");
