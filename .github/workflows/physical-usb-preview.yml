@@ -46,6 +46,8 @@ jobs:
           target/network-tests/pci
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_slaac.rs -o target/network-tests/slaac
           target/network-tests/slaac
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_pxe_path.rs -o target/network-tests/pxe-path
+          target/network-tests/pxe-path
       - name: Build read-only image
         shell: bash
         run: |
