@@ -75,6 +75,24 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
     let class = config[2] >> 16;
     if let Some(candidate) = crate::network_inventory::identify(config[0], class as u16) {
         serial::write(candidate.marker());
+        // Read only; never size a BAR by writing all ones on a live device.
+        let mut subsystem = 0u32;
+        let mut bar = [0u32; 6];
+        serial::write(b"sysVoid: PCI network revision=");
+        serial::write_hex(u64::from(config[2] & 255));
+        if unsafe { ((*pci).read_config)(pci, 2, 0x2c, 1, (&mut subsystem as *mut u32).cast()) } == 0 {
+            serial::write(b" subsystem=");
+            serial::write_hex(u64::from(subsystem));
+        }
+        serial::write(b"\r\n");
+        if unsafe { ((*pci).read_config)(pci, 2, 0x10, bar.len(), bar.as_mut_ptr().cast()) } == 0 {
+            serial::write(b"sysVoid: PCI network BAR registers (unvalidated)=");
+            for value in bar {
+                serial::write_hex(u64::from(value));
+                serial::write(b" ");
+            }
+            serial::write(b"\r\n");
+        }
     }
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     if (0x0300..=0x03ff).contains(&class){
