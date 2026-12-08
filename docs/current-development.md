@@ -365,3 +365,8 @@ Adds opt-in shader-visible sampler heap creation (type 1), descriptor increment 
 ## Dynamic sampler descriptor table root validation (development branch)
 
 Filtered Windows executable qualification passed all 12 real DXC/native steps and all 66 hosted PE steps. The public sampler API branch was promoted to staging. Adds a separate structural parser for root signatures 1.0/1.1 with exactly two descriptor tables: one t0 SRV and one s0 sampler. Restricts register spaces, range counts, offsets, flags, visibility, layout and static sampler count; keeps older parser paths disjoint. Synthetic truncation/field mutation tests and real DXC positive/negative fixtures are included. The new parser still requires verification against compiler serialization, and is deliberately not enabled in native root creation or draw submission until that gate passes. Main unchanged.
+
+
+## Dynamic sampler draw capture (development branch)
+
+Public sampler API qualification passed 12/12 DXC and 66/66 PE steps. New code enables the two-table root for opt-in PSO creation and binds parameter 1 to a shader-visible sampler descriptor. Draw commands capture the immutable descriptor revision; preflight refuses missing, overwritten or released samplers, and rendering resolves the captured filter on a copy of the PSO rather than mutating shared state. Real DXC hosted tests exercise both point and bilinear filtering, all pixels and rollback, missing sampler binding, descriptor rewrite and heap release. Root changes and command reset clear table binding. Native PE dynamic sampler draw qualification and new hosted verification remain pending; no hardware acceleration or general D3D12 conformance claim. Main unchanged.
