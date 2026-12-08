@@ -7,6 +7,7 @@ publish = false
 
 [features]
 qemu-net-self-test = []
+qemu-net-ipv4-self-test = ["qemu-net-self-test"]
 firmware-network-probe = []
 dxil-stage-self-test = []
 pe-self-test = []
