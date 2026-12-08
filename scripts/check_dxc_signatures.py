@@ -255,6 +255,10 @@ def main():
                     if name == "texture-sampler":
                         print("SampleLevel metadata inventory (not executable):")
                         print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
+                        pixels = ["0"] * 12 + ["1"] * 4 + ["0"] * 8
+                        # At the center of a 2x3 image, point selects the right middle texel; linear averages both.
+                        for mode, expected in (("--dxil-eval-point", "result=1.5,1.5,1,2"), ("--dxil-eval-linear", "result=1,1,0.5,1.5")):
+                            invoke([inspector, mode, str(binary), "0.5","0.5","0","1"] + pixels, marker=expected)
                     invoke(cmd, expected_error=texture_errors)
             invoke([inspector, "--dxil-texture", binaries["pixel"]], expected_error=texture_errors)
         # Actual serialized root tables, not hand-encoded substitutes.
