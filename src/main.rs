@@ -364,6 +364,8 @@ fn kernel_main(
                 serial::write(b"sysVoid: DXIL dynamic sampler qualification failed\r\n");halt();
             }
             serial::write(b"sysVoid: DXIL dynamic sampler rendering and rollback verified\r\n");
+            if !win32_d3d12_objects::dxil_mip_draw_qualification(vs,include_bytes!(env!("SYSVOID_DXIL_MIP_PIXEL_FIXTURE")),include_bytes!(env!("SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE")))||!kernel_stack::verify(){serial::write(b"sysVoid: DXIL mip qualification failed\r\n");halt();}
+            serial::write(b"sysVoid: DXIL native mip upload LOD and rollback verified\r\n");
         }
         if !win32_d3d12_objects::dxil_cbv_qualification(cbv10,cbv11)||!kernel_stack::verify(){
             serial::write(b"sysVoid: serialized DXIL root CBV qualification failed\r\n");halt();
