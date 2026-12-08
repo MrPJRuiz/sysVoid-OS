@@ -45,3 +45,19 @@ not by itself grant this conversation remote access to the computer.
 Upstream references:
 https://chromium.googlesource.com/chromium/src/+/HEAD/docs/windows_build_instructions.md
 https://chromium.googlesource.com/chromium/src/+/HEAD/docs/design/sandbox.md
+
+## Actual upstream audit results
+
+Run 48095168448 initially failed because the full bootstrap expected uv.
+The hosted-only compiler correction passed run 48096604231, which audited
+actual upstream Chromium Win_x64 EXE and DLL without executing them.
+chrome.exe has a 3,170,304-byte mapped image, 12 sections, delay imports
+(384 bytes), TLS (40 bytes), unwind data (72,048 bytes) and load config
+(320 bytes). Runtime import admission rejected it with Unsupported.
+chrome.dll failed ImageSize (current runtime cap 64 MiB).
+The next audit adds hosted-only metadata parsing up to 512 MiB and bounded
+RVA-based delayed DLL names. Runtime limits and binding refusal remain
+unchanged. No browser execution, larger runtime mapping or delayed binding
+is claimed. See https://learn.microsoft.com/en-us/windows/win32/debug/pe-format
+for the delay directory layout. The actual snapshot is recorded with hashes
+in the audit artifact; no upstream binary is redistributed in this change.
