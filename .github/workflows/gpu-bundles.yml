@@ -8,6 +8,7 @@ on:
       - 'src/gpu_mmio_contract.rs'
       - 'src/gpu_dma_ledger.rs'
       - 'src/iommu_*.rs'
+      - 'src/intel_vtd_tables.rs'
       - 'src/uefi.rs'
       - 'src/graphics_inventory.rs'
       - 'src/main.rs'
