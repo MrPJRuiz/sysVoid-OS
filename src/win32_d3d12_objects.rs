@@ -702,12 +702,20 @@ impl Objects{
                 let positions=core::array::from_fn(|i|core::array::from_fn(|j|f32::from_bits(u32::from_le_bytes(raw[16*i+4*j..16*i+4*j+4].try_into().unwrap()))));
                 let mut pixels=[0u32;1024];
                 for (p,raw) in pixels.iter_mut().zip(staged[target.slot][..4096].chunks_exact(4)){*p=u32::from_le_bytes(raw.try_into().unwrap());}
-                let texture=if let Some(s)=srv{let slot=s.resource().slot;let b=self.buffers[slot];
+                let chain=if let Some(s)=srv{let slot=s.resource().slot;let b=self.buffers[slot];
                     let Some(format)=crate::shader_module_values::TextureFormat::dxgi(b.format)else{return false;};
-                    let Ok(t)=crate::shader_module_values::TextureView::unorm(b.width.into(),b.height.into(),&staged[slot][..b.size],format)else{return false;};Some(t)
+                    let Ok(t)=crate::shader_module_values::TextureMipChain::new(b.width.into(),b.height.into(),self.mip_levels[slot].into(),format,&staged[slot][..b.size])else{return false;};Some(t)
                 }else{None};
                 let Ok(resolved)=p.resolve_sampler(sampler.map(|s|s.sampler()))else{return false;};
-                if crate::software_gpu::dxil_draw::raster_rgba_resources(&mut pixels,&resolved,positions,dxil_guest_commands::draw_state(viewport,scissor),constants,texture).is_err(){return false;}
+                let state=dxil_guest_commands::draw_state(viewport,scissor);
+                let result=if resolved.needs_mips(){
+                    let Some(chain)=chain else{return false;};
+                    crate::software_gpu::dxil_draw::raster_rgba_mipped(&mut pixels,&resolved,positions,state,chain)
+                }else{
+                    let texture=if let Some(chain)=chain{let Ok(level)=chain.level(0)else{return false;};Some(level)}else{None};
+                    crate::software_gpu::dxil_draw::raster_rgba_resources(&mut pixels,&resolved,positions,state,constants,texture)
+                };
+                if result.is_err(){return false;}
                 for (raw,p) in staged[target.slot][..4096].chunks_exact_mut(4).zip(pixels){raw.copy_from_slice(&p.to_le_bytes());}
             }
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
