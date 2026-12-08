@@ -63,40 +63,71 @@ pub fn run(frames:&mut FrameAllocator,endpoint:Option<Endpoint>)->Result<(),&'st
     command(original&!4);
     result
 }
+const ROUTER:[u8;6]=[0x52,0x54,0,0x53,0x56,0x02];
+const GUEST_IP:[u8;16]=[0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,1];
+const ROUTER_IP:[u8;16]=[0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,2];
+fn byte(a:u64)->u8{unsafe{without_provenance_mut::<u8>(a as usize).read_volatile()}}
+fn transmit(base:usize,tx:&mut Frame,buf:&mut Frame,index:usize,frame:&[u8])->Result<(),&'static[u8]>{
+    if index>=N-1||!(60..=1514).contains(&frame.len()){return Err(b"NIC fixture: TX bounds\r\n")}
+    buf.copy_bytes(frame);
+    tx.write_word(index*2,buf.address());
+    tx.write_word(index*2+1,frame.len() as u64|(0x0bu64<<24));
+    fence(Ordering::SeqCst);write(base,0x3818,(index+1)as u32);
+    if !wait(||byte(tx.address()+index as u64*16+12)&1!=0){return Err(b"NIC fixture: TX timeout\r\n")}
+    fence(Ordering::SeqCst);Ok(())
+}
+fn receive(base:usize,rx:&Frame,buffers:&[Option<Frame>;N],cursor:&mut usize,mut accept:impl FnMut(&[u8])->bool)->Result<(),&'static[u8]>{
+    // Bounded one-shot ring: never return a consumed descriptor to the device.
+    for _ in 0..100_000_000usize{
+        let _=read(base,8);
+        while *cursor<N-1{
+            let i=*cursor;let d=rx.address()+i as u64*16;
+            if byte(d+12)&1==0{break}
+            fence(Ordering::SeqCst);*cursor+=1;
+            if byte(d+12)&3!=3||byte(d+13)!=0{continue}
+            let len=usize::from(unsafe{without_provenance_mut::<u16>((d+8)as usize).read_volatile()});
+            if !(54..=2048).contains(&len){continue}
+            let mut bytes=[0u8;2048];let a=buffers[i].as_ref().unwrap().address();
+            for(j,v)in bytes[..len].iter_mut().enumerate(){*v=byte(a+j as u64)}
+            if accept(&bytes[..len]){return Ok(())}
+        }
+        if *cursor>=N-1{return Err(b"NIC fixture: RX ring exhausted\r\n")}
+        core::hint::spin_loop();
+    }
+    Err(b"NIC fixture: RX timeout\r\n")
+}
 fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<Frame>;N])->Result<(),&'static[u8]>{
-    // Isolated QEMU peer: one IPv6 router solicitation, independently checked RA.
     let mut ip=[0u8;56];
     let n=crate::net_ipv6::router_solicitation([0;16],MAC,&mut ip).map_err(|_|&b"NIC fixture: RS encode failed\r\n"[..])?;
     let mut frame=[0u8;70];
     frame[..6].copy_from_slice(&[0x33,0x33,0,0,0,2]);frame[6..12].copy_from_slice(&MAC);frame[12..14].copy_from_slice(&[0x86,0xdd]);frame[14..14+n].copy_from_slice(&ip[..n]);
-    txbuf.copy_bytes(&frame[..14+n]);
-    // legacy TX descriptor: length, EOP|IFCS|RS; status initially zero
-    tx.write_word(1,(14+n) as u64 | (0x0bu64<<24));
-    fence(Ordering::SeqCst);write(base,0x3818,1);
-    let status=|a:u64|unsafe{without_provenance_mut::<u8>(a as usize).read_volatile()};
-    if !wait(||status(tx.address()+12)&1!=0){return Err(b"NIC fixture: TX timeout\r\n")}
+    transmit(base,tx,&mut txbuf,0,&frame[..14+n])?;
     serial::write(b"sysVoid: native QEMU NIC TX descriptor completed\r\n");
-    // QEMU e1000 can defer RX queue delivery for 1 virtual second after RCTL.
-    // Poll a real MMIO register as well as DMA memory to yield to device emulation.
-    for _ in 0..100_000_000usize {
-        let _=read(base,8);
-        for (i,b) in buffers.iter().enumerate(){
-            let d=rx.address()+i as u64*16;
-            if status(d+12)&3!=3||status(d+13)!=0{continue}
-            fence(Ordering::SeqCst);
-            let len=usize::from(unsafe{without_provenance_mut::<u16>((d+8) as usize).read_volatile()});
-            if !(54..=2048).contains(&len){continue}
-            let mut bytes=[0u8;2048];let a=b.as_ref().unwrap().address();
-            for (j,v) in bytes[..len].iter_mut().enumerate(){*v=status(a+j as u64)}
-            if bytes[12..14]!=[0x86,0xdd]{continue}
-            if let Ok(p)=crate::net_ipv6::parse(&bytes[14..len]){
-                if p.src==[0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,2] && crate::net_ipv6::advertisement(&p).is_ok(){
-                    serial::write(b"sysVoid: native QEMU NIC IPv6 router advertisement received\r\n");
-                    return Ok(())
-                }
-            }
-        }
-        core::hint::spin_loop();
-    }
-    Err(b"NIC fixture: RX router advertisement timeout\r\n")
+    let mut cursor=0;
+    receive(base,rx,buffers,&mut cursor,|b|{
+        if b[..6]!=[0x33,0x33,0,0,0,1]||b[6..12]!=ROUTER||b[12..14]!=[0x86,0xdd]{return false}
+        crate::net_ipv6::parse(&b[14..]).is_ok_and(|p|p.src==ROUTER_IP&&crate::net_ipv6::advertisement(&p).is_ok())
+    })?;
+    serial::write(b"sysVoid: native QEMU NIC IPv6 router advertisement received\r\n");
+    // Static fixture addresses, known neighbor MAC and fixed DNS tuple:
+    // isolated peer only. Do not use these as production address or entropy policy.
+    let mut dns=[0u8;512];
+    let n=crate::net_dns::query("jarvis.example",0x5356,crate::net_dns::Family::V6,&mut dns)
+        .map_err(|_|&b"NIC fixture: DNS encode failed\r\n"[..])?;
+    let mut datagram=[0u8;560];
+    datagram[..6].copy_from_slice(&ROUTER);datagram[6..12].copy_from_slice(&MAC);datagram[12..14].copy_from_slice(&[0x86,0xdd]);
+    let size=crate::net_ipv6::encode_udp(GUEST_IP,ROUTER_IP,53056,53,&dns[..n],&mut datagram[14..])
+        .map_err(|_|&b"NIC fixture: UDP encode failed\r\n"[..])?;
+    transmit(base,tx,&mut txbuf,1,&datagram[..14+size])?;
+    receive(base,rx,buffers,&mut cursor,|b|{
+        if b[..6]!=MAC||b[6..12]!=ROUTER||b[12..14]!=[0x86,0xdd]{return false}
+        let Ok(p)=crate::net_ipv6::parse(&b[14..])else{return false};
+        if p.src!=ROUTER_IP||p.dst!=GUEST_IP||p.payload.len()<8||p.payload[..4]!=[0,53,0xcf,0x40]{return false}
+        let Ok(d)=crate::net_ipv6::udp_payload(&p)else{return false};
+        let Ok(a)=crate::net_dns::response(d,0x5356,"jarvis.example",crate::net_dns::Family::V6)else{return false};
+        let expected=[0x20,1,0x0d,0xb8,0x53,0x56,0,0,0,0,0,0,0,0,0,2];
+        a.entries[0].is_some_and(|r|r.address==crate::net_dns::Address::V6(expected))
+    })?;
+    serial::write(b"sysVoid: native QEMU NIC IPv6 UDP DNS AAAA exchange verified\r\n");
+    Ok(())
 }
