@@ -203,7 +203,9 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             return None
         if b"sysVoid: two isolated PE standard DXIL clients verified public device root PSO draw copy mapped RGBA readback and stale pipeline rejection" not in output:
             return None
-        if not all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x6a01,0x6a02,0x6b01,0x6b02)):
+        if not all(marker in output for marker in (b"sysVoid: two isolated PE SRV clients verified public texture upload draw padded RGBA readback and stale resource rejection", b"sysVoid: DXIL SRV rendering and transaction rollback verified")):
+            return None
+        if not all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x6a01,0x6a02,0x6b01,0x6b02,0x6c01,0x6c02)):
             return None
         if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified", b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified", b"sysVoid: DXIL CBV rendering and transaction rollback verified")):
             return None
