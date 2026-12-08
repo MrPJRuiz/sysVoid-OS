@@ -104,10 +104,20 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
     transmit(base,tx,&mut txbuf,0,&frame[..14+n])?;
     serial::write(b"sysVoid: native QEMU NIC TX descriptor completed\r\n");
     let mut cursor=0;
-    receive(base,rx,buffers,&mut cursor,|b|{
+    let ra_result=receive(base,rx,buffers,&mut cursor,|b|{
         if b[..6]!=[0x33,0x33,0,0,0,1]||b[6..12]!=ROUTER||b[12..14]!=[0x86,0xdd]{return false}
         crate::net_ipv6::parse(&b[14..]).is_ok_and(|p|p.src==ROUTER_IP&&crate::net_ipv6::advertisement(&p).is_ok())
-    })?;
+    });
+    #[cfg(feature="qemu-net-ipv4-self-test")]
+    {
+        if ra_result!=Err(&b"NIC fixture: RX timeout\r\n"[..]){return Err(b"NIC fixture: expected isolated IPv6 discovery timeout\r\n")}
+        let policy=crate::net_policy::Policy{enabled:true,ipv6_ready:false,ipv4_ready:true};
+        if policy.first()!=crate::net_policy::State::Try(crate::net_policy::Family::V4){return Err(b"NIC fixture: fallback policy refused\r\n")}
+        serial::write(b"sysVoid: native QEMU NIC IPv6 discovery timed out; IPv4 fallback selected\r\n");
+        return ipv4_fallback(base,tx,&mut txbuf,rx,buffers,&mut cursor);
+    }
+    #[cfg(not(feature="qemu-net-ipv4-self-test"))]
+    ra_result?;
     serial::write(b"sysVoid: native QEMU NIC IPv6 router advertisement received\r\n");
     // Discover the peer's link-layer address through an actual NS/NA exchange.
     // The fixture uses static addresses and a bounded polling window, not SLAAC.
@@ -188,5 +198,31 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
         .map_err(|_|&b"NIC fixture: TCP response ACK encode failed\r\n"[..])?;
     transmit(base,tx,&mut txbuf,6,&tcp[..14+n])?;
     serial::write(b"sysVoid: native QEMU NIC IPv6 TCP payload roundtrip verified\r\n");
+    Ok(())
+}
+
+#[cfg(feature="qemu-net-ipv4-self-test")]
+fn ipv4_fallback(base:usize,tx:&mut Frame,txbuf:&mut Frame,rx:&Frame,buffers:&[Option<Frame>;N],cursor:&mut usize)->Result<(),&'static[u8]>{
+    use crate::{net_dhcp4 as dhcp,net_wire as wire};
+    let mut client=dhcp::Client::new(MAC,0x53560042).map_err(|_|&b"NIC fixture: DHCP client failed\r\n"[..])?;
+    let mut message=[0u8;300];let mut frame=[0u8;342];
+    for step in 1..=2{
+        let n=client.outgoing(&mut message).map_err(|_|&b"NIC fixture: DHCP encode failed\r\n"[..])?;
+        frame[..6].fill(255);frame[6..12].copy_from_slice(&MAC);frame[12..14].copy_from_slice(&[8,0]);
+        let n=wire::encode_udp([0;4],[255;4],68,67,&message[..n],&mut frame[14..]).map_err(|_|&b"NIC fixture: DHCP UDP failed\r\n"[..])?;
+        transmit(base,tx,txbuf,step,&frame[..14+n])?;
+        receive(base,rx,buffers,cursor,|b|{
+            let Ok(e)=wire::ethernet(b)else{return false};
+            if e.kind!=0x0800||e.src!=ROUTER||(e.dst!=MAC&&e.dst!=[255;6]){return false}
+            let Ok(p)=wire::ipv4(e.payload)else{return false};
+            if p.src!=[192,0,2,1]||p.dst!=[255;4]{return false}
+            let Ok(u)=wire::udp(&p)else{return false};
+            u.src==67&&u.dst==68&&client.incoming(u.payload).is_ok()
+        })?;
+    }
+    if !matches!(client.state,dhcp::State::Tentative(l) if l.address==[192,0,2,20]&&l.server==[192,0,2,1]){
+        return Err(b"NIC fixture: DHCP lease mismatch\r\n")
+    }
+    serial::write(b"sysVoid: native QEMU NIC IPv4 DHCP tentative lease verified\r\n");
     Ok(())
 }
