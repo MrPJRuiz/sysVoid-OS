@@ -196,6 +196,14 @@ fn sampler_heap_case()->bool{
     if !heap.release(){return false;}heap.generation=MAX_GENERATION;
     !heap.create(1)
 }
+fn static_sampler(policy:crate::shader_container::StaticSamplerPolicy)->TextureSampler{
+    let address=|mode|match mode{1=>TextureAddress::Wrap,2=>TextureAddress::Mirror,4=>TextureAddress::Border,_=>TextureAddress::Clamp};
+    TextureSampler{
+        filter:match policy.filter{crate::shader_container::StaticFilter::Point=>TextureFilter::Point,crate::shader_container::StaticFilter::Linear=>TextureFilter::Linear},
+        u:address(policy.address[0]),v:address(policy.address[1]),
+        border:match policy.border{1=>[0.0,0.0,0.0,1.0],2=>[1.0;4],_=>[0.0;4]},
+    }
+}
 impl Objects{
     pub(super) fn create_sampler_heap(&mut self,mem:&mut impl ResourceMemory,count:u32,iid:u64,out:u64)->u64{
         if self.removed{return REMOVED;}
@@ -289,16 +297,17 @@ impl Objects{
         let mut raw=[0u8;8192];
         if !mem.copy_in(blob,&mut raw[..len as usize]){return POINTER;}
         let bytes=&raw[..len as usize];
+        let sampler=crate::shader_container::single_srv_addressed_sampler(bytes).map(|(_,s)|s);
         let layout=if empty_root(bytes).is_some(){RootLayout{count:0,kinds:[0;4]}}
             else if single_cbv_root(bytes).is_some(){RootLayout{count:1,kinds:[1,0,0,0]}}
             else if crate::shader_container::single_srv_root_table(bytes).is_some(){RootLayout{count:1,kinds:[3,0,0,0]}}
-            else if let Some((_,filter))=crate::shader_container::single_srv_static_sampler(bytes){
-                RootLayout{count:1,kinds:[match filter{crate::shader_container::StaticFilter::Point=>4,crate::shader_container::StaticFilter::Linear=>5},0,0,0]}
+            else if let Some(policy)=sampler{
+                RootLayout{count:1,kinds:[match policy.filter{crate::shader_container::StaticFilter::Point=>4,crate::shader_container::StaticFilter::Linear=>5},0,0,0]}
             }else if crate::shader_container::srv_dynamic_sampler_tables(bytes).is_some(){RootLayout{count:2,kinds:[3,6,0,0]}}
             else{return NOT_IMPL;};
         let Some(g)=self.root_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,8,iid,out);
-        if status==OK{self.root=Some(layout);self.root_generation=g;}
+        if status==OK{self.root=Some(layout);self.root_generation=g;self.static_sampler=sampler;}
         status
     }
     pub(super) fn dxil_view_valid(&self,view:View,target:Resource)->bool{
@@ -407,7 +416,7 @@ impl Objects{
                 input.component!=3||input.mask!=15||input.register!=0{return INVALID;}
         }
         let resource=if root!=0{self.root.map_or(0,|r|if r.count==2&&r.kinds==[3,6,0,0]{6}else{r.kinds[0]})}else{0};
-        let Ok(program)=(match resource{1=>Pipeline::compile_cbv(v,p),3=>Pipeline::compile_texture(v,p),4=>Pipeline::compile_sampled(v,p,crate::shader_module_values::TextureFilter::Point),5=>Pipeline::compile_sampled(v,p,crate::shader_module_values::TextureFilter::Linear),6=>Pipeline::compile_dynamic_sampled(v,p),_=>Pipeline::compile(v,p)})else{return INVALID;};
+        let Ok(program)=(match resource{1=>Pipeline::compile_cbv(v,p),3=>Pipeline::compile_texture(v,p),4|5=>{let Some(s)=self.static_sampler else{return INVALID;};Pipeline::compile_addressed_sampled(v,p,static_sampler(s))},6=>Pipeline::compile_dynamic_sampled(v,p),_=>Pipeline::compile(v,p)})else{return INVALID;};
         let Some(g)=self.pipeline_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,9,iid,out);
         if status==OK{self.dxil_pipeline=Some(program);self.pipeline_generation=g;self.pipeline_root=root;}
@@ -531,7 +540,7 @@ fn failure_case(vs:&[u8],ps:&[u8])->bool{
 }
 fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8],root:&[u8])->bool{
     if !m.descriptor(vs,ps){return false;}
-    if empty_root(root).is_none()&&single_cbv_root(root).is_none()&&crate::shader_container::single_srv_root_table(root).is_none()&&crate::shader_container::single_srv_static_sampler(root).is_none()&&crate::shader_container::srv_dynamic_sampler_tables(root).is_none(){return false;}
+    if empty_root(root).is_none()&&single_cbv_root(root).is_none()&&crate::shader_container::single_srv_root_table(root).is_none()&&crate::shader_container::single_srv_addressed_sampler(root).is_none()&&crate::shader_container::srv_dynamic_sampler_tables(root).is_none(){return false;}
     m.0[16..32].copy_from_slice(&ROOT);
     let device=d.address(0);
     m.0[ROOT_BLOB..ROOT_BLOB+root.len()].copy_from_slice(root);
@@ -869,7 +878,10 @@ pub(super) fn srv_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{
     if crate::shader_container::srv_dynamic_sampler_tables(root).is_some(){
         return srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,3)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Linear),true,3)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,1)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,2)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,4);
     }
-    srv_draw_case(vs,ps,root,crate::shader_container::single_srv_static_sampler(root).map(|(_,f)|f),false,3)
+    let policy=crate::shader_container::single_srv_addressed_sampler(root).map(|(_,p)|p);
+    // Existing independent pixel oracle supports uniform U/V and black border.
+    if policy.is_some_and(|p|p.address[0]!=p.address[1]||p.border!=0){return false;}
+    srv_draw_case(vs,ps,root,policy.map(|p|p.filter),false,policy.map_or(3,|p|p.address[0]))
 }
 fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_container::StaticFilter>,dynamic:bool,address:u32)->bool{
     for mode in 0..if address!=3{1}else if dynamic{6}else if filter.is_some(){3}else{4}{
