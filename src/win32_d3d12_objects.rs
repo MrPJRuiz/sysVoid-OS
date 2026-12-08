@@ -339,7 +339,7 @@ impl CopyLocation{
     fn texture(resource:Resource)->Self{Self{resource,offset:0,pitch:128,width:32,height:32,format:28,buffer:false}}
 }
 #[derive(Clone,Copy)]
-enum Work{None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]Dxil{target:Resource,pipeline:u64,positions:[[u32;4];3]},#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]DxilBuffer{target:Resource,pipeline:u64,view:View,cbv:Option<View>,srv:Option<dxil_guest_commands::SrvCapture>,sampler:Option<dxil_guest_commands::SamplerCapture>,viewport:Region,scissor:Region},#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]Programmed{target:Resource,pipeline:u64,positions:[[u32;4];3],vertex_uniform:[u32;4],pixel_uniform:[u32;4]},BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]Dxil{target:Resource,pipeline:u64,positions:[[u32;4];3]},#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]DxilBuffer{target:Resource,pipeline:u64,view:View,cbv:Option<View>,srv:Option<dxil_guest_commands::SrvCapture>,sampler:Option<dxil_guest_commands::SamplerCapture>,viewport:Region,scissor:Region},#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]Programmed{target:Resource,pipeline:u64,positions:[[u32;4];3],vertex_uniform:[u32;4],pixel_uniform:[u32;4]},BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},MipBarrier{resource:Resource,index:u8,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -377,7 +377,7 @@ pub trait ResourceMemory:UserMemory{
     fn map_resource(&mut self,_slot:usize,_initial:&[u8])->Option<u64>{None}
     fn unmap_resource(&mut self,_address:u64)->bool{false}
 }
-pub struct Objects{#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]srv_heap:dxil_guest_commands::SrvHeap,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]sampler_heap:dxil_guest_commands::SamplerHeap,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]static_sampler:Option<crate::shader_container::StaticSamplerPolicy>,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_vertex_view:Option<View>,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_pipeline:Option<crate::software_gpu::dxil_draw::Pipeline>,#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]guest_pipeline:Option<GuestPipeline>,device:u64,fence:u64,refs:[u32;OBJECT_SLOTS],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;RESOURCE_SLOTS],mip_levels:[u8;RESOURCE_SLOTS],storage:BackingStore,scratch:BackingStore,depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
+pub struct Objects{#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]srv_heap:dxil_guest_commands::SrvHeap,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]sampler_heap:dxil_guest_commands::SamplerHeap,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]static_sampler:Option<crate::shader_container::StaticSamplerPolicy>,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_vertex_view:Option<View>,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_pipeline:Option<crate::software_gpu::dxil_draw::Pipeline>,#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]guest_pipeline:Option<GuestPipeline>,device:u64,fence:u64,refs:[u32;OBJECT_SLOTS],value:u64,epoch:u64,list_epoch:u64,open:bool,poisoned:bool,removed:bool,submitted:u64,buffers:[Buffer;RESOURCE_SLOTS],mip_levels:[u8;RESOURCE_SLOTS],mip_states:[[u32;8];RESOURCE_SLOTS],storage:BackingStore,scratch:BackingStore,depth:[u16;1024],depth_generation:u64,depth_state:u32,depth_initialized:bool,stencil:[u8;1024],stencil_enabled:bool,stencil_initialized:bool,stencil_ref:u8,dsv_generation:u64,dsv_count:u32,dsvs:[Option<u64>;8],depth_bound:Option<u64>,descriptors:u32,heap_kind:u32,heap_generation:u64,views:[Option<View>;8],rtvs:[Option<Resource>;8],root:Option<RootLayout>,root_generation:u64,binding:RootState,pipeline_generation:u64,pipeline_root:u64,pipeline_mode:u64,depth_policy:DepthPolicy,pipeline_stencil:Option<StencilPolicy>,pipeline_back:Option<StencilPolicy>,raster_policy:RasterPolicy,blend_mask:u8,blend:Blend,pipeline_bound:u64,topology:u32,target:Option<Resource>,index_view:Option<View>,vertex_view:Option<View>,viewport:Region,scissor:Region,work:[Work;COMMANDS],count:usize}
 /// Native qualification uses real object backing and generation validation,
 /// but does not create a public pipeline or expose a new guest API.
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
@@ -421,7 +421,7 @@ impl Objects{
         // inspect guard bytes. Give those fixture-only slots full leases.
         #[cfg(test)]
         for slot in 0..RESOURCE_SLOTS{let span=storage.plan(slot,BUFFER_CAPACITY).unwrap();storage.install(slot,span);}
-        Self{#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]srv_heap:dxil_guest_commands::SrvHeap::EMPTY,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]sampler_heap:dxil_guest_commands::SamplerHeap::EMPTY,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]static_sampler:None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_vertex_view:None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_pipeline:None,#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]guest_pipeline:None,device,fence,refs:[0;OBJECT_SLOTS],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;RESOURCE_SLOTS],mip_levels:[1;RESOURCE_SLOTS],storage,scratch:BackingStore::new(),depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
+        Self{#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]srv_heap:dxil_guest_commands::SrvHeap::EMPTY,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]sampler_heap:dxil_guest_commands::SamplerHeap::EMPTY,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]static_sampler:None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_vertex_view:None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]dxil_pipeline:None,#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]guest_pipeline:None,device,fence,refs:[0;OBJECT_SLOTS],value:0,epoch:1,list_epoch:0,open:false,poisoned:false,removed:false,submitted:0,buffers:[Buffer::EMPTY;RESOURCE_SLOTS],mip_levels:[1;RESOURCE_SLOTS],mip_states:[[COMMON;8];RESOURCE_SLOTS],storage,scratch:BackingStore::new(),depth:[0;1024],depth_generation:0,depth_state:COMMON,depth_initialized:false,stencil:[0;1024],stencil_enabled:false,stencil_initialized:false,stencil_ref:0,dsv_generation:0,dsv_count:0,dsvs:[None;8],depth_bound:None,descriptors:0,heap_kind:0,heap_generation:0,views:[None;8],rtvs:[None;8],root:None,root_generation:0,binding:RootState::EMPTY,pipeline_generation:0,pipeline_root:0,pipeline_mode:1,depth_policy:DepthPolicy::DEFAULT,pipeline_stencil:None,pipeline_back:None,raster_policy:RasterPolicy::DEFAULT,blend_mask:15,blend:Blend::ONE,pipeline_bound:0,topology:0,target:None,index_view:None,vertex_view:None,viewport:Region::FULL,scissor:Region::FULL,work:[Work::None;COMMANDS],count:0}}
     /// Trusted test scheduler captures only the first successful, single-draw
     /// submission. It never takes a guest-provided address or exposes backing.
     #[cfg(feature="virtio-d3d12-present-self-test")]
@@ -599,9 +599,13 @@ impl Objects{
                 &&p.pitch.checked_mul(usize::from(p.height-1)).and_then(|n|n.checked_add(usize::from(p.width)*bpp)).and_then(|n|p.offset.checked_add(n)).is_some_and(|end|end<=resource.size)
         }else{resource.texture&&(0..u32::from(self.mip_levels[p.resource.slot])).any(|i|self.texture_mip_location(p.resource,i)==Some(p))}
     }
+    fn copy_mip_index(&self,p:CopyLocation)->Option<usize>{
+        if p.buffer{return Some(0);}
+        (0..usize::from(self.mip_levels[p.resource.slot])).find(|&i|self.texture_mip_location(p.resource,i as u32)==Some(p))
+    }
     fn buffer_texture_copy_valid(&self,dst:CopyLocation,src:CopyLocation,r:Region,x:u8,y:u8)->bool{
         self.copy_location_valid(dst)&&self.copy_location_valid(src)&&dst.resource.slot!=src.resource.slot
-            &&(dst.buffer!=src.buffer)&&dst.format==src.format
+            &&(!dst.buffer||!src.buffer)&&dst.format==src.format
             &&Region::checked_copy(r.left.into(),r.top.into(),r.right.into(),r.bottom.into())==Some(r)
             &&r.right<=src.width&&r.bottom<=src.height
             &&u32::from(x)+u32::from(r.right-r.left)<=u32::from(dst.width)
@@ -623,6 +627,7 @@ impl Objects{
         // Buffer states decay to COMMON at each synchronous submission boundary.
         // Preflight the complete list, including live generations, before writing bytes.
         let mut states=core::array::from_fn::<u32,RESOURCE_SLOTS,_>(|i|if self.buffers[i].texture||self.buffers[i].heap!=1{self.buffers[i].state}else{COMMON});
+        let mut mip_states=self.mip_states;
         let stencil_policy=self.stencil_policy();
         let mut depth_state=self.depth_state;let mut initialized=self.depth_initialized;let mut stencil_initialized=self.stencil_initialized;
         for &w in &self.work[..self.count]{match w{
@@ -634,15 +639,19 @@ impl Objects{
                 if !self.dxil_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET||
                     !self.dxil_view_valid(view,target)||states[view.resource.slot]!=GENERIC_READ||
                     !self.dxil_cbv_valid(cbv,target)||cbv.is_some_and(|v|states[v.resource.slot]!=GENERIC_READ)||
-                    !self.dxil_sampler_valid(sampler)||!self.dxil_srv_valid(srv,target)||srv.is_some_and(|v|states[v.resource().slot]!=PIXEL_SHADER_RESOURCE){return false;}
+                    !self.dxil_sampler_valid(sampler)||!self.dxil_srv_valid(srv,target)||srv.is_some_and(|v|{let slot=v.resource().slot;if self.mip_levels[slot]>1{mip_states[slot][..usize::from(self.mip_levels[slot])].iter().any(|&s|s!=PIXEL_SHADER_RESOURCE)}else{states[slot]!=PIXEL_SHADER_RESOURCE}}){return false;}
             }
             #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
             Work::Programmed{target,pipeline,..}=>{if !self.guest_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET{return false;}}
             Work::BufferTextureCopy{dst,src,region,x,y}=>{
                 if !self.buffer_texture_copy_valid(dst,src,region,x,y){return false;}
-                let source=states[src.resource.slot];let target=states[dst.resource.slot];
+                let (Some(si),Some(di))=(self.copy_mip_index(src),self.copy_mip_index(dst))else{return false;};
+                let ss=src.resource.slot;let ds=dst.resource.slot;
+                let source=if self.mip_levels[ss]>1{mip_states[ss][si]}else{states[ss]};
+                let target=if self.mip_levels[ds]>1{mip_states[ds][di]}else{states[ds]};
                 if !(source==COPY_SOURCE||(src.buffer&&matches!(source,COMMON|GENERIC_READ)))||!(target==COPY_DEST||(dst.buffer&&target==COMMON)){return false;}
-                if source==COMMON{states[src.resource.slot]=COPY_SOURCE;}states[dst.resource.slot]=COPY_DEST;
+                if source==COMMON{states[ss]=COPY_SOURCE;}
+                if self.mip_levels[ds]>1{mip_states[ds][di]=COPY_DEST;}else{states[ds]=COPY_DEST;}
             }
             Work::TextureCopy{dst,src,region,x,y}=>{
                 if !self.texture_copy_valid(dst,src,region,x,y)||states[dst.slot]!=COPY_DEST||states[src.slot]!=COPY_SOURCE{return false;}
@@ -668,9 +677,19 @@ impl Objects{
                 if !self.binding_valid(state){return false;}
                 for b in state.bindings{if let Binding::Cbv(v)=b{if states[v.resource.slot]==COPY_DEST{return false;}}}
             }
+            Work::MipBarrier{resource:r,index,before,after}=>{
+                if !self.current(r)||!self.buffers[r.slot].texture||self.mip_levels[r.slot]<=1||index>=self.mip_levels[r.slot]||!matches!(before,COMMON|COPY_SOURCE|COPY_DEST|PIXEL_SHADER_RESOURCE)||!matches!(after,COMMON|COPY_SOURCE|COPY_DEST|PIXEL_SHADER_RESOURCE)||before==after||mip_states[r.slot][index as usize]!=before{return false;}
+                mip_states[r.slot][index as usize]=after;
+            }
             Work::Barrier{resource:r,before,after}=>{
                 if r.slot==DEPTH_SLOT{if !self.depth_live(r.generation)||depth_state!=before||!matches!(after,COMMON|DEPTH_WRITE){return false;}depth_state=after;continue;}
-                if before==DEPTH_WRITE||after==DEPTH_WRITE||!self.current(r)||states[r.slot]!=before||((!self.buffers[r.slot].texture||!self.buffers[r.slot].rt_allowed)&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
+                if !self.current(r){return false;}
+                if self.mip_levels[r.slot]>1{
+                    let levels=usize::from(self.mip_levels[r.slot]);
+                    if !matches!(before,COMMON|COPY_SOURCE|COPY_DEST|PIXEL_SHADER_RESOURCE)||!matches!(after,COMMON|COPY_SOURCE|COPY_DEST|PIXEL_SHADER_RESOURCE)||mip_states[r.slot][..levels].iter().any(|&s|s!=before){return false;}
+                    mip_states[r.slot][..levels].fill(after);states[r.slot]=after;continue;
+                }
+                if before==DEPTH_WRITE||after==DEPTH_WRITE||states[r.slot]!=before||((!self.buffers[r.slot].texture||!self.buffers[r.slot].rt_allowed)&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
                 if self.buffers[r.slot].heap!=1&&before!=after{return false;}
                 if self.buffers[r.slot].texture&&(before==GENERIC_READ||after==GENERIC_READ){return false;}
                 if (before==PIXEL_SHADER_RESOURCE||after==PIXEL_SHADER_RESOURCE)&&(!self.buffers[r.slot].texture||texel_bytes(self.buffers[r.slot].format).is_none()){return false;}
@@ -832,6 +851,7 @@ impl Objects{
         true})();
         if result{
             self.storage.snapshot(&self.scratch);
+            self.mip_states=mip_states;
             for i in 0..RESOURCE_SLOTS{if self.buffers[i].texture{self.buffers[i].state=states[i];}}
             self.depth=staged_depth;self.depth_state=depth_state;self.depth_initialized=initialized;self.stencil=staged_stencil;self.stencil_initialized=stencil_initialized;
         }
@@ -924,7 +944,7 @@ impl Objects{
                 if i!=0&&self.refs[i]==0{
                     self.refs[0]-=1;
                     if i==1{self.value=0;}
-                    if let Some(slot)=Self::slot(i){self.storage.release(slot);self.storage.compact();self.buffers[slot].size=0;self.mip_levels[slot]=1;}
+                    if let Some(slot)=Self::slot(i){self.storage.release(slot);self.storage.compact();self.buffers[slot].size=0;self.mip_levels[slot]=1;self.mip_states[slot]=[COMMON;8];}
                     if i==6{self.descriptors=0;self.views=[None;8];self.rtvs=[None;8];}
                     #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
                     if i==13{self.srv_heap.release();}
@@ -1076,7 +1096,7 @@ impl Objects{
                 let Some(generation)=self.buffers[slot].generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
                 let Some(span)=self.storage.plan(slot,n as usize)else{return FAIL;};
                 let status=self.create_child(mem,index,d,e);
-                if status==OK{self.storage.install(slot,span);self.mip_levels[slot]=levels as u8;self.buffers[slot]=Buffer{size:n as usize,generation,texture,width:if texture{wide(16)as u8}else{0},height:if texture{word(24)as u8}else{0},format:if texture{word(32)}else{28},rt_allowed:texture&&word(48)==1,state,heap,mapped:0,maps:0};}status
+                if status==OK{self.storage.install(slot,span);self.mip_levels[slot]=levels as u8;self.mip_states[slot]=[state;8];self.buffers[slot]=Buffer{size:n as usize,generation,texture,width:if texture{wide(16)as u8}else{0},height:if texture{word(24)as u8}else{0},format:if texture{word(32)}else{28},rt_allowed:texture&&word(48)==1,state,heap,mapped:0,maps:0};}status
             }
             130 if i==0=>{
                 let mut desc=[0;16];
@@ -1144,10 +1164,17 @@ impl Objects{
                     let addr=u64::from_le_bytes(rec[8..16].try_into().unwrap());
                     let resource=if self.live(addr)==Some(10){Resource{slot:DEPTH_SLOT,generation:self.depth_generation}}else if let Some(r)=self.resource(addr){r}else{self.poisoned=true;return INVALID;};
                     let before=word(20);let after=word(24);
-                    if word(0)!=0||word(4)!=0||!matches!(word(16),0|u32::MAX)||(resource.slot!=DEPTH_SLOT&&self.mip_levels[resource.slot]>1&&word(16)!=u32::MAX)||before==after||!Self::valid_state(before)||!Self::valid_state(after){
+                    if word(0)!=0||word(4)!=0||before==after||!Self::valid_state(before)||!Self::valid_state(after){
                         self.poisoned=true;return INVALID;
                     }
-                    pending[j]=Work::Barrier{resource,before,after};
+                    let sub=word(16);
+                    pending[j]=if resource.slot!=DEPTH_SLOT&&self.mip_levels[resource.slot]>1&&sub!=u32::MAX{
+                        if sub>=u32::from(self.mip_levels[resource.slot]){self.poisoned=true;return INVALID;}
+                        Work::MipBarrier{resource,index:sub as u8,before,after}
+                    }else{
+                        if !matches!(sub,0|u32::MAX){self.poisoned=true;return INVALID;}
+                        Work::Barrier{resource,before,after}
+                    };
                 }
                 for &w in &pending[..n]{let status=self.record(w);if status!=OK{return status;}}OK
             }
@@ -1506,7 +1533,7 @@ impl Objects{
                     if word(8)!=0||word(20)!=1{return self.bind_error();}
                     let Some(r)=Region::checked_copy(word(0),word(4),word(12),word(16))else{return self.bind_error();};r
                 };
-                if src.buffer||dst.buffer{
+                if src.buffer||dst.buffer||self.mip_levels[src.resource.slot]>1||self.mip_levels[dst.resource.slot]>1{
                     if !self.buffer_texture_copy_valid(dst,src,region,x as u8,y as u8){return self.bind_error();}
                     self.record(Work::BufferTextureCopy{dst,src,region,x:x as u8,y:y as u8})
                 }else{
