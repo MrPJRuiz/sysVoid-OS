@@ -191,3 +191,34 @@ Realtek silicon detection now distinguishes XID 0x649 and 0x64a using the
 asset name and refuses unknown revisions. Firmware is not bundled or loaded;
 PHY initialization and verified DMA/MMIO admission remain outstanding.
 Reference: https://linux.googlesource.com/linux/kernel/git/torvalds/linux.git/%2B/f35e3b5784221654f9cdbd6222275a7fa203f6c3/drivers/net/ethernet/realtek/r8169_main.c
+
+## Physical Realtek firmware and register groundwork
+
+Run 48076909657 passed the native isolated IPv6 TCP payload and ACK gate,
+network unit tests and offline USB smoke test. The separate experimental
+firmware PXE DHCP gate still failed for both address families; no native
+physical networking result follows from that test.
+
+The RTL8126 firmware module parses the versioned 45-byte vendor container,
+checks byte checksum, validates action bounds and limits instruction count
+and total requested delay. Its interpreter has a mock-backed test interface,
+not a live hardware mapping. The OCP module adds paged PHY and MAC register
+transactions with checked addresses, bounded PHY polling and a latched
+failure state. The legacy ring decoder validates receive ownership, length,
+address and single-frame status, assuming CRC retention and the documented
+legacy descriptor layout. No actual RTL8126 descriptor is published to DMA.
+References for hardware interoperability: Linux r8169 firmware container and
+register definitions, https://android.googlesource.com/kernel/common/+/54343d951838ef4e423de7d124616bf66eca92e7/drivers/net/ethernet/realtek/r8169_firmware.c
+and https://linux.googlesource.com/linux/kernel/git/torvalds/linux.git/+/f35e3b5784221654f9cdbd6222275a7fa203f6c3/drivers/net/ethernet/realtek/r8169_main.c.
+No Linux driver source was imported into the tree. Firmware blobs are not
+bundled; upstream lists rtl8126a-2.fw and rtl8126a-3.fw under LICENSE.r8169
+in linux-firmware tag 20250917. They are separately licensed binary assets,
+not open-source sysVoid code. Authenticity must be checked independently
+of the format checksum; no hardware execution is enabled.
+
+Remaining release gates: verify revision on the physical test machine,
+implement complete revision-specific MAC/PHY initialization, firmware
+provenance and loading, live PCI/MMIO and DMA isolation, TX/RX, real
+IPv6 SLAAC/DAD/ND and IPv4 fallback, interoperable TCP, DNS and TLS, a
+firewall, and authenticated Jarvis connectivity. Do not treat the fixture
+TCP exchange or firmware action model as production sockets or drivers.
