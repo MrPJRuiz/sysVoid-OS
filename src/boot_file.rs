@@ -59,6 +59,12 @@ pub enum ReadError {
     TooLarge,
 }
 
+pub unsafe fn boot_device(image:*mut c_void,services:*const BootServices)->Option<*mut c_void>{
+    let loaded=unsafe{protocol_on_handle(services,image,&LOADED_IMAGE)}?.cast::<LoadedImage>();
+    let device=unsafe{(*loaded).device_handle};
+    (!device.is_null()).then_some(device)
+}
+
 pub unsafe fn read_executable(
     image: *mut c_void,
     services: *const BootServices,
