@@ -136,8 +136,14 @@ unsafe fn report_controller(services:*const BootServices,pci: *mut PciIo, _inven
                                 if unsafe{((*pci).read_memory)(pci,2,index as u8,0x40,1,(&mut tx_config as *mut u32).cast())}==0
                                     && tx_config!=u32::MAX {
                                     serial::write(b"sysVoid: Realtek candidate silicon XID=");
-                                    serial::write_hex(u64::from((tx_config>>20)&0xfcf));
+                                    serial::write_hex(u64::from((tx_config>>20)&0x7cf));
                                     serial::write(b"\r\n");
+                                    if let Some(rev)=crate::rtl8126_revision::identify(config[0],class as u16,tx_config){
+                                        serial::write(rev.marker());
+                                        serial::write(b"sysVoid: expected Realtek firmware asset (not loaded): ");
+                                        serial::write(rev.firmware_name().as_bytes());
+                                        serial::write(b"\r\n");
+                                    }
                                 }
                             }
                             #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
