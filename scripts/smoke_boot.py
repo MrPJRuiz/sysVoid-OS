@@ -1195,6 +1195,8 @@ def smoke(
                                     print("PASS: independent virtio GPU scanout screenshot verifies all 4096 pixels")
                     outcome = boot_outcome(output, qualification_mode, ext4_damage)
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
+                    if os.environ.get("SYSVOID_REQUIRE_GPU_CATALOG")=="1":
+                        markers += (b"sysVoid: GPU installer catalog ready; physical acceleration not available",) + tuple(b"sysVoid: offline GPU development profile "+name+b" bundled; activation disabled" for name in (b"nvidia",b"amd",b"intel"))
                     if mode not in NVME_FAILURE_MODES:
                         markers += (TIMER, b"sysVoid: owned kernel stack and boundary canary verified")
                     if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames"):
