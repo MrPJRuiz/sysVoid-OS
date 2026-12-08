@@ -140,6 +140,10 @@ gpu_descriptor_start:
     mov eax,178
     int 0x80
     ret
+create_sampler:
+    mov eax,182
+    int 0x80
+    ret
 create_srv:
     mov eax,179
     int 0x80
@@ -397,6 +401,8 @@ buffer3:
     .quad buffer_table
 srv_heap:
     .quad heap_table
+sampler_heap:
+    .quad heap_table
 device_table:
     .quad query
     .quad addref
@@ -420,7 +426,7 @@ device_table:
     .quad unsupported
     .quad create_rtv
     .quad create_dsv
-    .quad unsupported
+    .quad create_sampler
     .quad unsupported
     .quad copy_descriptors_simple
     .quad unsupported
