@@ -216,10 +216,14 @@ fn render_3d(q:&mut Queue,frames:&mut FrameAllocator)->Result<()>{
             let [input]=sig.input.elements()else{return Err(b"virtio DXIL input count refused");};
             if input.register!=0||(stage==1&&input.system!=1){return Err(b"virtio DXIL input semantic refused");}
             let program=c.program().map_err(|_|&b"virtio DXIL program refused"[..])?;
+            crate::serial::write(b"sysVoid: inspect virtio DXIL metadata\r\n");
             let meta=shader_metadata::inspect(program.payload,program.stage).map_err(|_|&b"virtio DXIL metadata refused"[..])?;
+            crate::serial::write(b"sysVoid: compile virtio DXIL instructions\r\n");
             let ir=shader_module_values::compile_stage_io(program.payload,&meta,program.major,program.minor,sig).map_err(|_|&b"virtio DXIL operations refused"[..])?;
             let mut text=[0u8;4096];
+            if !crate::kernel_stack::verify(){return Err(b"virtio DXIL stack guard failed");}
             let len=ir.emit_tgsi(program.stage,&mut text).map_err(|_|&b"virtio DXIL TGSI lowering refused"[..])?;
+            crate::serial::write(b"sysVoid: upload lowered virtio shader\r\n");
             // Continuations have aligned offsets; only the final chunk can
             // have padding. Header length includes the terminal NUL.
             for (part,chunk) in text[..len].chunks(160).enumerate(){
@@ -233,6 +237,8 @@ fn render_3d(q:&mut Queue,frames:&mut FrameAllocator)->Result<()>{
         };
         crate::serial::write(b"sysVoid: translating original DXC shader pair for virtio GPU\r\n");
         upload(q,&vs,&v,12,0,300)?;upload(q,&ps,&p,13,1,340)?;
+        if !crate::kernel_stack::verify(){return Err(b"virtio DXIL final stack guard failed");}
+        crate::serial::write(b"sysVoid: submit translated DXIL draw\r\n");
         packet(q,380,&[(2<<16)|31,12,0,(2<<16)|31,13,1])?;
         packet(q,381,&[(8<<16)|7,4,0,0,0,1.0f32.to_bits(),0,0,0])?;
         packet(q,382,&[(12<<16)|8,0,6,4,0,1,0,0,0,0,0,5,0])?;
