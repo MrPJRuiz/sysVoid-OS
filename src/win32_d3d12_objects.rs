@@ -689,7 +689,7 @@ impl Objects{
                 let texture=if let Some(s)=srv{let slot=s.resource().slot;let b=self.buffers[slot];
                     let Ok(t)=crate::shader_module_values::TextureView::rgba8(b.width.into(),b.height.into(),&staged[slot][..b.size])else{return false;};Some(t)
                 }else{None};
-                let Ok(resolved)=p.resolve_sampler(sampler.map(|s|s.filter()))else{return false;};
+                let Ok(resolved)=p.resolve_sampler(sampler.map(|s|s.sampler()))else{return false;};
                 if crate::software_gpu::dxil_draw::raster_rgba_resources(&mut pixels,&resolved,positions,dxil_guest_commands::draw_state(viewport,scissor),constants,texture).is_err(){return false;}
                 for (raw,p) in staged[target.slot][..4096].chunks_exact_mut(4).zip(pixels){raw.copy_from_slice(&p.to_le_bytes());}
             }
