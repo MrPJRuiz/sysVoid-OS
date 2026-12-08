@@ -32,6 +32,14 @@ fn run()->Result<(),String>{
         println!("srv_dynamic_sampler_tables=true version={version}");
         return Ok(());
     }
+    if first=="--srv-addressed-sampler"{
+        let path=args.next().ok_or("missing root signature")?;
+        if args.next().is_some(){return Err("usage: shader-inspect --srv-addressed-sampler FILE".into());}
+        let bytes=read_shader_file(path)?;
+        let (table,sampler)=shader_container::single_srv_addressed_sampler(&bytes).ok_or("restricted addressed sampler: unsupported layout")?;
+        println!("srv_addressed_sampler=true version={} filter={:?} address={:?} border={}",table.version,sampler.filter,sampler.address,sampler.border);
+        return Ok(());
+    }
     if first=="--srv-static-sampler"{
         let path=args.next().ok_or("missing root signature")?;
         if args.next().is_some(){return Err("usage: shader-inspect --srv-static-sampler FILE".into());}
