@@ -1,7 +1,7 @@
 name: Virtio 3D rendering qualification
 on:
   push:
-    branches: [dev/dxil-mip-subresource-state, dev/win32-d3d12-real-dxc-staging]
+    branches: [dev/dxil-mip-subresource-state, dev/dxil-mip-lod-range, dev/win32-d3d12-real-dxc-staging]
     paths:
       - 'src/virtio_gpu*.rs'
       - 'src/main.rs'
@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 20
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
+      SYSVOID_VIRTIO_GL_DISPLAY: sdl
+      SDL_VIDEODRIVER: x11
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
