@@ -73,6 +73,7 @@ mod gpt;
 mod hardware;
 mod network_inventory;
 mod net_pci;
+mod rtl8126_revision;
 #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
 mod qemu_net;
 #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
