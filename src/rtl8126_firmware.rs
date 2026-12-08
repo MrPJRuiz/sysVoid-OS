@@ -87,6 +87,16 @@ mod tests{
         fn write(&mut self,b:Bank,r:u16,v:u16)->Result<(),Error>{self.writes.push((b,r,v));Ok(())}
         fn delay_ms(&mut self,ms:u16)->Result<(),Error>{self.delay+=u32::from(ms);Ok(())}
     }
+    #[test]fn upstream_assets_if_requested(){
+        let Some(dir)=std::env::var_os("SYSVOID_RTL8126_FIRMWARE")else{return};
+        for name in ["rtl8126a-2.fw","rtl8126a-3.fw"]{
+            let path=std::path::Path::new(&dir).join(name);
+            let bytes=std::fs::read(path).unwrap();
+            let image=Image::parse(&bytes).expect("upstream firmware format rejected");
+            assert!(image.actions()>0);
+            println!("Validated {}: {} actions",name,image.actions());
+        }
+    }
     #[test]fn execution(){
         let b=image(&[0x00010000,0x10000001,0xc0020000,0x40000001,0x80030042,0xe000000a,0]);
         let p=Image::parse(&b).unwrap();assert_eq!(p.version,b"test");let mut m=Mock::default();p.execute(&mut m).unwrap();
