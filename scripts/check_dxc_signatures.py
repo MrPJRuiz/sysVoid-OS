@@ -283,6 +283,36 @@ def main():
                 else:
                     invoke(cmd, expected_error="restricted SRV root table: unsupported layout")
         invoke([inspector, "--srv-root-table", binaries["pixel"]], expected_error="restricted SRV root table: unsupported layout")
+        # Genuine DXC immutable sampler signatures: exact mip-zero clamp policy.
+        for version, profile, flags in (
+            (1, "rootsig_1_0", ""),
+            (2, "rootsig_1_1", ", flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE"),
+        ):
+            for name, register, filter_mode, address, expected in (
+                ("point", "s0", "FILTER_MIN_MAG_MIP_POINT", "TEXTURE_ADDRESS_CLAMP", "Point"),
+                ("linear", "s0", "FILTER_MIN_MAG_MIP_LINEAR", "TEXTURE_ADDRESS_CLAMP", "Linear"),
+                ("wrap", "s0", "FILTER_MIN_MAG_MIP_POINT", "TEXTURE_ADDRESS_WRAP", None),
+                ("wrong-register", "s1", "FILTER_MIN_MAG_MIP_POINT", "TEXTURE_ADDRESS_CLAMP", None),
+            ):
+                hlsl = root / f"static-sampler-{version}-{name}.hlsl"
+                binary = hlsl.with_suffix(".bin")
+                signature = (
+                    f"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0{flags}), visibility=SHADER_VISIBILITY_PIXEL), "
+                    f"StaticSampler({register}, filter={filter_mode}, addressU={address}, addressV=TEXTURE_ADDRESS_CLAMP, "
+                    "addressW=TEXTURE_ADDRESS_CLAMP, mipLODBias=0, maxAnisotropy=1, comparisonFunc=COMPARISON_ALWAYS, "
+                    "borderColor=STATIC_BORDER_COLOR_TRANSPARENT_BLACK, minLOD=0, maxLOD=0, visibility=SHADER_VISIBILITY_PIXEL)"
+                )
+                hlsl.write_text(f'#define ROOT_SIGNATURE "{signature}"\n', encoding="ascii")
+                invoke([dxc, "-T", profile, "-E", "ROOT_SIGNATURE", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--srv-static-sampler", str(binary)]
+                if expected:
+                    print(invoke(cmd, marker=f"single_srv_static_sampler=true version={version} filter={expected}").strip())
+                    invoke([inspector, "--srv-root-table", str(binary)], expected_error="restricted SRV root table: unsupported layout")
+                    broken = root / "truncated-static-sampler.bin"
+                    broken.write_bytes(binary.read_bytes()[:-1])
+                    invoke([inspector, "--srv-static-sampler", str(broken)], expected_error="restricted static sampler: unsupported layout")
+                else:
+                    invoke(cmd, expected_error="restricted static sampler: unsupported layout")
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
