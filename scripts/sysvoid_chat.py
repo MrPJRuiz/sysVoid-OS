@@ -39,6 +39,9 @@ EVENTS = {
     b"net=firmware-pxe-starting": "firmware_pxe_starting",
     b"net=firmware-pxe-start-failed": "firmware_pxe_start_failed",
     b"net=firmware-pxe-stop-failed": "firmware_pxe_stop_failed",
+    b"net=firmware-ipv6-unsupported": "firmware_ipv6_unsupported",
+    b"net=firmware-dhcp6-ok": "firmware_dhcp6_ok",
+    b"net=firmware-dhcp6-failed": "firmware_dhcp6_failed",
     b"net=firmware-dhcp4-ok": "firmware_dhcp4_ok",
     b"net=firmware-dhcp4-failed": "firmware_dhcp4_failed",
 }
