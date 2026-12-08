@@ -1240,9 +1240,9 @@ def smoke(
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
                         if native_net:
-                            if peer is None or not peer.exchanged.is_set():
-                                raise SystemExit("Host peer did not independently validate the solicitation")
-                            for marker in (b"sysVoid: native QEMU NIC TX descriptor completed",b"sysVoid: native QEMU NIC IPv6 router advertisement received",b"sysVoid: native QEMU NIC stopped and DMA disabled"):
+                            if peer is None or not peer.exchanged.is_set() or not peer.dns_exchanged.is_set():
+                                raise SystemExit("Host peer did not independently validate both solicitation and DNS query")
+                            for marker in (b"sysVoid: native QEMU NIC TX descriptor completed",b"sysVoid: native QEMU NIC IPv6 router advertisement received",b"sysVoid: native QEMU NIC IPv6 UDP DNS AAAA exchange verified",b"sysVoid: native QEMU NIC stopped and DMA disabled"):
                                 if marker not in output:
                                     raise SystemExit("Native NIC oracle missing: "+str(marker))
                             print("PASS: post-handoff native emulated NIC IPv6 exchange")
