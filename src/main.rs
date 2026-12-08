@@ -313,9 +313,23 @@ fn kernel_main(
     }
     let plan=gpu_driver_catalog::InstallPlan::from_inventory(&graphics,framebuffer.is_some());
     for profile in plan.bundled(){
+        // Embedded profile metadata must agree with the immutable catalog.
+        if !profile.manifest().lines().any(|line|line=="activation=disabled"){serial::write(b"sysVoid: invalid GPU development profile\r\n");halt();}
         serial::write(b"sysVoid: offline GPU development profile ");serial::write(profile.id().as_bytes());
         if plan.detected(profile){serial::write(b" detected; native driver unavailable\r\n");}
         else{serial::write(b" bundled; activation disabled\r\n");}
+    }
+    for adapter in graphics.iter(){
+        if gpu_driver_catalog::Profile::matches(*adapter).is_some(){
+            serial::write(b"sysVoid: physical GPU identity vendor=");serial::write_hex(u64::from(adapter.vendor));
+            serial::write(b" device=");serial::write_hex(u64::from(adapter.device));
+            serial::write(b" segment=");serial::write_hex(u64::from(adapter.address.segment));
+            serial::write(b" bus=");serial::write_hex(u64::from(adapter.address.bus));
+            serial::write(b" slot=");serial::write_hex(u64::from(adapter.address.device));
+            serial::write(b" function=");serial::write_hex(u64::from(adapter.address.function));
+            if adapter.resources.is_some(){serial::write(b" read-only PCI resources captured; driver unbound\r\n");}
+            else{serial::write(b" resource snapshot unavailable; driver unbound\r\n");}
+        }
     }
     if !plan.inventory_complete{serial::write(b"sysVoid: GPU inventory incomplete; driver activation disabled\r\n");}
     serial::write(b"sysVoid: GPU installer catalog ready; physical acceleration not available\r\n");
