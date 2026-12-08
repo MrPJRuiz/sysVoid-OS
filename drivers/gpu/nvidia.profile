@@ -1,0 +1,9 @@
+schema=1
+id=nvidia
+vendor=10de
+name=NVIDIA
+abi=sysvoid-native-x86_64-v1
+status=development-profile
+activation=disabled
+payload=none
+reference=https://github.com/NVIDIA/open-gpu-kernel-modules
