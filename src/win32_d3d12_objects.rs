@@ -8,6 +8,8 @@ pub fn dxil_guest_qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],ro
 #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
 pub fn dxil_cbv_qualification(root10:&[u8],root11:&[u8])->bool{dxil_guest_commands::cbv_qualification(root10,root11)}
 #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+pub fn dxil_srv_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{dxil_guest_commands::srv_draw_qualification(vs,ps,root)}
+#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
 pub fn dxil_cbv_draw_qualification(vs:&[u8],ps:&[u8],root10:&[u8],root11:&[u8])->bool{dxil_guest_commands::cbv_draw_qualification(vs,ps,root10,root11)}
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
 #[path="programmed_commands.rs"]
@@ -42,6 +44,7 @@ const RENDER_TARGET:u32=4;
 const DEPTH_WRITE:u32=16;
 const DSV_BASE:u64=0x300000000000;
 const COPY_DEST:u32=0x400;
+const PIXEL_SHADER_RESOURCE:u32=0x80;
 const COPY_SOURCE:u32=0x800;
 const COMMANDS:usize=16;
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
@@ -319,7 +322,7 @@ impl CopyLocation{
     fn texture(resource:Resource)->Self{Self{resource,offset:0,pitch:128,width:32,height:32,format:28,buffer:false}}
 }
 #[derive(Clone,Copy)]
-enum Work{None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]Dxil{target:Resource,pipeline:u64,positions:[[u32;4];3]},#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]DxilBuffer{target:Resource,pipeline:u64,view:View,cbv:Option<View>,viewport:Region,scissor:Region},#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]Programmed{target:Resource,pipeline:u64,positions:[[u32;4];3],vertex_uniform:[u32;4],pixel_uniform:[u32;4]},BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]Dxil{target:Resource,pipeline:u64,positions:[[u32;4];3]},#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]DxilBuffer{target:Resource,pipeline:u64,view:View,cbv:Option<View>,srv:Option<dxil_guest_commands::SrvCapture>,viewport:Region,scissor:Region},#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]Programmed{target:Resource,pipeline:u64,positions:[[u32;4];3],vertex_uniform:[u32;4],pixel_uniform:[u32;4]},BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -527,7 +530,7 @@ impl Objects{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
     }
-    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE|RENDER_TARGET|DEPTH_WRITE|GENERIC_READ)}
+    fn valid_state(s:u32)->bool{matches!(s,COMMON|COPY_DEST|COPY_SOURCE|RENDER_TARGET|DEPTH_WRITE|GENERIC_READ|PIXEL_SHADER_RESOURCE)}
     fn binding_valid(&self,state:RootState)->bool{
         let Some(layout)=self.root else{return false;};
         self.refs[8]!=0&&state.generation==self.root_generation&&(0..layout.count).all(|i|match (layout.kinds[i],state.bindings[i]){
@@ -609,10 +612,11 @@ impl Objects{
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
             Work::Dxil{target,pipeline,..}=>{if !self.dxil_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET{return false;}}
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
-            Work::DxilBuffer{target,pipeline,view,cbv,..}=>{
+            Work::DxilBuffer{target,pipeline,view,cbv,srv,..}=>{
                 if !self.dxil_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET||
                     !self.dxil_view_valid(view,target)||states[view.resource.slot]!=GENERIC_READ||
-                    !self.dxil_cbv_valid(cbv,target)||cbv.is_some_and(|v|states[v.resource.slot]!=GENERIC_READ){return false;}
+                    !self.dxil_cbv_valid(cbv,target)||cbv.is_some_and(|v|states[v.resource.slot]!=GENERIC_READ)||
+                    !self.dxil_srv_valid(srv,target)||srv.is_some_and(|v|states[v.resource().slot]!=PIXEL_SHADER_RESOURCE){return false;}
             }
             #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
             Work::Programmed{target,pipeline,..}=>{if !self.guest_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET{return false;}}
@@ -651,6 +655,7 @@ impl Objects{
                 if before==DEPTH_WRITE||after==DEPTH_WRITE||!self.current(r)||states[r.slot]!=before||((!self.buffers[r.slot].texture||!self.buffers[r.slot].rt_allowed)&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
                 if self.buffers[r.slot].heap!=1&&before!=after{return false;}
                 if self.buffers[r.slot].texture&&(before==GENERIC_READ||after==GENERIC_READ){return false;}
+                if (before==PIXEL_SHADER_RESOURCE||after==PIXEL_SHADER_RESOURCE)&&(!self.buffers[r.slot].texture||self.buffers[r.slot].format!=28){return false;}
                 states[r.slot]=after;
             }
             Work::Copy{dst,src,dst_offset,src_offset,len}=>{
@@ -671,19 +676,21 @@ impl Objects{
         let mut compiled=None;
         for &w in &self.work[..self.count]{
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
-            if let Work::DxilBuffer{target,view,cbv,viewport,scissor,..}=w{
+            if let Work::DxilBuffer{target,view,cbv,srv,viewport,scissor,..}=w{
                 let Some(p)=self.dxil_pipeline.as_ref()else{return false;};
                 let constants=if let Some(v)=cbv{
                     let Some(raw)=staged[v.resource.slot].get(v.offset..v.offset+16)else{return false;};
                     Some(core::array::from_fn(|i|f32::from_bits(u32::from_le_bytes(raw[4*i..4*i+4].try_into().unwrap()))))
                 }else{None};
-                let Some((output,source))=staged.pair(target.slot,view.resource.slot)else{return false;};
-                let Some(raw)=source.get(view.offset..view.offset+view.len)else{return false;};
+                let Some(raw)=staged[view.resource.slot].get(view.offset..view.offset+view.len)else{return false;};
                 let positions=core::array::from_fn(|i|core::array::from_fn(|j|f32::from_bits(u32::from_le_bytes(raw[16*i+4*j..16*i+4*j+4].try_into().unwrap()))));
                 let mut pixels=[0u32;1024];
-                for (p,raw) in pixels.iter_mut().zip(output[..4096].chunks_exact(4)){*p=u32::from_le_bytes(raw.try_into().unwrap());}
-                if crate::software_gpu::dxil_draw::raster_rgba_with_cbv(&mut pixels,p,positions,dxil_guest_commands::draw_state(viewport,scissor),constants).is_err(){return false;}
-                for (raw,p) in output[..4096].chunks_exact_mut(4).zip(pixels){raw.copy_from_slice(&p.to_le_bytes());}
+                for (p,raw) in pixels.iter_mut().zip(staged[target.slot][..4096].chunks_exact(4)){*p=u32::from_le_bytes(raw.try_into().unwrap());}
+                let texture=if let Some(s)=srv{let slot=s.resource().slot;let b=self.buffers[slot];
+                    let Ok(t)=crate::shader_module_values::TextureView::rgba8(b.width.into(),b.height.into(),&staged[slot][..b.size])else{return false;};Some(t)
+                }else{None};
+                if crate::software_gpu::dxil_draw::raster_rgba_resources(&mut pixels,p,positions,dxil_guest_commands::draw_state(viewport,scissor),constants,texture).is_err(){return false;}
+                for (raw,p) in staged[target.slot][..4096].chunks_exact_mut(4).zip(pixels){raw.copy_from_slice(&p.to_le_bytes());}
             }
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
             if let Work::Dxil{target,positions,..}=w{
