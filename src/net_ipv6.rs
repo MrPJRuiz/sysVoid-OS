@@ -68,10 +68,54 @@ pub fn udp_payload<'a>(p:&Packet<'a>)->Result<&'a[u8],Error>{
     if transport_checksum(p.src,p.dst,17,b)?!=0{return Err(Error::Checksum)}
     Ok(&b[8..])
 }
+/// Build the IPv6+ICMPv6 router solicitation without an Ethernet header.
+/// Unspecified source is permitted before link-local DAD; no SLLA option then.
+pub fn router_solicitation(src:Ip6,mac:[u8;6],out:&mut [u8;56])->Result<usize,Error>{
+    if src!=[0;16]&&!link_local(src){return Err(Error::Invalid)}
+    let mut dst=[0;16];dst[0]=0xff;dst[1]=2;dst[15]=2;
+    let n=if src==[0;16]{8}else{16};
+    *out=[0;56];out[0]=0x60;out[5]=n as u8;out[6]=58;out[7]=255;
+    out[8..24].copy_from_slice(&src);out[24..40].copy_from_slice(&dst);
+    out[40]=133;
+    if n==16{
+        if mac==[0;6]||mac[0]&1!=0{return Err(Error::Invalid)}
+        out[48]=1;out[49]=1;out[50..56].copy_from_slice(&mac);
+    }
+    let c=transport_checksum(src,dst,58,&out[40..40+n])?;
+    out[42..44].copy_from_slice(&c.to_be_bytes());
+    Ok(40+n)
+}
+/// DAD probe: unspecified source, solicited-node multicast, no SLLA.
+/// Caller must join multicast and handle reception, timing and loopback.
+pub fn dad_probe(target:Ip6)->Result<[u8;64],Error>{
+    if target==[0;16]||target[0]==0xff{return Err(Error::Invalid)}
+    let dst=solicited_node(target);
+    let mut out=[0;64];out[0]=0x60;out[5]=24;out[6]=58;out[7]=255;
+    out[24..40].copy_from_slice(&dst);out[40]=135;out[48..64].copy_from_slice(&target);
+    let c=transport_checksum([0;16],dst,58,&out[40..])?;
+    out[42..44].copy_from_slice(&c.to_be_bytes());Ok(out)
+}
+/// Construct a tentative address from a normalized /64 and supplied opaque IID.
+/// IID generation and DAD are separate responsibilities.
+pub fn tentative_address(prefix:Ip6,iid:[u8;8])->Result<Ip6,Error>{
+    if prefix[8..]!=[0;8]||prefix[0]==0xff||iid==[0;8]||prefix==[0;16]{return Err(Error::Invalid)}
+    let mut out=prefix;out[8..].copy_from_slice(&iid);Ok(out)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
     fn addresses()->(Ip6,Ip6){let mut s=[0;16];s[0]=0xfe;s[1]=0x80;s[15]=1;let mut d=[0;16];d[0]=0xff;d[1]=2;d[15]=1;(s,d)}
+    #[test]fn discovery_transmit(){
+        let (s,_)=addresses();let mut b=[0;56];
+        let n=router_solicitation([0;16],[0;6],&mut b).unwrap();assert_eq!(n,48);
+        let p=parse(&b[..n]).unwrap();assert_eq!(p.payload[0],133);assert_eq!(transport_checksum(p.src,p.dst,58,p.payload),Ok(0));
+        let n=router_solicitation(s,[2,0,0,0,0,1],&mut b).unwrap();assert_eq!(n,56);
+        let p=parse(&b[..n]).unwrap();assert_eq!(&p.payload[8..],&[1,1,2,0,0,0,0,1]);assert_eq!(transport_checksum(p.src,p.dst,58,p.payload),Ok(0));
+        let d=dad_probe(s).unwrap();let p=parse(&d).unwrap();assert_eq!(p.src,[0;16]);assert_eq!(p.dst,solicited_node(s));assert_eq!(&p.payload[8..],&s);assert_eq!(transport_checksum(p.src,p.dst,58,p.payload),Ok(0));
+        assert_eq!(dad_probe([0;16]),Err(Error::Invalid));
+        let mut prefix=[0;16];prefix[0]=0xfe;prefix[1]=0x80;
+        assert_eq!(tentative_address(prefix,[0,0,0,0,0,0,0,1]),Ok(s));
+    }
     #[test]fn multicast(){let (s,_)=addresses();let a=solicited_node(s);assert_eq!(multicast_mac(a),Some([0x33,0x33,0xff,0,0,1]));assert_eq!(multicast_mac(s),None);}
     #[test]fn ra(){
         let (s,d)=addresses();let mut b=[0u8;48];b[0]=134;b[6..8].copy_from_slice(&1800u16.to_be_bytes());b[16..20].copy_from_slice(&[3,4,64,0x40]);b[20..24].copy_from_slice(&7200u32.to_be_bytes());b[24..28].copy_from_slice(&3600u32.to_be_bytes());b[32]=0x20;b[33]=1;
