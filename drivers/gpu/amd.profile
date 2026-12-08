@@ -1,0 +1,9 @@
+schema=1
+id=amd
+vendor=1002
+name=AMD
+abi=sysvoid-native-x86_64-v1
+status=development-profile
+activation=disabled
+payload=none
+reference=https://docs.kernel.org/gpu/amdgpu/
