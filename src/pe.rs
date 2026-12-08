@@ -99,16 +99,22 @@ fn overlap(a: u32, alen: u32, b: u32, blen: u32) -> Result<bool> {
 }
 impl<'a> Image<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self> {
-        Self::parse_kind(data, false)
+        Self::parse_kind(data, false, MAX_IMAGE_SIZE)
     }
     /// Explicit data inspection only; application entry paths continue to reject DLLs.
     pub fn inspect_dll(data: &'a [u8]) -> Result<Self> {
-        Self::parse_kind(data, true)
+        Self::parse_kind(data, true, MAX_IMAGE_SIZE)
     }
     pub fn is_library(&self) -> bool {
         self.library
     }
-    fn parse_kind(data: &'a [u8], library: bool) -> Result<Self> {
+    /// Hosted metadata inspection only. The kernel's admission and staging
+    /// limits remain unchanged. No staging buffer is allocated by this method.
+    #[cfg(not(target_os="uefi"))]
+    pub fn inspect_large_host(data:&'a[u8],library:bool)->Result<Self>{
+        Self::parse_kind(data,library,512*1024*1024)
+    }
+    fn parse_kind(data: &'a [u8], library: bool, limit:usize) -> Result<Self> {
         if bytes(data, 0, 2)? != b"MZ" {
             return Err(Error::Signature);
         }
@@ -164,7 +170,7 @@ impl<'a> Image<'a> {
         let headers_size = dword(opt, 60)?;
         let base = qword(opt, 24)?;
         if image_size == 0
-            || image_size as usize > MAX_IMAGE_SIZE
+            || image_size as usize > limit
             || image_size % section_alignment != 0
             || base == 0
             || base % 65536 != 0
@@ -346,7 +352,7 @@ impl<'a> Image<'a> {
     /// Copies an image layout as DATA. Does not relocate, bind, map or execute anything.
     /// Failed size or W^X checks leave the caller's destination unchanged.
     pub fn stage_into(&self, output: &mut [u8]) -> Result<()> {
-        if output.len() != self.image_size() {
+        if self.image_size()>MAX_IMAGE_SIZE || output.len() != self.image_size() {
             return Err(Error::DestinationSize);
         }
         if self.sections().any(|s| s.writable() && s.executable()) {
