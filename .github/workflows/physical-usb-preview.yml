@@ -43,6 +43,8 @@ jobs:
           target/network-tests/policy
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/rtl8126_ring.rs -o target/network-tests/rtl8126
           target/network-tests/rtl8126
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/rtl8126_revision.rs -o target/network-tests/rtl8126-revision
+          target/network-tests/rtl8126-revision
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_pci.rs -o target/network-tests/pci
           target/network-tests/pci
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_slaac.rs -o target/network-tests/slaac
