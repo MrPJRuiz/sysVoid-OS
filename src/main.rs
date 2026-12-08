@@ -78,6 +78,12 @@ mod iommu_boot;
 mod rtl8126_revision;
 #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
 mod qemu_net;
+#[cfg(all(feature="qemu-net-ipv4-self-test",not(feature="exception-self-test")))]
+mod net_wire;
+#[cfg(all(feature="qemu-net-ipv4-self-test",not(feature="exception-self-test")))]
+mod net_dhcp4;
+#[cfg(all(feature="qemu-net-ipv4-self-test",not(feature="exception-self-test")))]
+mod net_policy;
 #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
 mod net_ipv6;
 #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
