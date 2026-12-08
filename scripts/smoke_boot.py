@@ -913,7 +913,7 @@ def smoke(
     qemu: str, code: Path, variables: Path, image: Path, program: Path, mode: str,
     iso: Path | None = None, iso_usb: bool = False, ext4_damage: str = "superblock",
     interrupt_image: Path | None = None, recovery_image: Path | None = None,
-    firmware_net: bool = False,
+    firmware_net: bool = False, native_net: bool = False,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
@@ -983,7 +983,7 @@ def smoke(
             "-serial", "file:serial.log",
             *(["-chardev","socket,id=svack,path=svack.sock,server=on,wait=off","-serial","chardev:svack"] if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-monitor", "none", "-qmp", "stdio",
-            *(["-netdev","user,id=svnet,restrict=on,ipv6=on","-device","e1000,netdev=svnet"] if firmware_net else ["-nic","none"]), "-no-reboot",
+            *(["-netdev","user,id=svnet,restrict=on,ipv6=on","-device","e1000,netdev=svnet"] if firmware_net else ["-netdev","user,id=svnet,restrict=on,ipv6=on","-device","e1000,netdev=svnet,addr=02.0,mac=52:54:00:53:56:01,romfile="] if native_net else ["-nic","none"]), "-no-reboot",
         ]
         if mode == "ext4-journal-write":
             assert expected_disk_digest is not None
@@ -1236,6 +1236,11 @@ def smoke(
                             verify_ext4_write(work, JOURNAL_PAYLOAD)
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
+                        if native_net:
+                            for marker in (b"sysVoid: native QEMU NIC TX descriptor completed",b"sysVoid: native QEMU NIC IPv6 router advertisement received",b"sysVoid: native QEMU NIC stopped and DMA disabled"):
+                                if marker not in output:
+                                    raise SystemExit("Native NIC oracle missing: "+str(marker))
+                            print("PASS: post-handoff native emulated NIC IPv6 exchange")
                         if firmware_net:
                             from sysvoid_chat import parse_log
                             events = set(parse_log(output)["observed_events"])
@@ -1287,6 +1292,7 @@ def main() -> None:
     )
     parser.add_argument("--iso", type=Path, help="Boot a packaged ISO instead of staging files")
     parser.add_argument("--iso-usb", action="store_true", help="Attach the ISO as a USB disk")
+    parser.add_argument("--native-net", action="store_true", help="Isolated QEMU native e1000 test")
     parser.add_argument("--firmware-net", action="store_true", help="Opt-in isolated QEMU firmware DHCP qualification")
     expectation = parser.add_mutually_exclusive_group()
     expectation.add_argument("--expect-fault", dest="mode", action="store_const", const="exception",
@@ -1414,6 +1420,8 @@ def main() -> None:
                              const="nvme-gpt-bounds", help="Verify rejection of out-of-bounds GPT partitions")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
+    if args.native_net and (args.firmware_net or args.mode != "normal" or args.iso is not None):
+        parser.error("--native-net requires a staged native NIC test EFI")
     if args.firmware_net and (args.mode != "normal" or args.iso is not None):
         parser.error("--firmware-net requires a staged firmware-probe EFI and normal boot mode")
     if args.iso_usb and args.iso is None:
@@ -1430,7 +1438,7 @@ def main() -> None:
     executable = shutil.which(args.qemu)
     if executable is None:
         parser.error(f"QEMU executable not found: {args.qemu}")
-    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage, args.interrupt_image, args.recovery_image, args.firmware_net)
+    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage, args.interrupt_image, args.recovery_image, args.firmware_net, args.native_net)
 
 
 if __name__ == "__main__":
