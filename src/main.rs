@@ -327,7 +327,13 @@ fn kernel_main(
             serial::write(b" bus=");serial::write_hex(u64::from(adapter.address.bus));
             serial::write(b" slot=");serial::write_hex(u64::from(adapter.address.device));
             serial::write(b" function=");serial::write_hex(u64::from(adapter.address.function));
-            if adapter.resources.is_some(){serial::write(b" read-only PCI resources captured; driver unbound\r\n");}
+            if let Some(resources)=adapter.resources{
+                serial::write(b" read-only PCI resources captured; driver unbound\r\n");
+                for (i,bar) in resources.apertures.iter().enumerate(){if let Some(bar)=bar{
+                    serial::write(b"sysVoid: GPU firmware aperture index=");serial::write_hex(i as u64);serial::write(b" base=");serial::write_hex(bar.base());serial::write(b" length=");serial::write_hex(bar.len());serial::write(b"\r\n");
+                }}
+                if !resources.apertures_complete(){serial::write(b"sysVoid: GPU firmware aperture inventory incomplete; no MMIO mapping\r\n");}
+            }
             else{serial::write(b" resource snapshot unavailable; driver unbound\r\n");}
         }
     }
