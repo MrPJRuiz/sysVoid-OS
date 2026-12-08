@@ -80,6 +80,101 @@ impl SrvHeap{
         self.revision=revision;self.entries[slot]=Some(SrvEntry{resource,revision});true
     }
 }
+// A separate sampler descriptor address space. No guest-pointer
+// dereference or public COM dispatch is enabled by this foundation.
+const SAMPLER_CPU_BASE:u64=0x600000000000;
+const SAMPLER_GPU_BASE:u64=0x610000000000;
+use crate::shader_module_values::TextureFilter;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct SamplerDesc{filter:TextureFilter}
+impl SamplerDesc{
+    fn parse(raw:&[u8])->Option<Self>{
+        if raw.len()!=52{return None;}
+        let word=|i:usize|u32::from_le_bytes(raw[i*4..i*4+4].try_into().unwrap());
+        let filter=match word(0){0=>TextureFilter::Point,0x15=>TextureFilter::Linear,_=>return None};
+        // D3D12_SAMPLER_DESC (13 words). Only ordinary point/linear,
+        // clamp, no bias or comparison, one mip and no anisotropy.
+        if (1..=3).any(|i|word(i)!=3)||word(4)!=0||word(5)!=1||word(6)!=8||
+            (7..=12).any(|i|word(i)!=0){return None;}
+        Some(Self{filter})
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct SamplerEntry{desc:SamplerDesc,revision:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct SamplerCapture{heap:u64,slot:usize,entry:SamplerEntry}
+struct SamplerHeap{generation:u64,count:usize,revision:u64,entries:[Option<SamplerEntry>;8]}
+impl SamplerHeap{
+    const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8]};
+    fn create(&mut self,count:usize)->bool{
+        if self.count!=0||!(1..=8).contains(&count){return false;}
+        let Some(generation)=self.generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return false;};
+        *self=Self{generation,count,..Self::EMPTY};true
+    }
+    fn release(&mut self)->bool{
+        if self.count==0{return false;}
+        *self=Self{generation:self.generation,..Self::EMPTY};true
+    }
+    fn base(&self,gpu:bool)->Option<u64>{
+        (self.count!=0).then_some((if gpu{SAMPLER_GPU_BASE}else{SAMPLER_CPU_BASE})+256*self.generation)
+    }
+    fn slot(&self,handle:u64,gpu:bool)->Option<usize>{
+        let offset=handle.checked_sub(self.base(gpu)?)?;
+        if offset%32!=0||offset/32>=self.count as u64{return None;}
+        Some((offset/32)as usize)
+    }
+    fn write(&mut self,handle:u64,raw:&[u8])->bool{
+        let (Some(slot),Some(desc))=(self.slot(handle,false),SamplerDesc::parse(raw))else{return false;};
+        let Some(revision)=self.revision.checked_add(1)else{return false;};
+        self.revision=revision;self.entries[slot]=Some(SamplerEntry{desc,revision});true
+    }
+    fn capture(&self,handle:u64)->Option<SamplerCapture>{
+        let slot=self.slot(handle,true)?;let entry=self.entries[slot]?;
+        Some(SamplerCapture{heap:self.generation,slot,entry})
+    }
+    fn valid(&self,capture:SamplerCapture)->bool{
+        self.count!=0&&capture.heap==self.generation&&capture.slot<self.count&&
+            self.entries[capture.slot]==Some(capture.entry)
+    }
+}
+fn sampler_heap_case()->bool{
+    let mut heap=SamplerHeap::EMPTY;
+    let mut raw=[0u8;52];
+    for (i,v) in [0u32,3,3,3,0,1,8,0,0,0,0,0,0].into_iter().enumerate(){
+        raw[4*i..4*i+4].copy_from_slice(&v.to_le_bytes());
+    }
+    if SamplerDesc::parse(&raw)!=Some(SamplerDesc{filter:TextureFilter::Point}){return false;}
+    for n in 0..52{if SamplerDesc::parse(&raw[..n]).is_some(){return false;}}
+    for i in 0..13{
+        let mut bad=raw;bad[4*i..4*i+4].copy_from_slice(&u32::MAX.to_le_bytes());
+        if SamplerDesc::parse(&bad).is_some(){return false;}
+    }
+    if heap.create(0)||heap.create(9)||!heap.create(2)||heap.create(1){return false;}
+    let cpu=heap.base(false).unwrap();let gpu=heap.base(true).unwrap();
+    if cpu==gpu||heap.write(gpu,&raw)||heap.write(cpu+1,&raw)||heap.write(cpu+64,&raw)||
+        heap.capture(cpu).is_some()||heap.capture(gpu).is_some(){return false;}
+    let mut srv=SrvHeap::EMPTY;if !srv.create(2){return false;}
+    if heap.write(srv.base(false).unwrap(),&raw)||heap.capture(srv.base(true).unwrap()).is_some()||
+        srv.slot(cpu,false).is_some()||srv.slot(gpu,true).is_some(){return false;}
+    if !heap.write(cpu,&raw)||!heap.write(cpu+32,&raw){return false;}
+    let Some(first)=heap.capture(gpu)else{return false;};
+    let Some(second)=heap.capture(gpu+32)else{return false;};
+    raw[..4].copy_from_slice(&0x15u32.to_le_bytes());
+    if !heap.write(cpu,&raw)||heap.valid(first)||!heap.valid(second){return false;}
+    let Some(linear)=heap.capture(gpu)else{return false;};
+    if linear.entry.desc.filter!=TextureFilter::Linear{return false;}
+    raw[4..8].copy_from_slice(&1u32.to_le_bytes());
+    if heap.write(cpu,&raw)||!heap.valid(linear){return false;}
+    raw[4..8].copy_from_slice(&3u32.to_le_bytes());
+    if !heap.release()||heap.valid(linear)||heap.valid(second)||!heap.create(2)||
+        heap.capture(gpu).is_some()||heap.write(cpu,&raw){return false;}
+    let next_cpu=heap.base(false).unwrap();let next_gpu=heap.base(true).unwrap();
+    if !heap.write(next_cpu,&raw)||heap.capture(next_gpu).is_none(){return false;}
+    heap.revision=u64::MAX;
+    if heap.write(next_cpu,&raw){return false;}
+    if !heap.release(){return false;}heap.generation=MAX_GENERATION;
+    !heap.create(1)
+}
 impl Objects{
     pub(super) fn create_srv_heap(&mut self,mem:&mut impl ResourceMemory,count:u32,iid:u64,out:u64)->u64{
         if self.removed{return REMOVED;}
@@ -588,7 +683,7 @@ fn srv_public_case()->bool{
     d.call(&mut m,179,[device,d.address(7),0,d.srv_heap.base(true).unwrap(),0])==INVALID&&d.removed
 }
 pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],root11:&[u8])->bool{
-    srv_heap_case()&&srv_public_case()&&device_case()&&empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
+    sampler_heap_case()&&srv_heap_case()&&srv_public_case()&&device_case()&&empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
 }
 
  // Qualify actual serialized root CBV binding without claiming shader reads.
