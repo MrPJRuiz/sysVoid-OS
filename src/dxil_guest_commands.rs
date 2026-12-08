@@ -42,7 +42,68 @@ fn single_cbv_root(bytes:&[u8])->Option<u32>{
     if version==2&&w(44)?!=2{return None;}
     Some(version)
 }
+// Independent supervisor-owned shader-visible heap, separate from the RTV
+// heap. Tokens are task-local; they are not CPU pointers or real GPU VAs.
+// Until public heap methods are wired, only the qualification uses them.
+const SRV_CPU_BASE:u64=0x400000000000;
+const SRV_GPU_BASE:u64=0x500000000000;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct SrvEntry{resource:Resource,revision:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct SrvCapture{root:u64,heap:u64,slot:usize,entry:SrvEntry}
+pub(super) struct SrvHeap{generation:u64,count:usize,revision:u64,entries:[Option<SrvEntry>;8]}
+impl SrvHeap{
+    pub(super) const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8]};
+    fn create(&mut self,count:usize)->bool{
+        if self.count!=0||!(1..=8).contains(&count){return false;}
+        let Some(generation)=self.generation.checked_add(1).filter(|&v|v<=MAX_GENERATION)else{return false;};
+        *self=Self{generation,count,..Self::EMPTY};true
+    }
+    fn release(&mut self)->bool{
+        if self.count==0{return false;}
+        *self=Self{generation:self.generation,..Self::EMPTY};true
+    }
+    fn base(&self,gpu:bool)->Option<u64>{
+        (self.count!=0).then_some((if gpu{SRV_GPU_BASE}else{SRV_CPU_BASE})+256*self.generation)
+    }
+    fn slot(&self,handle:u64,gpu:bool)->Option<usize>{
+        let offset=handle.checked_sub(self.base(gpu)?)?;
+        if offset%32!=0||offset/32>=self.count as u64{return None;}
+        Some((offset/32)as usize)
+    }
+    fn write(&mut self,slot:usize,resource:Resource)->bool{
+        if slot>=self.count{return false;}
+        let Some(revision)=self.revision.checked_add(1)else{return false;};
+        self.revision=revision;self.entries[slot]=Some(SrvEntry{resource,revision});true
+    }
+}
 impl Objects{
+    fn srv_texture_valid(&self,resource:Resource)->bool{
+        if !self.current(resource){return false;}
+        let b=self.buffers[resource.slot];
+        b.texture&&b.heap==1&&b.format==28&&b.mapped==0&&b.maps==0&&
+            (1..=64).contains(&b.width)&&(1..=64).contains(&b.height)&&
+            b.size==usize::from(b.width)*usize::from(b.height)*4
+    }
+    fn write_srv(&mut self,handle:u64,resource:Resource)->bool{
+        if self.removed||!self.srv_texture_valid(resource){return false;}
+        let Some(slot)=self.srv_heap.slot(handle,false)else{return false;};
+        self.srv_heap.write(slot,resource)
+    }
+    fn capture_srv(&self,handle:u64,target:Resource)->Option<SrvCapture>{
+        if self.removed||!self.current(target)||self.refs[8]==0||
+            self.root.is_none_or(|r|r.count!=1||r.kinds!=[3,0,0,0]){return None;}
+        let slot=self.srv_heap.slot(handle,true)?;
+        let entry=self.srv_heap.entries[slot]?;
+        if entry.resource.slot==target.slot||!self.srv_texture_valid(entry.resource){return None;}
+        Some(SrvCapture{root:self.root_generation,heap:self.srv_heap.generation,slot,entry})
+    }
+    fn srv_capture_valid(&self,capture:SrvCapture,target:Resource)->bool{
+        if self.srv_heap.generation!=capture.heap{return false;}
+        let Some(base)=self.srv_heap.base(true)else{return false;};
+        if capture.slot>=self.srv_heap.count{return false;}
+        self.capture_srv(base+32*capture.slot as u64,target)==Some(capture)
+    }
     pub(super) fn create_dxil_serialized_root(&mut self,mem:&mut impl ResourceMemory,blob:u64,len:u64,iid:u64,out:u64)->u64{
         if !Self::output(mem,out,0){return POINTER;}
         if self.removed{return REMOVED;}
@@ -52,6 +113,7 @@ impl Objects{
         let bytes=&raw[..len as usize];
         let layout=if empty_root(bytes).is_some(){RootLayout{count:0,kinds:[0;4]}}
             else if single_cbv_root(bytes).is_some(){RootLayout{count:1,kinds:[1,0,0,0]}}
+            else if crate::shader_container::single_srv_root_table(bytes).is_some(){RootLayout{count:1,kinds:[3,0,0,0]}}
             else{return NOT_IMPL;};
         let Some(g)=self.root_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,8,iid,out);
@@ -392,8 +454,60 @@ fn device_case()->bool{
     d.removed=true;
     d.call(&mut m,95,[0,0xb000,16,out,0])==REMOVED&&d.refs[0]==0&&m.0[OUT..OUT+8]==[0;8]
 }
+// Synthetic serialized root and real resource generation/lifetime checks.
+// The separate compiler harness qualifies genuine RTS0 blobs.
+fn srv_heap_case()->bool{
+    let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
+    let mut root=[0u8;112];root[..4].copy_from_slice(b"DXBC");root[36..40].copy_from_slice(b"RTS0");
+    for (at,v) in [(20,1u32),(24,112),(28,1),(32,36),(40,68),(44,2),(48,1),(52,24),
+        (56,0),(60,68),(64,1),(68,0),(72,5),(76,36),(80,1),(84,44),(88,0),(92,1),
+        (96,0),(100,0),(104,3),(108,u32::MAX)]{
+        root[at..at+4].copy_from_slice(&v.to_le_bytes());
+    }
+    m.0[16..32].copy_from_slice(&ROOT);
+    m.0[ROOT_BLOB..ROOT_BLOB+root.len()].copy_from_slice(&root);
+    let device=d.address(0);
+    if d.call(&mut m,176,[device,ROOT_BLOB as u64,112,16,OUT as u64])!=OK||
+        d.root.is_none_or(|r|r.count!=1||r.kinds!=[3,0,0,0]){return false;}
+    // Existing RTV heap coexists with the independent shader heap.
+    d.refs[6]=1;d.refs[0]+=1;d.heap_kind=2;d.heap_generation=1;d.descriptors=1;
+    let rtv=d.heap_base();
+    let target=Resource{slot:0,generation:1};
+    d.rtvs[0]=Some(target);
+    d.refs[7]=1;d.refs[0]+=1;
+    d.buffers[1]=Buffer{size:24,generation:1,texture:true,width:2,height:3,format:28,rt_allowed:false,..Buffer::EMPTY};
+    let Some(span)=d.storage.plan(1,24)else{return false;};d.storage.install(1,span);
+    let texture=Resource{slot:1,generation:1};
+    if d.srv_heap.create(0)||d.srv_heap.create(9)||!d.srv_heap.create(2)||d.srv_heap.create(1){return false;}
+    let (Some(cpu),Some(gpu))=(d.srv_heap.base(false),d.srv_heap.base(true))else{return false;};
+    if d.capture_srv(gpu,target).is_some()||d.write_srv(gpu,texture)||
+        d.write_srv(cpu+1,texture)||d.write_srv(cpu+64,texture)||
+        d.write_srv(rtv,texture)||d.write_srv(cpu,Resource{slot:1,generation:2}){return false;}
+    if !d.write_srv(cpu+32,texture)||d.capture_srv(cpu+32,target).is_some()||
+        d.capture_srv(gpu+32,texture).is_some(){return false;}
+    let Some(first)=d.capture_srv(gpu+32,target)else{return false;};
+    if !d.srv_capture_valid(first,target)||d.rtv(rtv)!=Some(target){return false;}
+    // Overwriting even with the same resource invalidates the old capture.
+    if !d.write_srv(cpu+32,texture)||d.srv_capture_valid(first,target){return false;}
+    let Some(second)=d.capture_srv(gpu+32,target)else{return false;};
+    if d.call(&mut m,110,[d.address(7),0,0,0,0])!=0||d.srv_capture_valid(second,target){return false;}
+    d.refs[7]=1;d.refs[0]+=1;
+    d.buffers[1]=Buffer{size:24,generation:2,texture:true,width:2,height:3,format:28,rt_allowed:false,..Buffer::EMPTY};
+    let Some(span)=d.storage.plan(1,24)else{return false;};d.storage.install(1,span);
+    if d.capture_srv(gpu+32,target).is_some(){return false;}
+    let new_texture=Resource{slot:1,generation:2};
+    if !d.write_srv(cpu+32,new_texture){return false;}
+    let Some(third)=d.capture_srv(gpu+32,target)else{return false;};
+    if !d.srv_heap.release()||d.srv_capture_valid(third,target)||!d.srv_heap.create(2)||
+        d.write_srv(cpu+32,new_texture)||d.capture_srv(gpu+32,target).is_some(){return false;}
+    let (Some(cpu2),Some(gpu2))=(d.srv_heap.base(false),d.srv_heap.base(true))else{return false;};
+    if !d.write_srv(cpu2,new_texture){return false;}
+    let Some(last)=d.capture_srv(gpu2,target)else{return false;};
+    if d.call(&mut m,110,[d.address(8),0,0,0,0])!=0||d.srv_capture_valid(last,target){return false;}
+    d.rtv(rtv)==Some(target)&&d.srv_heap.release()&&!d.srv_heap.release()
+}
 pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],root11:&[u8])->bool{
-    device_case()&&empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
+    srv_heap_case()&&device_case()&&empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
 }
 
  // Qualify actual serialized root CBV binding without claiming shader reads.
