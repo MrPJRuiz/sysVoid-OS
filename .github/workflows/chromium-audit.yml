@@ -1,0 +1,69 @@
+name: Chromium upstream binary compatibility audit
+on:
+  push:
+    branches: [dev/physical-usb-preview]
+    paths: ['.github/workflows/chromium-audit.yml', 'scripts/audit_chromium.rs', 'src/pe.rs', 'src/pe_imports.rs']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: chromium-audit-preview
+  cancel-in-progress: true
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test existing parser
+        run: |
+          python3 scripts/bootstrap_tests.py --boot-only
+          source .test-tools/env.sh
+          mkdir -p target/chromium-audit
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test scripts/audit_chromium.rs -o target/chromium-audit/tests
+          target/chromium-audit/tests
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu scripts/audit_chromium.rs -o target/chromium-audit/audit
+      - name: Inspect current upstream Win_x64 snapshot without execution
+        run: |
+          set -euo pipefail
+          root=https://storage.googleapis.com/chromium-browser-snapshots/Win_x64
+          revision="$(curl --fail --silent --show-error --proto '=https' --max-time 30 --max-filesize 32 "$root/LAST_CHANGE")"
+          [[ "$revision" =~ ^[0-9]{6,12}$ ]]
+          curl --fail --silent --show-error --proto '=https' --max-time 300 --max-filesize 536870912 "$root/$revision/chrome-win.zip" -o target/chromium-audit/snapshot.zip
+          echo "$revision" > target/chromium-audit/REVISION.txt
+          sha256sum target/chromium-audit/snapshot.zip > target/chromium-audit/archive.sha256
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          out=Path("target/chromium-audit")
+          with zipfile.ZipFile(out/"snapshot.zip") as z:
+              for name in ("chrome.exe","chrome.dll"):
+                  entry=z.getinfo("chrome-win/"+name)
+                  if entry.file_size>512*1024*1024: raise ValueError("oversized binary")
+                  with z.open(entry) as source,(out/name).open("xb") as dest:
+                      remaining=entry.file_size
+                      while remaining:
+                          b=source.read(min(65536,remaining))
+                          if not b: raise ValueError("truncated member")
+                          dest.write(b);remaining-=len(b)
+          PY
+          cd target/chromium-audit
+          sha256sum chrome.exe chrome.dll > binaries.sha256
+          set +e
+          ./audit chrome.exe chrome.dll > report.txt 2>&1
+          status=$?
+          set -e
+          cat report.txt
+          echo "$status" > audit-exit-code.txt
+          test "$status" = 0 || test "$status" = 2
+          rm snapshot.zip chrome.exe chrome.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chromium-read-only-compatibility-report
+          path: |
+            target/chromium-audit/REVISION.txt
+            target/chromium-audit/archive.sha256
+            target/chromium-audit/binaries.sha256
+            target/chromium-audit/report.txt
+            target/chromium-audit/audit-exit-code.txt
+          if-no-files-found: error
