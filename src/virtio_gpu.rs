@@ -80,8 +80,61 @@ fn command(op:u32,id:u64)->[u8;56]{
     let mut b=[0;56];b[..4].copy_from_slice(&op.to_le_bytes());b[4..8].copy_from_slice(&1u32.to_le_bytes());b[8..16].copy_from_slice(&id.to_le_bytes());b
 }
 fn word(b:&mut[u8],at:usize,value:u32){b[at..at+4].copy_from_slice(&value.to_le_bytes());}
+// Original fixed-function render/readback probe. All IDs, resource geometry
+// and command packets are supervisor-generated; no user command submission.
+// Protocol: virtio GPU control commands and public VirGL command word layout.
+#[cfg(feature="virtio-3d-render-self-test")]
+fn render_3d(q:&mut Queue,frames:&mut FrameAllocator)->Result<()>{
+    const CTX:u32=1;const RES:u32=1;const SURF:u32=2;
+    const SIDE:u32=16;const BYTES:usize=(SIDE*SIDE*4)as usize;
+    const FORMAT:u32=67; // RGBA8 UNORM
+    let backing=page(frames)?;
+    let addr=backing.address()as usize;
+    let mut ctx=[0u8;96];ctx[..24].copy_from_slice(&command(0x200,200)[..24]);
+    word(&mut ctx,16,CTX);word(&mut ctx,24,7);ctx[32..39].copy_from_slice(b"sysVoid");
+    q.submit(&ctx,24,0x1100,200)?;
+    let mut res=[0u8;72];res[..24].copy_from_slice(&command(0x204,201)[..24]);
+    for (i,v) in [RES,2,FORMAT,2,SIDE,SIDE,1,1,0,0,0,0].into_iter().enumerate(){word(&mut res,24+i*4,v);}
+    q.submit(&res,24,0x1100,201)?;
+    let mut attach=command(0x106,202);word(&mut attach,24,RES);word(&mut attach,28,1);
+    attach[32..40].copy_from_slice(&backing.address().to_le_bytes());word(&mut attach,40,4096);
+    q.submit(&attach[..48],24,0x1100,202)?;
+    let mut ctx_res=command(0x202,203);word(&mut ctx_res,16,CTX);word(&mut ctx_res,24,RES);
+    q.submit(&ctx_res[..32],24,0x1100,203)?;
+    let packet=|q:&mut Queue,id:u64,words:&[u32]|->Result<()>{
+        if words.is_empty()||words.len()>48{return Err(b"virgl probe command budget");}
+        let mut b=[0u8;224];b[..24].copy_from_slice(&command(0x207,id)[..24]);
+        word(&mut b,16,CTX);word(&mut b,24,(words.len()*4)as u32);
+        for (i,&v) in words.iter().enumerate(){word(&mut b,32+4*i,v);}
+        q.submit(&b[..32+4*words.len()],24,0x1100,id)?;Ok(())
+    };
+    // Surface object and framebuffer binding. Command headers encode
+    // 8-bit command, 8-bit object type and 16-bit payload length.
+    packet(q,204,&[(5<<16)|(8<<8)|1,SURF,RES,FORMAT,0,0,(3<<16)|5,1,0,SURF])?;
+    // Two independent colors prevent a zero or stale readback from passing.
+    for (i,(rgba,expected)) in [([1.0f32,0.0,0.0,1.0],[255u8,0,0,255]),([0.0,1.0,0.0,1.0],[0,255,0,255])].into_iter().enumerate(){
+        for j in 0..4096{write(addr+j,0xa5u8);}
+        fence(Ordering::SeqCst);
+        let id=205+2*i as u64;
+        packet(q,id,&[(8<<16)|7,4,rgba[0].to_bits(),rgba[1].to_bits(),rgba[2].to_bits(),rgba[3].to_bits(),0,0,0])?;
+        let mut transfer=[0u8;72];transfer[..24].copy_from_slice(&command(0x206,id+1)[..24]);
+        word(&mut transfer,16,CTX);
+        for (at,v) in [(36,SIDE),(40,SIDE),(44,1),(56,RES),(64,SIDE*4),(68,SIDE*SIDE*4)]{word(&mut transfer,at,v);}
+        q.submit(&transfer,24,0x1100,id+1)?;
+        fence(Ordering::SeqCst);
+        for j in 0..BYTES{if read::<u8>(addr+j)!=expected[j%4]{return Err(b"virgl renderer pixel oracle mismatch");}}
+        for j in BYTES..4096{if read::<u8>(addr+j)!=0xa5{return Err(b"virgl readback guard overwritten");}}
+    }
+    packet(q,209,&[(2<<16)|5,0,0,(1<<16)|(8<<8)|3,SURF])?;
+    let mut b=command(0x203,210);word(&mut b,16,CTX);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,210)?;
+    let mut b=command(0x107,211);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,211)?;
+    let mut b=command(0x102,212);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,212)?;
+    let mut b=command(0x201,213);word(&mut b,16,CTX);q.submit(&b[..24],24,0x1100,213)?;
+    crate::serial::write(b"sysVoid: virtio 3D renderer clear and independent guarded readback verified\r\n");
+    Ok(())
+}
 #[cfg(feature="virtio-3d-capset-self-test")]
-fn probe_3d(q:&mut Queue,t:Transport)->Result<()>{
+fn probe_3d(q:&mut Queue,t:Transport,frames:&mut FrameAllocator)->Result<()>{
     use crate::virtio_gpu_pci::Capset;
     let device=t.device.ok_or(&b"virtio GPU device config missing"[..])?;
     let mut count=None;
@@ -106,7 +159,11 @@ fn probe_3d(q:&mut Queue,t:Transport)->Result<()>{
     if !virgl{return Err(b"virtio GPU VIRGL capset absent");}
     // Discovery only: no context creation, shader submission, or GPU
     // execution claim. The outer owner still resets and clears bus master.
-    crate::serial::write(b"sysVoid: virtio GPU VIRGL capset metadata verified; rendering not qualified\r\n");
+    crate::serial::write(b"sysVoid: virtio GPU VIRGL capset metadata verified\r\n");
+    #[cfg(feature="virtio-3d-render-self-test")]
+    render_3d(q,frames)?;
+    #[cfg(not(feature="virtio-3d-render-self-test"))]
+    let _=frames;
     Ok(())
 }
 #[cfg(feature = "virtio-scanout-self-test")]
@@ -144,7 +201,7 @@ fn run(frames:&mut FrameAllocator,t:Transport,
 )->Result<()>{
     let mut q=Queue::new(frames,t)?;
     #[cfg(feature="virtio-3d-capset-self-test")]
-    {return probe_3d(&mut q,t);}
+    {return probe_3d(&mut q,t,frames);}
     #[cfg(not(feature="virtio-texture-self-test"))]
     let pixels=if cfg!(feature="virtio-depth-self-test"){crate::software_gpu::qualification_depth()}else{crate::software_gpu::qualification()}
         .map_err(|_| &b"GPU software reference refused"[..])?;
