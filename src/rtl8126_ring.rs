@@ -37,6 +37,21 @@ impl Layout{
     pub fn rx_slot(&self,index:usize)->Result<[u8;16],Error>{
         Ok(descriptor(OWN|end(index)|BUFFER as u32,self.address(true,index)?))
     }
+    /// Legacy receive completion, copied only after an ownership acquire.
+    /// Assumes the controller is explicitly configured for legacy descriptors
+    /// with CRC retained, no VLAN stripping and no jumbo frames.
+    pub fn rx_complete(&self,index:usize,snapshot:[u8;16])->Result<usize,Error>{
+        let address=self.address(true,index)?;
+        let flags=u32::from_le_bytes(snapshot[..4].try_into().unwrap());
+        if flags&OWN!=0{return Err(Error::Busy)}
+        if flags&END!=end(index)||flags&(FIRST|LAST)!=(FIRST|LAST)||
+            flags&(1<<21)!=0||u64::from_le_bytes(snapshot[8..].try_into().unwrap())!=address{
+            return Err(Error::Invalid)
+        }
+        let length=(flags&0x3fff)as usize;
+        if !(64..=1518).contains(&length){return Err(Error::Length)}
+        Ok(length-4)
+    }
     /// Stages a single untagged Ethernet frame. OWN is deliberately clear.
     pub fn tx_slot(&self,index:usize,len:usize)->Result<[u8;16],Error>{
         if !(60..=1514).contains(&len){return Err(Error::Length)}
@@ -68,6 +83,16 @@ mod tests{
         assert_eq!(layout().rx_slot(COUNT),Err(Error::Index));
         assert_eq!(layout().tx_slot(0,59),Err(Error::Length));
         assert_eq!(layout().tx_slot(0,1515),Err(Error::Length));
+    }
+    #[test]fn completion(){
+        let l=layout();let i=COUNT-1;let addr=0x40000+i as u64*BUFFER;
+        let ok=descriptor(END|FIRST|LAST|64,addr);
+        assert_eq!(l.rx_complete(i,ok),Ok(60));
+        assert_eq!(l.rx_complete(i,descriptor(OWN|END|FIRST|LAST|64,addr)),Err(Error::Busy));
+        assert_eq!(l.rx_complete(i,descriptor(END|FIRST|64,addr)),Err(Error::Invalid));
+        assert_eq!(l.rx_complete(i,descriptor(END|FIRST|LAST|(1<<21)|64,addr)),Err(Error::Invalid));
+        assert_eq!(l.rx_complete(i,descriptor(END|FIRST|LAST|63,addr)),Err(Error::Length));
+        assert_eq!(l.rx_complete(i,descriptor(END|FIRST|LAST|64,addr+8)),Err(Error::Invalid));
     }
     #[test]fn images(){
         let l=layout();
