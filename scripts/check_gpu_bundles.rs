@@ -8,4 +8,6 @@ mod gpu_mmio_contract;
 mod gpu_dma_ledger;
 #[path="../src/iommu_inventory.rs"]
 mod iommu_inventory;
+#[path="../src/intel_vtd_tables.rs"]
+mod intel_vtd_tables;
 fn main(){}
