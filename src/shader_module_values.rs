@@ -312,7 +312,13 @@ enum FloatOp{Sample{u:u8,v:u8,lane:u8},Texture{ x:u16,y:u16,lane:u8 },CBuffer(u8
 #[derive(Clone,Copy)]
 pub struct TextureView<'a>{width:usize,height:usize,texels:TexturePixels<'a>}
 #[derive(Clone,Copy)]
-enum TexturePixels<'a>{Float(&'a [[f32;4]]),Rgba8(&'a [u8])}
+enum TexturePixels<'a>{Float(&'a [[f32;4]]),Unorm(&'a [u8],TextureFormat)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TextureFormat{Rgba8,Bgra8,Rg8,R8}
+impl TextureFormat{
+    pub fn bytes(self)->usize{match self{Self::Rgba8|Self::Bgra8=>4,Self::Rg8=>2,Self::R8=>1}}
+    pub fn dxgi(value:u32)->Option<Self>{match value{28=>Some(Self::Rgba8),87=>Some(Self::Bgra8),49=>Some(Self::Rg8),61=>Some(Self::R8),_=>None}}
+}
 /// Reference sampling policy only; not yet exposed through a D3D12 sampler.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TextureFilter{Point,Linear}
@@ -355,8 +361,11 @@ impl<'a> TextureView<'a>{
         Ok(Self{width,height,texels:TexturePixels::Float(texels)})
     }
     pub fn rgba8(width:usize,height:usize,bytes:&'a [u8])->Result<Self,Error>{
-        if !(1..=64).contains(&width)||!(1..=64).contains(&height)||width.checked_mul(height).and_then(|n|n.checked_mul(4))!=Some(bytes.len()){return Err(Error::Limit);}
-        Ok(Self{width,height,texels:TexturePixels::Rgba8(bytes)})
+        Self::unorm(width,height,bytes,TextureFormat::Rgba8)
+    }
+    pub fn unorm(width:usize,height:usize,bytes:&'a [u8],format:TextureFormat)->Result<Self,Error>{
+        if !(1..=64).contains(&width)||!(1..=64).contains(&height)||width.checked_mul(height).and_then(|n|n.checked_mul(format.bytes()))!=Some(bytes.len()){return Err(Error::Limit);}
+        Ok(Self{width,height,texels:TexturePixels::Unorm(bytes,format)})
     }
     // Normalized mip-zero sampling with CLAMP addressing. Clamp before
     // scaling so even extreme finite UV inputs cannot overflow or wrap.
@@ -433,7 +442,48 @@ impl<'a> TextureView<'a>{
         // Deliberately refuse out-of-range coordinates in this restricted evaluator.
         if x>=self.width||y>=self.height{return Err(Error::Reference);}
         let index=y*self.width+x;
-        Ok(match self.texels{TexturePixels::Float(texels)=>texels[index][lane as usize],TexturePixels::Rgba8(bytes)=>f32::from(bytes[index*4+lane as usize])/255.0})
+        Ok(match self.texels{TexturePixels::Float(texels)=>texels[index][lane as usize],TexturePixels::Unorm(bytes,format)=>{
+            let lane=lane as usize;let base=index*format.bytes();
+            let byte=match format{
+                TextureFormat::Rgba8=>bytes[base+lane],
+                TextureFormat::Bgra8=>bytes[base+[2,1,0,3][lane]],
+                TextureFormat::Rg8|TextureFormat::R8=>if lane<format.bytes(){bytes[base+lane]}else if lane==3{255}else{0},
+            };
+            f32::from(byte)/255.0
+        }})
+    }
+}
+/// Explicit tightly packed mip chain, at most seven levels for 64x64.
+/// A caller may provide a prefix, never more than a complete chain.
+#[derive(Clone,Copy)]
+pub struct TextureMipChain<'a>{width:usize,height:usize,levels:usize,format:TextureFormat,bytes:&'a [u8]}
+impl<'a> TextureMipChain<'a>{
+    pub fn new(width:usize,height:usize,levels:usize,format:TextureFormat,bytes:&'a [u8])->Result<Self,Error>{
+        if !(1..=64).contains(&width)||!(1..=64).contains(&height)||!(1..=7).contains(&levels){return Err(Error::Limit);}
+        let(mut w,mut h,mut total)=(width,height,0usize);
+        for i in 0..levels{
+            total=total.checked_add(w*h*format.bytes()).ok_or(Error::Limit)?;
+            if w==1&&h==1&&i+1!=levels{return Err(Error::Limit);}
+            w=(w/2).max(1);h=(h/2).max(1);
+        }
+        if total!=bytes.len(){return Err(Error::Limit);}
+        Ok(Self{width,height,levels,format,bytes})
+    }
+    pub fn level(&self,index:usize)->Result<TextureView<'a>,Error>{
+        if index>=self.levels{return Err(Error::Reference);}
+        let(mut w,mut h,mut offset)=(self.width,self.height,0usize);
+        for _ in 0..index{offset+=w*h*self.format.bytes();w=(w/2).max(1);h=(h/2).max(1);}
+        TextureView::unorm(w,h,&self.bytes[offset..offset+w*h*self.format.bytes()],self.format)
+    }
+    pub fn sample_level(&self,u:f32,v:f32,lod:f32,sampler:TextureSampler)->Result<[f32;4],Error>{
+        if !lod.is_finite(){return Err(Error::Unsupported);}
+        let lod=lod.clamp(0.0,(self.levels-1)as f32);
+        let lower=lod as usize;
+        if sampler.filter==TextureFilter::Point{return self.level(((lod+0.5)as usize).min(self.levels-1))?.sample_addressed(u,v,sampler);}
+        let a=self.level(lower)?.sample_addressed(u,v,sampler)?;let t=lod-lower as f32;
+        if t==0.0{return Ok(a);}
+        let b=self.level(lower+1)?.sample_addressed(u,v,sampler)?;
+        let mut out=[0.0;4];for i in 0..4{out[i]=blend_texels(a[i],b[i],t)?;}Ok(out)
     }
 }
 // Only participating texels must be finite. A zero-weight neighbor is
@@ -800,6 +850,31 @@ mod io_tests{
         assert_eq!(one.sample_addressed(-100.75,5.25,repeat),Ok([1.0;4]));
         let invalid=TextureSampler{filter:Point,border:[f32::NAN;4],..repeat};
         assert_eq!(one.sample_addressed(0.5,0.5,invalid),Err(Error::Unsupported));
+    }
+    #[test]fn explicit_mip_chain_sizes_and_lod_are_bounded(){
+        let mut pixels=[0u8;27];pixels[24]=255;pixels[25]=128;pixels[26]=64;
+        // 4x5 = 20, 2x2 = 4, 1x1 = 1, so use exactly 25 bytes.
+        let chain=TextureMipChain::new(4,5,3,TextureFormat::R8,&pixels[..25]).unwrap();
+        let point=TextureSampler::clamp(TextureFilter::Point);let linear=TextureSampler::clamp(TextureFilter::Linear);
+        assert_eq!(chain.sample_level(0.5,0.5,1.0,point),Ok([0.0,0.0,0.0,1.0]));
+        assert_eq!(chain.sample_level(0.5,0.5,1.5,point),Ok([1.0,0.0,0.0,1.0]));
+        assert_eq!(chain.sample_level(0.5,0.5,1.5,linear),Ok([0.5,0.0,0.0,1.0]));
+        assert_eq!(chain.sample_level(0.5,0.5,f32::MAX,linear),Ok([1.0,0.0,0.0,1.0]));
+        assert_eq!(chain.sample_level(0.5,0.5,f32::NAN,linear),Err(Error::Unsupported));
+        assert!(chain.level(3).is_err());assert!(TextureMipChain::new(4,5,3,TextureFormat::R8,&pixels).is_err());
+        assert!(TextureMipChain::new(1,1,2,TextureFormat::R8,&[0;2]).is_err());
+    }
+    #[test]fn unorm_formats_decode_without_out_of_bounds_reads(){
+        let sampler=TextureSampler::clamp(TextureFilter::Point);
+        for (format,raw,expected) in [
+            (TextureFormat::Bgra8,&[64,128,255,0][..],[1.0,128.0/255.0,64.0/255.0,0.0]),
+            (TextureFormat::Rg8,&[255,128][..],[1.0,128.0/255.0,0.0,1.0]),
+            (TextureFormat::R8,&[128][..],[128.0/255.0,0.0,0.0,1.0]),
+        ]{
+            assert_eq!(TextureView::unorm(1,1,raw,format).unwrap().sample_addressed(0.5,0.5,sampler),Ok(expected));
+            assert!(TextureView::unorm(1,1,&raw[..raw.len()-1],format).is_err());
+        }
+        assert_eq!(TextureFormat::dxgi(87),Some(TextureFormat::Bgra8));assert_eq!(TextureFormat::dxgi(0),None);
     }
     #[test]fn filtering_unorm_non_square_and_degenerate_images(){
         use TextureFilter::{Point,Linear};
