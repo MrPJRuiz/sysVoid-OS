@@ -154,3 +154,24 @@ Do not run the launcher as root. Use a trusted build. No actual disk
 installation, real NIC activation, or physical hardware attestation is
 performed. A native browser still requires secure network transport,
 a supported platform ABI, GUI and sandbox support.
+
+## Dedicated NVMe installation priority
+
+Requested physical deployment: Windows stays on the original NVMe;
+sysVoid targets the other 1 TB NVMe. Development order is dedicated-drive
+installer, independent dual boot, Chromium port, then networking.
+The host-only build_install_disk.py creates a new regular GPT fixture file,
+never writes a block device, and refuses overwrite. It creates distinct
+disk and partition GUIDs, primary/backup GPT and protective MBR, a 64 MiB
+FAT32 ESP with BOOTX64.EFI and a dedicated SYSVOID.EFI loader path, and a
+reserved unformatted root partition. CI validates the table independently
+using sgdisk and boots the resulting fixture from emulated NVMe with a
+second writable decoy whose entire contents must remain unchanged.
+This qualifies boot media layout only; it is not a physical installer or
+persistent OS root. A real installer must identify the target by verified
+hardware identity and capacity, preserve Windows disks, require explicit
+confirmation, initialize a persistent root, verify writes, register an
+independent firmware boot entry, and boot repeatedly on the actual PC.
+No VM deployment is requested; QEMU is used solely for automated tests.
+No firmware boot-order changes or physical disk writes have occurred.
+Reference: https://uefi.org/specs/UEFI/2.11/05_GUID_Partition_Table_Format.html
