@@ -55,19 +55,20 @@ def tcp_segment(frame):
     h=frame[14:54]
     if h[0]>>4!=6 or h[6]!=6 or h[8:24]!=GUEST_IP or h[24:40]!=SRC:
         return None
-    if int.from_bytes(h[4:6],"big")!=20:
+    n=int.from_bytes(h[4:6],"big")
+    if not 20<=n<=128 or len(frame)<54+n:
         return None
-    b=frame[54:74]
+    b=frame[54:54+n]
     if b[12]!=0x50 or checksum(pseudo(GUEST_IP,SRC,b,6))!=0:
         return None
-    sport,dport,seq,ack,offset,flags,window,check,urgent=struct.unpack("!HHIIBBHHH",b)
+    sport,dport,seq,ack,offset,flags,window,check,urgent=struct.unpack("!HHIIBBHHH",b[:20])
     if (sport,dport,urgent)!=(53057,443,0):
         return None
-    return seq,ack,flags
+    return seq,ack,flags,bytes(b[20:])
 
 
-def tcp_synack():
-    b=bytearray(struct.pack("!HHIIBBHHH",443,53057,0x53560002,0x53560002,0x50,0x12,4096,0,0))
+def tcp_reply(seq,ack,flags,data=b""):
+    b=bytearray(struct.pack("!HHIIBBHHH",443,53057,seq,ack,0x50,flags,4096,0,0)+data)
     b[16:18]=struct.pack("!H",checksum(pseudo(SRC,GUEST_IP,b,6)))
     h=struct.pack("!IHBB",0x60000000,len(b),6,64)+SRC+GUEST_IP
     return GUEST+ROUTER+b"\x86\xdd"+h+b
@@ -106,6 +107,8 @@ class Peer:
         self.dns_exchanged = threading.Event()
         self.tcp_exchanged = threading.Event()
         self.syn_seen = False
+        self.payload_seen = False
+        self.payload_exchanged = threading.Event()
         self.port = self.listener.getsockname()[1]
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.thread.start()
@@ -152,13 +155,21 @@ class Peer:
                             event = self.dns_exchanged
                         if answer is None:
                             segment=tcp_segment(frame)
-                            if segment==(0x53560001,0,2) and self.dns_exchanged.is_set():
-                                answer=tcp_synack()
+                            if segment==(0x53560001,0,2,b"") and self.dns_exchanged.is_set():
+                                answer=tcp_reply(0x53560002,0x53560002,0x12)
                                 self.syn_seen=True
                                 conn.sendall(struct.pack("!I",len(answer))+answer)
                                 continue
-                            if self.syn_seen and segment==(0x53560002,0x53560003,16):
+                            if self.syn_seen and segment==(0x53560002,0x53560003,16,b""):
                                 self.tcp_exchanged.set()
+                                continue
+                            if self.tcp_exchanged.is_set() and segment==(0x53560002,0x53560003,24,b"SYSVOID-PING"):
+                                answer=tcp_reply(0x53560003,0x53560002+len(b"SYSVOID-PING"),24,b"SYSVOID-PONG")
+                                self.payload_seen=True
+                                conn.sendall(struct.pack("!I",len(answer))+answer)
+                                continue
+                            if self.payload_seen and segment==(0x53560002+len(b"SYSVOID-PING"),0x53560003+len(b"SYSVOID-PONG"),16,b""):
+                                self.payload_exchanged.set()
                                 continue
                         if answer:
                             conn.sendall(struct.pack("!I",len(answer))+answer)
