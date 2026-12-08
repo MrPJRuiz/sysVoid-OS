@@ -390,3 +390,8 @@ Native dynamic PE qualification passed the real DXC/QEMU workflow (12/12); the f
 ## Expanded immutable sampler root policy (development branch)
 
 Adds separate parsing for immutable static sampler policies with wrap, mirror, clamp and border addressing per axis and all three ordinary static border colors. The previous clamp-only executable entry point intentionally remains strict. Exhaustive combinations, invalid fields, all truncations and genuine DXC 1.0/1.1 fixture tests are included. Public static sampler execution is not enabled by this batch; it requires integration after verification. The preceding native dynamic sampler workflow passed; full PE regression remains in progress. Main unchanged.
+
+
+## Static addressed PSO, bounded mip chains and UNORM formats (development branch)
+
+Static root creation now snapshots the validated immutable sampler policy, selects the correct compiled filter, and carries address modes and static border color into execution. Root release and replacement clear the snapshot. The independent hosted draw oracle handles uniform address mode and transparent border; general mixed-axis and nonzero-border pixel oracles still need qualification. The offline texture reference now accepts tightly packed BGRA8, RG8, R8 and RGBA8 UNORM views, and bounded mip-chain storage (up to seven levels) with explicit point or linear/trilinear LOD selection. Shader instruction LOD decoding, public resource mip allocation, subresource copies, barriers and multi-format native SRV binding remain pending. These changes are unverified and kept off main.
