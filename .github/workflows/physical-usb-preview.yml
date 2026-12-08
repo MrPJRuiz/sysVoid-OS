@@ -40,6 +40,8 @@ jobs:
           target/network-tests/ipv6
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_policy.rs -o target/network-tests/policy
           target/network-tests/policy
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/rtl8126_ring.rs -o target/network-tests/rtl8126
+          target/network-tests/rtl8126
       - name: Build read-only image
         shell: bash
         run: |
