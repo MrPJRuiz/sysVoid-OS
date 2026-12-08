@@ -158,16 +158,68 @@ fn render_3d(q:&mut Queue,frames:&mut FrameAllocator)->Result<()>{
         }}
         for j in BYTES..4096{if read::<u8>(base+j)!=0xa5{return Err(b"virgl region copy guard overwritten");}}
     }
-    packet(q,228,&[(2<<16)|5,0,0,(1<<16)|(8<<8)|3,DST_SURF])?;
-    let mut b=command(0x203,229);word(&mut b,16,CTX);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,229)?;
-    let mut b=command(0x107,230);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,230)?;
-    let mut b=command(0x102,231);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,231)?;
+    // Execute an original programmable draw in the same guarded context.
+    // Use a centered 8x8 quad (two triangles) to distinguish rasterization
+    // from a framebuffer clear, and arithmetic in the fragment program.
+    const VB:u32=5;const VE:u32=6;const VS:u32=7;const FS:u32=8;
+    const BLEND:u32=9;const RASTER:u32=10;const DSA:u32=11;
+    let mut vertex_resource=[0u8;72];
+    vertex_resource[..24].copy_from_slice(&command(0x204,240)[..24]);
+    for (i,v) in [VB,0,64,16,96,1,1,1,0,0,0,0].into_iter().enumerate(){word(&mut vertex_resource,24+4*i,v);}
+    q.submit(&vertex_resource,24,0x1100,240)?;
+    let mut b=command(0x202,241);word(&mut b,16,CTX);word(&mut b,24,VB);q.submit(&b[..32],24,0x1100,241)?;
+    let mut vertices=[0u32;36];
+    vertices[..12].copy_from_slice(&[(35<<16)|9,VB,0,0,96,0,0,0,0,96,1,1]);
+    for (i,(x,y)) in [(-0.5f32,-0.5f32),(0.5,-0.5),(0.5,0.5),(-0.5,-0.5),(0.5,0.5),(-0.5,0.5)].into_iter().enumerate(){
+        vertices[12+i*4..16+i*4].copy_from_slice(&[x.to_bits(),y.to_bits(),0,1.0f32.to_bits()]);
+    }
+    packet(q,242,&vertices)?;
+    packet(q,243,&[(5<<16)|(5<<8)|1,VE,0,0,0,31,(1<<16)|(5<<8)|2,VE,(3<<16)|6,16,0,VB])?;
+    let shader=|q:&mut Queue,id:u64,handle:u32,stage:u32,text:&[u8]|->Result<()>{
+        if text.is_empty()||text.len()>164||text.last()!=Some(&0){return Err(b"virtio shader text budget");}
+        let n=(text.len()+3)/4;
+        let mut words=[0u32;48];
+        words[..6].copy_from_slice(&[(((5+n)as u32)<<16)|(4<<8)|1,handle,stage,text.len()as u32,300,0]);
+        for (i,&byte) in text.iter().enumerate(){words[6+i/4]|=u32::from(byte)<<(8*(i%4));}
+        packet(q,id,&words[..6+n])
+    };
+    shader(q,244,VS,0,b"VERT\nDCL IN[0]\nDCL OUT[0], POSITION\n0: MOV OUT[0], IN[0]\n1: END\n\0")?;
+    shader(q,245,FS,1,b"FRAG\nDCL OUT[0], COLOR\nIMM[0] FLT32 {0.25, 0.0, 0.5, 0.5}\n0: ADD OUT[0], IMM[0], IMM[0]\n1: END\n\0")?;
+    packet(q,246,&[(2<<16)|31,VS,0,(2<<16)|31,FS,1])?;
+    let mut blend=[0u32;14];blend[0]=(11<<16)|(1<<8)|1;blend[1]=BLEND;blend[4]=15<<27;blend[12]=(1<<16)|(1<<8)|2;blend[13]=BLEND;
+    packet(q,247,&blend)?;
+    packet(q,248,&[(9<<16)|(2<<8)|1,RASTER,(1<<29)|(1<<30)|2,1.0f32.to_bits(),0,0,1.0f32.to_bits(),0,0,0,(1<<16)|(2<<8)|2,RASTER])?;
+    packet(q,249,&[(5<<16)|(3<<8)|1,DSA,0,0,0,0,(1<<16)|(3<<8)|2,DSA])?;
+    packet(q,250,&[(7<<16)|4,0,8.0f32.to_bits(),8.0f32.to_bits(),0.5f32.to_bits(),8.0f32.to_bits(),8.0f32.to_bits(),0.5f32.to_bits()])?;
+    packet(q,251,&[(8<<16)|7,4,0,0,0,1.0f32.to_bits(),0,0,0])?;
+    packet(q,252,&[(12<<16)|8,0,6,4,0,1,0,0,0,0,0,5,0])?;
+    for j in 0..4096{write(dst_addr+j,0xa5u8);}
+    fence(Ordering::SeqCst);
+    let mut transfer=[0u8;72];transfer[..24].copy_from_slice(&command(0x206,253)[..24]);word(&mut transfer,16,CTX);
+    for (at,v) in [(36,SIDE),(40,SIDE),(44,1),(56,DST),(64,SIDE*4),(68,SIDE*SIDE*4)]{word(&mut transfer,at,v);}
+    q.submit(&transfer,24,0x1100,253)?;
+    fence(Ordering::SeqCst);
+    for y in 0..16{for x in 0..16{
+        let expected=if (4..12).contains(&x)&&(4..12).contains(&y){[128,0,255,255]}else{[0,0,0,255]};
+        for (i,v) in expected.into_iter().enumerate(){if read::<u8>(dst_addr+4*(y*16+x)+i)!=v{return Err(b"virtio programmable draw pixel mismatch");}}
+    }}
+    for j in BYTES..4096{if read::<u8>(dst_addr+j)!=0xa5{return Err(b"virtio programmable draw guard overwritten");}}
+    // Context teardown owns all shader and state objects; unbind the vertex
+    // resource before removing it. Existing outer reset handles failures.
+    packet(q,254,&[(3<<16)|6,0,0,0,(2<<16)|31,0,0,(2<<16)|31,0,1])?;
+    let mut b=command(0x203,255);word(&mut b,16,CTX);word(&mut b,24,VB);q.submit(&b[..32],24,0x1100,255)?;
+    let mut b=command(0x102,256);word(&mut b,24,VB);q.submit(&b[..32],24,0x1100,256)?;
+    crate::serial::write(b"sysVoid: virtio programmable vertex fragment draw and guarded readback verified\r\n");
+    packet(q,257,&[(2<<16)|5,0,0,(1<<16)|(8<<8)|3,DST_SURF])?;
+    let mut b=command(0x203,258);word(&mut b,16,CTX);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,258)?;
+    let mut b=command(0x107,259);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,259)?;
+    let mut b=command(0x102,260);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,260)?;
     crate::serial::write(b"sysVoid: virtio 3D independent region copy source destination and guards verified\r\n");
-    packet(q,232,&[(1<<16)|(8<<8)|3,SURF])?;
-    let mut b=command(0x203,233);word(&mut b,16,CTX);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,233)?;
-    let mut b=command(0x107,234);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,234)?;
-    let mut b=command(0x102,235);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,235)?;
-    let mut b=command(0x201,236);word(&mut b,16,CTX);q.submit(&b[..24],24,0x1100,236)?;
+    packet(q,261,&[(1<<16)|(8<<8)|3,SURF])?;
+    let mut b=command(0x203,262);word(&mut b,16,CTX);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,262)?;
+    let mut b=command(0x107,263);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,263)?;
+    let mut b=command(0x102,264);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,264)?;
+    let mut b=command(0x201,265);word(&mut b,16,CTX);q.submit(&b[..24],24,0x1100,265)?;
     crate::serial::write(b"sysVoid: virtio 3D renderer clear and independent guarded readback verified\r\n");
     Ok(())
 }
