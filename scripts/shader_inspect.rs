@@ -24,6 +24,15 @@ fn main(){
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
     let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --srv-root-table | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    if first=="--srv-static-sampler"{
+        let path=args.next().ok_or("missing root signature")?;
+        if args.next().is_some(){return Err("usage: shader-inspect --srv-static-sampler FILE".into());}
+        let bytes=read_shader_file(path)?;
+        let (table,filter)=shader_container::single_srv_static_sampler(&bytes).ok_or("restricted static sampler: unsupported layout")?;
+        println!("single_srv_static_sampler=true version={} filter={:?}",table.version,filter);
+        println!("Static layout only; sampled shader execution is not enabled.");
+        return Ok(());
+    }
     if first=="--srv-root-table"{
         let path=args.next().ok_or("missing root signature")?;
         if args.next().is_some(){return Err("usage: shader-inspect --srv-root-table FILE".into());}
