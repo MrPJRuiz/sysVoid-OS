@@ -54,7 +54,7 @@ impl InterruptInfo{
             let capable=(ctrl>>1)&7;let enabled_count=(ctrl>>4)&7;
             let address64=ctrl&128!=0;let maskable=ctrl&256!=0;
             if capable>5||enabled_count>capable{return None;}
-            let len=if address64{14}else{10}+if maskable{10}else{0};
+            let len=(if address64{14}else{10})+if maskable{10}else{0};
             c.get(at..at+len)?;
             out.msi=Some(Msi{vectors:1u8<<capable,address64,maskable,enabled:ctrl&1!=0});
         }
