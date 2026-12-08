@@ -84,26 +84,34 @@ impl SrvHeap{
 // dereference or public COM dispatch is enabled by this foundation.
 const SAMPLER_CPU_BASE:u64=0x600000000000;
 const SAMPLER_GPU_BASE:u64=0x610000000000;
-use crate::shader_module_values::TextureFilter;
+use crate::shader_module_values::{TextureFilter,TextureAddress,TextureSampler};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-struct SamplerDesc{filter:TextureFilter}
+struct SamplerDesc{filter:TextureFilter,u:TextureAddress,v:TextureAddress,w:TextureAddress,border:[u32;4]}
 impl SamplerDesc{
     fn parse(raw:&[u8])->Option<Self>{
         if raw.len()!=52{return None;}
         let word=|i:usize|u32::from_le_bytes(raw[i*4..i*4+4].try_into().unwrap());
         let filter=match word(0){0=>TextureFilter::Point,0x15=>TextureFilter::Linear,_=>return None};
-        // D3D12_SAMPLER_DESC (13 words). Only ordinary point/linear,
-        // clamp, no bias or comparison, one mip and no anisotropy.
-        if (1..=3).any(|i|word(i)!=3)||word(4)!=0||word(5)!=1||word(6)!=8||
-            (7..=12).any(|i|word(i)!=0){return None;}
-        Some(Self{filter})
+        // D3D12_SAMPLER_DESC: ordinary point/linear, no bias or comparison,
+        // one mip, finite border components. Store raw bits for exact
+        // descriptor identity; the evaluator receives only validated floats.
+        let address=|i|match word(i){1=>Some(TextureAddress::Wrap),2=>Some(TextureAddress::Mirror),3=>Some(TextureAddress::Clamp),4=>Some(TextureAddress::Border),_=>None};
+        let (u,v,w)=(address(1)?,address(2)?,address(3)?);
+        let border=[word(7),word(8),word(9),word(10)];
+        if word(4)!=0||word(5)!=1||word(6)!=8||word(11)!=0||word(12)!=0||
+            border.iter().any(|&b|!f32::from_bits(b).is_finite()){return None;}
+        Some(Self{filter,u,v,w,border})
+    }
+    fn sampler(self)->TextureSampler{TextureSampler{filter:self.filter,u:self.u,v:self.v,border:self.border.map(f32::from_bits)}} 
+    fn clamp(filter:TextureFilter)->Self{
+        Self{filter,u:TextureAddress::Clamp,v:TextureAddress::Clamp,w:TextureAddress::Clamp,border:[0;4]}
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct SamplerEntry{desc:SamplerDesc,revision:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) struct SamplerCapture{heap:u64,slot:usize,entry:SamplerEntry}
-impl SamplerCapture{pub(super) fn filter(self)->TextureFilter{self.entry.desc.filter}}
+impl SamplerCapture{pub(super) fn sampler(self)->TextureSampler{self.entry.desc.sampler()}}
 pub(super) struct SamplerHeap{generation:u64,count:usize,revision:u64,entries:[Option<SamplerEntry>;8],bound:bool,table:Option<SamplerCapture>}
 impl SamplerHeap{
     pub(super) const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8],bound:false,table:None};
@@ -146,11 +154,21 @@ fn sampler_heap_case()->bool{
     for (i,v) in [0u32,3,3,3,0,1,8,0,0,0,0,0,0].into_iter().enumerate(){
         raw[4*i..4*i+4].copy_from_slice(&v.to_le_bytes());
     }
-    if SamplerDesc::parse(&raw)!=Some(SamplerDesc{filter:TextureFilter::Point}){return false;}
+    if SamplerDesc::parse(&raw)!=Some(SamplerDesc::clamp(TextureFilter::Point)){return false;}
     for n in 0..52{if SamplerDesc::parse(&raw[..n]).is_some(){return false;}}
     for i in 0..13{
         let mut bad=raw;bad[4*i..4*i+4].copy_from_slice(&u32::MAX.to_le_bytes());
         if SamplerDesc::parse(&bad).is_some(){return false;}
+    }
+    // Verify each public addressing enum and the exact finite border color.
+    for (mode,expected) in [(1u32,TextureAddress::Wrap),(2,TextureAddress::Mirror),(3,TextureAddress::Clamp),(4,TextureAddress::Border)]{
+        let mut addressed=raw;
+        addressed[4..8].copy_from_slice(&mode.to_le_bytes());
+        addressed[8..12].copy_from_slice(&4u32.to_le_bytes());
+        addressed[28..32].copy_from_slice(&0.25f32.to_bits().to_le_bytes());
+        let Some(desc)=SamplerDesc::parse(&addressed)else{return false;};
+        let s=desc.sampler();
+        if s.u!=expected||s.v!=TextureAddress::Border||s.border!=[0.25,0.0,0.0,0.0]{return false;}
     }
     if heap.create(0)||heap.create(9)||!heap.create(2)||heap.create(1){return false;}
     let cpu=heap.base(false).unwrap();let gpu=heap.base(true).unwrap();
@@ -166,7 +184,7 @@ fn sampler_heap_case()->bool{
     if !heap.write(cpu,&raw)||heap.valid(first)||!heap.valid(second){return false;}
     let Some(linear)=heap.capture(gpu)else{return false;};
     if linear.entry.desc.filter!=TextureFilter::Linear{return false;}
-    raw[4..8].copy_from_slice(&1u32.to_le_bytes());
+    raw[4..8].copy_from_slice(&5u32.to_le_bytes());
     if heap.write(cpu,&raw)||!heap.valid(linear){return false;}
     raw[4..8].copy_from_slice(&3u32.to_le_bytes());
     if !heap.release()||heap.valid(linear)||heap.valid(second)||!heap.create(2)||
@@ -849,12 +867,12 @@ pub(super) fn cbv_draw_qualification(vs:&[u8],ps:&[u8],root10:&[u8],root11:&[u8]
 // same three resource slots carry RTV, upload vertices/texels and SRV.
 pub(super) fn srv_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{
     if crate::shader_container::srv_dynamic_sampler_tables(root).is_some(){
-        return srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Linear),true);
+        return srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,3)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Linear),true,3)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,1)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,2)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,4);
     }
-    srv_draw_case(vs,ps,root,crate::shader_container::single_srv_static_sampler(root).map(|(_,f)|f),false)
+    srv_draw_case(vs,ps,root,crate::shader_container::single_srv_static_sampler(root).map(|(_,f)|f),false,3)
 }
-fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_container::StaticFilter>,dynamic:bool)->bool{
-    for mode in 0..if dynamic{6}else if filter.is_some(){3}else{4}{
+fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_container::StaticFilter>,dynamic:bool,address:u32)->bool{
+    for mode in 0..if address!=3{1}else if dynamic{6}else if filter.is_some(){3}else{4}{
         let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
         if !public_create(&mut d,&mut m,vs,ps,root){return false;}
         d.refs[6]=1;d.refs[7]=1;d.refs[12]=1;d.refs[0]+=3;
@@ -893,7 +911,7 @@ fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_contai
             if d.call(&mut m,130,[device,32,16,OUT as u64,0])!=OK{return false;}
             sampler_cpu=d.sampler_heap.base(false).unwrap();let sampler_gpu=d.sampler_heap.base(true).unwrap();
             let f=if filter==Some(crate::shader_container::StaticFilter::Linear){0x15}else{0};
-            for (i,v) in [f,3u32,3,3,0,1,8,0,0,0,0,0,0].into_iter().enumerate(){m.0[VA+4*i..VA+4*i+4].copy_from_slice(&v.to_le_bytes());}
+            for (i,v) in [f,address,address,3,0,1,8,0,0,0,0,0,0].into_iter().enumerate(){m.0[VA+4*i..VA+4*i+4].copy_from_slice(&v.to_le_bytes());}
             if d.call(&mut m,182,[device,VA as u64,sampler_cpu,0,0])!=OK{return false;}
             m.put(LIST+8,d.address(14));
             if d.call(&mut m,180,[list,2,LIST as u64,0,0])!=OK||d.call(&mut m,181,[list,0,gpu,0,0])!=OK{return false;}
@@ -915,7 +933,12 @@ fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_contai
             for y in 0..32{for x in 0..32{
                 let expected=if x+y<15{
                     let linear=filter==Some(crate::shader_container::StaticFilter::Linear)&&x==0;
-                    u32::from_le_bytes([if x==0{if linear{160}else{192}}else{255},if linear&&y==0{192}else{255},if linear{128}else{192},255])
+                    // Independent oracle for p.xy at half-integer pixels:
+                    // wrap always chooses the right middle texel; mirror
+                    // alternates columns; border is outside except at (0,0).
+                    let colored=match address{1=>true,2=>x%2==0,4=>x==0&&y==0,_=>true};
+                    if !colored{u32::from_le_bytes([if x==0{128}else{255},if y==0{128}else{255},64,255])}
+                    else{u32::from_le_bytes([if x==0{if linear{160}else{192}}else{255},if linear&&y==0{192}else{255},if linear{128}else{192},255])}
                 }else{BG};
                 let i=4*(y*32+x);if d.storage[0][i..i+4]!=expected.to_le_bytes(){return false;}
             }}
