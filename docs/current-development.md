@@ -435,3 +435,8 @@ The new opt-in virtio-3d-render-self-test goes beyond capability enumeration: it
 ## Native mip subresource states and original Windows clients
 
 The prior explicit mip draw gate passed 12/12 real DXC/native QEMU steps (47985549700). This branch adds independent tracked mip subresource states, transactional per-level transitions and texture-to-texture copies between distinct resources. New d3dmip.exe clients use public COM committed-resource allocation with two levels, disjoint upload footprints, independent MaxLOD settings and full padded readback, plus the existing stale resource checks. The new native PE gate requires both isolated processes to complete. These additions are not yet qualified. Same-resource subresource copies and generalized full DirectX conformance remain outside the restricted path.
+
+
+### Multi-subresource footprints and independent CI
+
+Added bounded arrays of up to eight mip footprints, with per-entry row count/row size, 512-byte placement and checked aggregate size; nonoverlapping guest output validation and invalid-query sentinel are preserved. Regression tests exercise mixed per-level transitions, copy isolation and rollback. A dedicated virtio GL CI workflow builds the opt-in renderer and runs the actual clear/readback probe using a software GL host, explicitly not counting it as physical acceleration. The focused DXC workflow is also enabled on this branch to run the mip tests and original PE gate without cancelling the previous staging regression. Both new suites require qualification before merge.
