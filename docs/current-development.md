@@ -385,3 +385,8 @@ The dynamic sampler draw batch passed 12/12 real DXC/native and 66/66 hosted PE 
 ## Public dynamic sampler addressing (development branch)
 
 Native dynamic PE qualification passed the real DXC/QEMU workflow (12/12); the full hosted PE regression is still running. New code accepts WRAP, MIRROR, CLAMP and BORDER in dynamic CreateSampler descriptors, preserves all address modes and exact finite border bits in immutable captures, and resolves addressed sampling on a per-draw PSO copy. The static root signature path remains clamp-only. Tests exercise descriptor enum/color mapping and independent full-pixel point-filter oracles for each added mode, alongside existing rollback checks. Unsupported MIRROR_ONCE, mipmaps, anisotropy and comparison samplers are refused. This batch builds on the unverified reference addressing branch and needs CI before merge. Main unchanged.
+
+
+## Expanded immutable sampler root policy (development branch)
+
+Adds separate parsing for immutable static sampler policies with wrap, mirror, clamp and border addressing per axis and all three ordinary static border colors. The previous clamp-only executable entry point intentionally remains strict. Exhaustive combinations, invalid fields, all truncations and genuine DXC 1.0/1.1 fixture tests are included. Public static sampler execution is not enabled by this batch; it requires integration after verification. The preceding native dynamic sampler workflow passed; full PE regression remains in progress. Main unchanged.
