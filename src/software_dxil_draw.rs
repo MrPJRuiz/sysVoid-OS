@@ -1,11 +1,34 @@
 //! Restricted standard DXIL CPU draw path; not a public D3D12 pipeline.
 use super::{Device,Handle,State,Vertex,Error,Result,SIDE,PIXELS,area,edge,Command};
-use crate::{shader_container::Container,shader_signature::StageSignatures,shader_metadata,shader_module_values::{self,IoProgram}};
+use crate::{shader_container::Container,shader_signature::StageSignatures,shader_metadata,shader_module_values::{self,IoProgram,TextureView}};
 
 #[derive(Clone,Copy)]
-pub struct Pipeline{vertex:IoProgram,pixel:IoProgram}
+pub struct Pipeline{vertex:IoProgram,pixel:IoProgram,kind:u8,addressed:Option<shader_module_values::TextureSampler>,mipped:bool,min_lod:f32,max_lod:f32}
 impl Pipeline{
-    pub fn compile(vs:&[u8],ps:&[u8])->Result<Self>{
+    pub fn compile(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,0)}
+    pub fn compile_cbv(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,1)}
+    pub fn compile_texture(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,2)}
+    pub fn compile_sampled(vs:&[u8],ps:&[u8],filter:shader_module_values::TextureFilter)->Result<Self>{
+        Self::compile_kind(vs,ps,match filter{shader_module_values::TextureFilter::Point=>3,shader_module_values::TextureFilter::Linear=>4})
+    }
+    pub fn compile_addressed_sampled(vs:&[u8],ps:&[u8],sampler:shader_module_values::TextureSampler)->Result<Self>{
+        let mut p=Self::compile_sampled(vs,ps,sampler.filter)?;p.addressed=Some(sampler);Ok(p)
+    }
+    pub fn compile_dynamic_sampled(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,6)}
+    pub fn needs_mips(&self)->bool{self.mipped}
+    pub fn needs_dynamic_sampler(&self)->bool{matches!(self.kind,5|6)}
+    // Resolve a captured sampler for this draw only. The owned PSO stays
+    // dynamic, and callers may never override a static sampler.
+    pub fn resolve_sampler(&self,filter:Option<(shader_module_values::TextureSampler,f32,f32)>)->Result<Self>{
+        match (self.needs_dynamic_sampler(),filter){
+            (true,Some((f,min_lod,max_lod))) if min_lod.is_finite()&&max_lod.is_finite()&&min_lod>=0.0&&min_lod<=max_lod=>Ok(Self{kind:match f.filter{shader_module_values::TextureFilter::Point=>3,shader_module_values::TextureFilter::Linear=>4},addressed:Some(f),min_lod,max_lod,..*self}),
+            (false,None)=>Ok(*self),_=>Err(Error::Invalid),
+        }
+    }
+    pub fn needs_cbv(&self)->bool{self.kind==1}
+    pub fn needs_texture(&self)->bool{matches!(self.kind,2..=6)}
+    pub fn sampler_filter(&self)->Option<shader_module_values::TextureFilter>{match self.kind{3=>Some(shader_module_values::TextureFilter::Point),4=>Some(shader_module_values::TextureFilter::Linear),_=>None}}
+    fn compile_kind(vs:&[u8],ps:&[u8],kind:u8)->Result<Self>{
         let vc=Container::parse(vs).map_err(|_|Error::Invalid)?;
         let pc=Container::parse(ps).map_err(|_|Error::Invalid)?;
         let v=StageSignatures::inspect(&vc).map_err(|_|Error::Invalid)?;
@@ -13,12 +36,12 @@ impl Pipeline{
         StageSignatures::link_simple(&v,&p).map_err(|_|Error::Invalid)?;
         let [input]=p.input.elements()else{return Err(Error::Invalid);};
         if input.system!=1||!input.name.eq_ignore_ascii_case("SV_Position"){return Err(Error::Invalid);}
-        let compile=|c:&Container<'_>,s:&StageSignatures<'_>|{
+        let compile=|c:&Container<'_>,s:&StageSignatures<'_>,resource:u8|{
             let program=c.program().map_err(|_|Error::Invalid)?;
             let m=shader_metadata::inspect(program.payload,program.stage).map_err(|_|Error::Invalid)?;
-            shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s).map_err(|_|Error::Invalid)
+            match resource{1=>shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,s),2=>shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,s),3..=5=>shader_module_values::compile_stage_sampled(program.payload,&m,program.major,program.minor,s),6=>shader_module_values::compile_stage_mipped(program.payload,&m,program.major,program.minor,s),_=>shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s)}.map_err(|_|Error::Invalid)
         };
-        Ok(Self{vertex:compile(&vc,&v)?,pixel:compile(&pc,&p)?})
+        Ok(Self{vertex:compile(&vc,&v,0)?,pixel:compile(&pc,&p,kind)?,kind,addressed:None,mipped:kind==6,min_lod:0.0,max_lod:0.0})
     }
 }
 /// Deliberately bounded CPU reference state, not public D3D12 ABI state.
@@ -84,7 +107,7 @@ impl Device{
         if !state.valid(){return Err(Error::Invalid);}
         let mut color=self.resources[i].pixels;
         let mut depth=self.resources[i].depth;
-        raster(&mut color,&mut depth,pipeline,positions,state,false)?;
+        raster(&mut color,&mut depth,pipeline,positions,state,false,None,None,None)?;
         self.resources[i].pixels=color;
         self.resources[i].depth=depth;
         self.completed=fence;Ok(())
@@ -107,7 +130,8 @@ fn sample(vertices:[Vertex;3],x:usize,y:usize)->Option<[i32;3]>{
     }
     Some(weights)
 }
-fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,rgba_target:bool)->Result<()>{
+fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,rgba_target:bool,cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,mips:Option<shader_module_values::TextureMipChain<'_>>)->Result<()>{
+    if pipeline.needs_dynamic_sampler()||pipeline.needs_mips()!=mips.is_some()||texture.is_some()&&mips.is_some()||pipeline.needs_texture()!=(texture.is_some()||mips.is_some())||pipeline.needs_cbv()!=cbv.is_some()||cbv.is_some_and(|v|v.iter().any(|x|!x.is_finite())){return Err(Error::Invalid);}
     let v=state.viewport;let sc=state.scissor;
     let mut vertices=[Vertex{x:0,y:0};3];
     let mut depths=[0.0f32;3];
@@ -132,7 +156,8 @@ fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,pos
             let index=y*SIDE+x;
             let encoded=(z.clamp(0.0,1.0)*65535.0+0.5)as u16;
             if state.depth.is_some_and(|d|!d.compare.accepts(encoded,depth[index])){continue;}
-            let rgba=pipeline.pixel.run([x as f32+0.5,y as f32+0.5,z,1.0]).map_err(|_|Error::Invalid)?
+            let input=[x as f32+0.5,y as f32+0.5,z,1.0];
+            let rgba=if let Some(t)=mips{let sampler=pipeline.addressed.ok_or(Error::Invalid)?;pipeline.pixel.run_with_mip_sampler_range(input,t,sampler,pipeline.min_lod,pipeline.max_lod)}else if let Some(t)=texture{if let Some(sampler)=pipeline.addressed{pipeline.pixel.run_with_addressed_sampler(input,t,sampler)}else if let Some(filter)=pipeline.sampler_filter(){pipeline.pixel.run_with_sampler(input,t,filter)}else{pipeline.pixel.run_with_texture(input,t)}}else{pipeline.pixel.run_with_cbv(input,cbv)}.map_err(|_|Error::Invalid)?
                 .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
             scratch[index]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],if rgba_target{rgba[3]}else{0}]);
             if state.depth.is_some_and(|d|d.write){depth[index]=encoded;}
@@ -142,9 +167,27 @@ fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,pos
 }
 /// Atomic RGBA8 bridge for an already validated, supervisor-owned texture.
 pub(crate) fn raster_rgba(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3])->Result<()>{
+    raster_rgba_with_state(pixels,pipeline,positions,DrawState::DEFAULT)
+}
+/// Transactional RGBA bridge with captured viewport and scissor; depth is
+/// intentionally unavailable until a real DSV is bound to this path.
+pub(crate) fn raster_rgba_with_state(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState)->Result<()>{
+    raster_rgba_with_cbv(pixels,pipeline,positions,state,None)
+}
+pub(crate) fn raster_rgba_with_cbv(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,cbv:Option<[f32;4]>)->Result<()>{
+    raster_rgba_resources(pixels,pipeline,positions,state,cbv,None)
+}
+pub(crate) fn raster_rgba_resources(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>)->Result<()>{
+    if !state.valid()||state.depth.is_some(){return Err(Error::Invalid);}
     let mut color=*pixels;
     let mut unused_depth=[u16::MAX;PIXELS];
-    raster(&mut color,&mut unused_depth,pipeline,positions,DrawState::DEFAULT,true)?;
+    raster(&mut color,&mut unused_depth,pipeline,positions,state,true,cbv,texture,None)?;
+    *pixels=color;Ok(())
+}
+pub(crate) fn raster_rgba_mipped(pixels:&mut[u32;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,chain:shader_module_values::TextureMipChain<'_>)->Result<()>{
+    if !state.valid()||state.depth.is_some(){return Err(Error::Invalid);}
+    let mut color=*pixels;let mut unused_depth=[u16::MAX;PIXELS];
+    raster(&mut color,&mut unused_depth,pipeline,positions,state,true,None,None,Some(chain))?;
     *pixels=color;Ok(())
 }
 fn coverage_qualification()->bool{

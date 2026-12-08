@@ -132,6 +132,30 @@ descriptor_increment:
     mov eax,131
     int 0x80
     ret
+cpu_descriptor_start:
+    mov eax,177
+    int 0x80
+    ret
+gpu_descriptor_start:
+    mov eax,178
+    int 0x80
+    ret
+create_sampler:
+    mov eax,182
+    int 0x80
+    ret
+create_srv:
+    mov eax,179
+    int 0x80
+    ret
+set_descriptor_heaps:
+    mov eax,180
+    int 0x80
+    ret
+set_graphics_table:
+    mov eax,181
+    int 0x80
+    ret
 heap_properties:
     mov eax,132
     int 0x80
@@ -249,6 +273,25 @@ sysvoid_SvCreateExperimentalPipeline:
     mov eax,148
     int 0x80
     ret
+// ID3D12Device::CreateRootSignature: single-node mask only.
+create_root_signature:
+    mov eax,edx
+    mov rdx,r8
+    mov r8,r9
+    mov r9,[rsp+40]
+    mov r10,[rsp+48]
+    test eax,eax
+    jz 2f
+    xor r8d,r8d
+2:
+    mov eax,176
+    int 0x80
+    ret
+create_graphics_pipeline:
+    xor r10d,r10d
+    mov eax,175
+    int 0x80
+    ret
 set_pipeline:
     mov eax,149
     int 0x80
@@ -356,6 +399,10 @@ dsv_heap:
     .quad heap_table
 buffer3:
     .quad buffer_table
+srv_heap:
+    .quad heap_table
+sampler_heap:
+    .quad heap_table
 device_table:
     .quad query
     .quad addref
@@ -367,19 +414,19 @@ device_table:
     .quad node_count
     .quad create_queue
     .quad create_allocator
-    .quad unsupported
+    .quad create_graphics_pipeline
     .quad unsupported
     .quad create_list
     .quad unsupported
     .quad create_descriptor_heap
     .quad descriptor_increment
-    .quad unsupported
+    .quad create_root_signature
     .quad create_cbv
-    .quad unsupported
+    .quad create_srv
     .quad unsupported
     .quad create_rtv
     .quad create_dsv
-    .quad unsupported
+    .quad create_sampler
     .quad unsupported
     .quad copy_descriptors_simple
     .quad unsupported
@@ -472,11 +519,11 @@ list_table:
     .quad set_pipeline
     .quad resource_barrier
     .quad unsupported_work
-    .quad unsupported_work
+    .quad set_descriptor_heaps
     .quad unsupported_work
     .quad set_graphics_root
     .quad unsupported_work
-    .quad unsupported_work
+    .quad set_graphics_table
     .quad unsupported_work
     .quad set_graphics_constant
     .quad unsupported_work
@@ -530,8 +577,8 @@ heap_table:
     .quad unsupported
     .quad get_device
     .quad unsupported
-    .quad unsupported
-    .quad unsupported
+    .quad cpu_descriptor_start
+    .quad gpu_descriptor_start
 root_table:
     .quad query
     .quad addref

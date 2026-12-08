@@ -156,21 +156,21 @@ mod win32_gdi32;
 mod win32_dxgi;
 #[cfg(all(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"),not(feature="exception-self-test")))]
 mod win32_d3d12_objects;
-#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_container;
-#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_signature;
-#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_bitstream;
-#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_types;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_arithmetic;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_stage;
-#[cfg(feature="dxil-stage-self-test")]
+#[cfg(any(feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_metadata;
-#[cfg(feature="dxil-stage-self-test")]
+#[cfg(any(feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_module_values;
 #[cfg(all(any(feature = "win32-render-self-test",feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"), not(feature = "exception-self-test")))]
 mod software_gpu;
@@ -336,7 +336,42 @@ fn kernel_main(
         if software_gpu::dxil_draw::qualification(vs,ps,overflow).is_err()||!kernel_stack::verify(){
             serial::write(b"sysVoid: standard DXIL software draw failed\r\n");halt();
         }
-        if !win32_d3d12_objects::dxil_guest_qualification(vs,ps,overflow)||!kernel_stack::verify(){
+        let root10=include_bytes!(env!("SYSVOID_DXIL_ROOT10_FIXTURE"));
+        let root11=include_bytes!(env!("SYSVOID_DXIL_ROOT11_FIXTURE"));
+        let cbv10=include_bytes!(env!("SYSVOID_DXIL_CBV10_FIXTURE"));
+        let cbv11=include_bytes!(env!("SYSVOID_DXIL_CBV11_FIXTURE"));
+        let cbv_pixel=include_bytes!(env!("SYSVOID_DXIL_CBV_PIXEL_FIXTURE"));
+        if !win32_d3d12_objects::dxil_cbv_draw_qualification(vs,cbv_pixel,cbv10,cbv11)||!kernel_stack::verify(){
+            serial::write(b"sysVoid: DXIL CBV draw qualification failed\r\n");halt();
+        }
+        serial::write(b"sysVoid: DXIL CBV rendering and transaction rollback verified\r\n");
+        #[cfg(feature="dxil-pe-self-test")]
+        {
+            let srv=include_bytes!(env!("SYSVOID_DXIL_SRV11_FIXTURE"));
+            let pixel=include_bytes!(env!("SYSVOID_DXIL_SRV_PIXEL_FIXTURE"));
+            if !win32_d3d12_objects::dxil_srv_draw_qualification(vs,pixel,srv)||!kernel_stack::verify(){
+                serial::write(b"sysVoid: DXIL SRV draw qualification failed\r\n");halt();
+            }
+            serial::write(b"sysVoid: DXIL SRV rendering and transaction rollback verified\r\n");
+            let sampled=include_bytes!(env!("SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE"));
+            for root in [include_bytes!(env!("SYSVOID_DXIL_POINT10_FIXTURE")).as_slice(),include_bytes!(env!("SYSVOID_DXIL_LINEAR11_FIXTURE")).as_slice()]{
+                if !win32_d3d12_objects::dxil_srv_draw_qualification(vs,sampled,root)||!kernel_stack::verify(){
+                    serial::write(b"sysVoid: DXIL sampled draw qualification failed\r\n");halt();
+                }
+            }
+            serial::write(b"sysVoid: DXIL point and linear rendering and rollback verified\r\n");
+            if !win32_d3d12_objects::dxil_srv_draw_qualification(vs,sampled,include_bytes!(env!("SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE")))||!kernel_stack::verify(){
+                serial::write(b"sysVoid: DXIL dynamic sampler qualification failed\r\n");halt();
+            }
+            serial::write(b"sysVoid: DXIL dynamic sampler rendering and rollback verified\r\n");
+            if !win32_d3d12_objects::dxil_mip_draw_qualification(vs,include_bytes!(env!("SYSVOID_DXIL_MIP_PIXEL_FIXTURE")),include_bytes!(env!("SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE")))||!kernel_stack::verify(){serial::write(b"sysVoid: DXIL mip qualification failed\r\n");halt();}
+            serial::write(b"sysVoid: DXIL native mip upload LOD and rollback verified\r\n");
+        }
+        if !win32_d3d12_objects::dxil_cbv_qualification(cbv10,cbv11)||!kernel_stack::verify(){
+            serial::write(b"sysVoid: serialized DXIL root CBV qualification failed\r\n");halt();
+        }
+        serial::write(b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified\r\n");
+        if !win32_d3d12_objects::dxil_guest_qualification(vs,ps,overflow,root10,root11)||!kernel_stack::verify(){
             serial::write(b"sysVoid: standard DXIL recorded RGBA command qualification failed\r\n");halt();
         }
         serial::write(b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified\r\n");
@@ -388,7 +423,8 @@ fn kernel_main(
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
     {
         use graphics_inventory::{Driver,Family};
-        if !graphics.complete()||!graphics.iter().any(|a|a.family()==Family::QemuDisplay)
+        let required_family=if cfg!(feature="virtio-3d-capset-self-test"){Family::Virtio}else{Family::QemuDisplay};
+        if !graphics.complete()||!graphics.iter().any(|a|a.family()==required_family)
             ||graphics.iter().any(|a|a.driver()!=Driver::Unbound)
             ||graphics.software_driver()!=Driver::SoftwareReference{
             serial::write(b"sysVoid: graphics hardware inventory qualification refused\r\n");halt();
@@ -422,7 +458,12 @@ fn kernel_main(
                 &programmed_frame,
             ));
             if let Err(e)=result{serial::write(e);serial::write(b"\r\n");halt();}
+            #[cfg(not(feature="virtio-3d-capset-self-test"))]
             serial::write(b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified\r\n");
+            #[cfg(feature="virtio-3d-capset-self-test")]
+            serial::write(b"sysVoid: virtio GPU 3D capability discovery reset and DMA shutdown verified\r\n");
+            #[cfg(feature="virtio-3d-render-self-test")]
+            serial::write(b"sysVoid: virtio 3D render probe cleanup completed\r\n");
         }
     }
     #[cfg(all(feature = "win32-present-self-test", not(feature = "win32-desktop-self-test"), not(feature = "exception-self-test")))]

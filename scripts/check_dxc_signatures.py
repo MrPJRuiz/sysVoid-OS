@@ -33,7 +33,7 @@ def invoke(command, *, marker=None, expected_error=None):
             or (marker and marker not in result.stdout.splitlines())
             or (expected_error and (
                 result.stdout.strip()
-                or result.stderr.strip() != f"Shader inspection refused: {expected_error}"
+                or result.stderr.strip() not in {f"Shader inspection refused: {e}" for e in (expected_error if isinstance(expected_error, tuple) else (expected_error,))}
             ))):
         raise RuntimeError(f"unexpected result for {command}: {result.returncode}\n{result.stdout}\n{result.stderr}")
     return result.stdout
@@ -187,6 +187,208 @@ def main():
             evaluation = [inspector, "--dxil-eval-io", str(binary)]
             print(invoke(evaluation + ["2", "3", "4", "1"], marker="result=5,20,19,1.5").strip())
             invoke(evaluation + ["3e38", "3e38", "4", "1"], expected_error="DXIL stage I/O evaluation: Unsupported")
+        if args.metadata:
+            # Exercise actual SM6.0 resource metadata rather than fabricated
+            # bitcode. Keep ordinary resource-free execution isolated.
+            for name, source, accepted in (
+                ("cbuffer", "cbuffer C : register(b0) { float4 tint; }; float4 main(float4 p : SV_Position) : SV_Target { return p * tint; }", True),
+                ("two-cbuffers", "cbuffer C : register(b0) { float4 tint; }; cbuffer D : register(b1) { float4 bias; }; float4 main(float4 p : SV_Position) : SV_Target { return p * tint + bias; }", False),
+                ("texture-resource", "Texture2D<float4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(0,0,0)) + p; }", False),
+            ):
+                hlsl, binary = root / f"{name}.hlsl", root / f"{name}.dxil"
+                hlsl.write_text(source, encoding="ascii")
+                invoke([dxc, "-T", "ps_6_0", "-E", "main", "-Fo", str(binary), str(hlsl)])
+                if accepted:
+                    print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
+                    print(invoke([inspector, "--dxil-cbuffer", str(binary)], marker="single_cbuffer_metadata=true").strip())
+                    invoke([inspector, "--dxil-eval-io", str(binary), "1", "2", "3", "4"],
+                           expected_error="DXIL stage I/O body: Entry")
+                    # Unflagged arithmetic only: compile a second real shader
+                    # with strict precision and evaluate explicit CBV lanes.
+                    strict = root / "strict-cbuffer.dxil"
+                    invoke([dxc, "-Gis", "-T", "ps_6_0", "-E", "main", "-Fo", str(strict), str(hlsl)])
+                    cmd = [inspector, "--dxil-eval-cbv", str(strict)]
+                    print(invoke(cmd + ["2", "3", "4", "1", "0.5", "2", "3", "1"], marker="result=1,6,12,1").strip())
+                    invoke(cmd + ["2", "3", "4", "1", "nan", "2", "3", "1"], expected_error="DXIL stage I/O evaluation: Unsupported")
+                    invoke(cmd + ["2", "3", "4", "1"], expected_error="eight float32 input and CBV components required")
+                else:
+                    invoke([inspector, "--dxil-cbuffer", str(binary)], expected_error=("DXIL constant-buffer metadata: Structure", "DXIL constant-buffer metadata: Reference", "DXIL constant-buffer metadata: Missing"))
+            invoke([inspector, "--dxil-cbuffer", binaries["pixel"]], expected_error=("DXIL constant-buffer metadata: Structure", "DXIL constant-buffer metadata: Reference", "DXIL constant-buffer metadata: Missing"))
+        if args.metadata:
+            # Qualify a single texture SRV independently of CBV execution.
+            # Keep the real load instruction inventory for the next stage.
+            texture_errors = tuple(
+                f"DXIL texture {part}: {kind}"
+                for part, kinds in (
+                    ("metadata", ("Structure", "Reference", "Missing")),
+                    ("binding", ("Entry", "Unsupported", "Type")),
+                )
+                for kind in kinds
+            )
+            for name, source, accepted in (
+                ("texture-t0", "Texture2D<float4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + p; }", True),
+                ("texture-t1", "Texture2D<float4> T : register(t1); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + p; }", False),
+                ("texture-space1", "Texture2D<float4> T : register(t0, space1); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + p; }", False),
+                ("texture-3d", "Texture3D<float4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int4(1,2,0,0)) + p; }", False),
+                ("texture-uint", "Texture2D<uint4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return float4(T.Load(int3(1,2,0))) + p; }", False),
+                ("texture-pair", "Texture2D<float4> T : register(t0); Texture2D<float4> U : register(t1); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + U.Load(int3(0,0,0)) + p; }", False),
+                ("texture-sampler", "Texture2D<float4> T : register(t0); SamplerState S : register(s0); float4 main(float4 p : SV_Position) : SV_Target { return T.SampleLevel(S,p.xy,0) + p; }", False),
+            ):
+                hlsl, binary = root / f"{name}.hlsl", root / f"{name}.dxil"
+                hlsl.write_text(source, encoding="ascii")
+                invoke([dxc, "-Gis", "-T", "ps_6_0", "-E", "main", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--dxil-texture", str(binary)]
+                if accepted:
+                    print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
+                    print(invoke(cmd, marker="single_texture2d_f32_binding=true").strip())
+                    texels = ["0"] * 20 + ["0.5","1","2","4"]
+                    texcmd = [inspector, "--dxil-eval-texture", str(binary), "1","2","3","4"]
+                    invoke(texcmd + texels, marker="result=1.5,3,5,8")
+                    invoke(texcmd + texels[:-1], expected_error="28 float32 input and texture components required")
+                    invoke(texcmd + texels[:-1] + ["NaN"], expected_error="DXIL texture evaluation: Unsupported")
+                    for mode, values in (("--dxil-eval-io", ["1","2","3","4"]), ("--dxil-eval-cbv", ["1","2","3","4","1","1","1","1"])):
+                        invoke([inspector, mode, str(binary)] + values,
+                               expected_error=("DXIL stage I/O body: Entry", "DXIL stage I/O body: Unsupported"))
+                else:
+                    # Inventory genuine SampleLevel declarations for the next compiler slice.
+                    # Sampling is still rejected by the current single-SRV gate.
+                    if name == "texture-sampler":
+                        print("SampleLevel metadata inventory (not executable):")
+                        print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
+                        pixels = ["0"] * 12 + ["1"] * 4 + ["0"] * 8
+                        # At the center of a 2x3 image, point selects the right middle texel; linear averages both.
+                        for mode, expected in (("--dxil-eval-point", "result=1.5,1.5,1,2"), ("--dxil-eval-linear", "result=1,1,0.5,1.5")):
+                            invoke([inspector, mode, str(binary), "0.5","0.5","0","1"] + pixels, marker=expected)
+                    invoke(cmd, expected_error=texture_errors)
+            invoke([inspector, "--dxil-texture", binaries["pixel"]], expected_error=texture_errors)
+        # Actual serialized root tables, not hand-encoded substitutes.
+        for version, profile, flags in (
+            (1, "rootsig_1_0", ""),
+            (2, "rootsig_1_1", ", flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE"),
+        ):
+            for label, register, visibility, accepted in (
+                ("single", "t0", "SHADER_VISIBILITY_PIXEL", True),
+                ("all", "t0", "SHADER_VISIBILITY_ALL", True),
+                ("wrong-register", "t1", "SHADER_VISIBILITY_PIXEL", False),
+                ("vertex-only", "t0", "SHADER_VISIBILITY_VERTEX", False),
+            ):
+                hlsl = root / f"root-srv-{version}-{label}.hlsl"
+                binary = hlsl.with_suffix(".bin")
+                signature = f"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV({register}{flags}), visibility={visibility})"
+                hlsl.write_text(f'#define ROOT_SIGNATURE "{signature}"\n', encoding="ascii")
+                invoke([dxc, "-T", profile, "-E", "ROOT_SIGNATURE", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--srv-root-table", str(binary)]
+                if accepted:
+                    marker = f"single_srv_root_table=true version={version} pixel_only={str(label == 'single').lower()}"
+                    print(invoke(cmd, marker=marker).strip())
+                    broken = root / "truncated-root.bin"
+                    broken.write_bytes(binary.read_bytes()[:-1])
+                    invoke([inspector, "--srv-root-table", str(broken)], expected_error="restricted SRV root table: unsupported layout")
+                else:
+                    invoke(cmd, expected_error="restricted SRV root table: unsupported layout")
+        invoke([inspector, "--srv-root-table", binaries["pixel"]], expected_error="restricted SRV root table: unsupported layout")
+        # Dynamic sampler table layout: separate heaps and no static sampler.
+        for version, profile, flags, sampler_flags in (
+            (1, "rootsig_1_0", "", ""),
+            (2, "rootsig_1_1", ", flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE", ", flags=DESCRIPTORS_VOLATILE"),
+        ):
+            for label, register, accepted in (("valid", "s0", True), ("wrong-register", "s1", False)):
+                hlsl = root / f"dynamic-sampler-{version}-{label}.hlsl"
+                binary = hlsl.with_suffix(".bin")
+                signature = (
+                    f"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0{flags}), visibility=SHADER_VISIBILITY_PIXEL), "
+                    f"DescriptorTable(Sampler({register}{sampler_flags}), visibility=SHADER_VISIBILITY_PIXEL)"
+                )
+                hlsl.write_text(f'#define ROOT_SIGNATURE "{signature}"\n', encoding="ascii")
+                invoke([dxc, "-T", profile, "-E", "ROOT_SIGNATURE", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--srv-dynamic-sampler", str(binary)]
+                if accepted:
+                    print(invoke(cmd, marker=f"srv_dynamic_sampler_tables=true version={version}").strip())
+                    invoke([inspector, "--srv-root-table", str(binary)], expected_error="restricted SRV root table: unsupported layout")
+                    broken = root / "truncated-dynamic-sampler.bin"
+                    broken.write_bytes(binary.read_bytes()[:-1])
+                    invoke([inspector, "--srv-dynamic-sampler", str(broken)], expected_error="restricted dynamic sampler: unsupported layout")
+                else:
+                    invoke(cmd, expected_error="restricted dynamic sampler: unsupported layout")
+        # Genuine DXC immutable sampler signatures: exact mip-zero clamp policy.
+        for version, profile, flags in (
+            (1, "rootsig_1_0", ""),
+            (2, "rootsig_1_1", ", flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE"),
+        ):
+            for name, register, filter_mode, address, expected in (
+                ("point", "s0", "FILTER_MIN_MAG_MIP_POINT", "TEXTURE_ADDRESS_CLAMP", "Point"),
+                ("linear", "s0", "FILTER_MIN_MAG_MIP_LINEAR", "TEXTURE_ADDRESS_CLAMP", "Linear"),
+                ("wrap", "s0", "FILTER_MIN_MAG_MIP_POINT", "TEXTURE_ADDRESS_WRAP", None),
+                ("wrong-register", "s1", "FILTER_MIN_MAG_MIP_POINT", "TEXTURE_ADDRESS_CLAMP", None),
+            ):
+                hlsl = root / f"static-sampler-{version}-{name}.hlsl"
+                binary = hlsl.with_suffix(".bin")
+                signature = (
+                    f"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0{flags}), visibility=SHADER_VISIBILITY_PIXEL), "
+                    f"StaticSampler({register}, filter={filter_mode}, addressU={address}, addressV=TEXTURE_ADDRESS_CLAMP, "
+                    "addressW=TEXTURE_ADDRESS_CLAMP, mipLODBias=0, maxAnisotropy=1, comparisonFunc=COMPARISON_ALWAYS, "
+                    "borderColor=STATIC_BORDER_COLOR_TRANSPARENT_BLACK, minLOD=0, maxLOD=0, visibility=SHADER_VISIBILITY_PIXEL)"
+                )
+                hlsl.write_text(f'#define ROOT_SIGNATURE "{signature}"\n', encoding="ascii")
+                invoke([dxc, "-T", profile, "-E", "ROOT_SIGNATURE", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--srv-static-sampler", str(binary)]
+                if expected:
+                    print(invoke(cmd, marker=f"single_srv_static_sampler=true version={version} filter={expected}").strip())
+                    invoke([inspector, "--srv-root-table", str(binary)], expected_error="restricted SRV root table: unsupported layout")
+                    broken = root / "truncated-static-sampler.bin"
+                    broken.write_bytes(binary.read_bytes()[:-1])
+                    invoke([inspector, "--srv-static-sampler", str(broken)], expected_error="restricted static sampler: unsupported layout")
+                else:
+                    invoke(cmd, expected_error="restricted static sampler: unsupported layout")
+        # Resource-free DXIL lowering: genuine DXC shaders, not handcrafted IR.
+        for name, profile, source, marker in (
+            ("tgsi-vs", "vs_6_0", "float4 main(float4 p : POSITION) : SV_Position { return p; }", "DCL OUT[0], POSITION"),
+            ("tgsi-ps", "ps_6_0", "float4 main(float4 p : SV_Position) : SV_Target { precise float a = p.x * 0.0625f; return float4(a,p.y,p.z,p.w); }", "1: MUL TEMP[1].x, IN[0].xxxx, TEMP[0].xxxx"),
+        ):
+            hlsl = root / f"{name}.hlsl"
+            binary = hlsl.with_suffix(".dxil")
+            hlsl.write_text(source, encoding="ascii")
+            invoke([dxc, "-Gis", "-T", profile, "-E", "main", "-Fo", str(binary), str(hlsl)])
+            output = invoke([inspector, "--dxil-tgsi", str(binary)], marker=marker)
+            assert output.rstrip().endswith("END")
+        # Genuine DXC dynamic LOD uses the explicit offline mip-chain path.
+        mip_hlsl = root / "mipped-pixel.hlsl"
+        mip_binary = mip_hlsl.with_suffix(".dxil")
+        mip_hlsl.write_text("Texture2D<float4> T : register(t0); SamplerState S : register(s0); float4 main(float4 p : SV_Position) : SV_Target { return T.SampleLevel(S,p.xy,p.z) + p; }\n", encoding="ascii")
+        invoke([dxc, "-Gis", "-T", "ps_6_0", "-E", "main", "-Fo", str(mip_binary), str(mip_hlsl)])
+        mip_bytes = ["0"] * 24 + ["255"] * 4
+        invoke([inspector, "--dxil-eval-mip-point", str(mip_binary), "0.5", "0.5", "0.5", "1"] + mip_bytes, marker="result=1.5,1.5,1.5,2")
+        invoke([inspector, "--dxil-eval-mip-linear", str(mip_binary), "0.5", "0.5", "0.5", "1"] + mip_bytes, marker="result=1,1,1,1.5")
+        invoke([inspector, "--dxil-eval-point", str(mip_binary)] + ["0"] * 28, expected_error="DXIL texture body: Unsupported")
+        # Independently qualify expanded static sampler parsing without
+        # weakening the previous clamp-only executable path.
+        for version, profile, flags in (
+            (1, "rootsig_1_0", ""),
+            (2, "rootsig_1_1", ", flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE"),
+        ):
+            for mode, address, border, border_id, valid in (
+                ("WRAP", 1, "TRANSPARENT_BLACK", 0, True),
+                ("MIRROR", 2, "OPAQUE_BLACK", 1, True),
+                ("CLAMP", 3, "TRANSPARENT_BLACK", 0, True),
+                ("BORDER", 4, "OPAQUE_WHITE", 2, True),
+                ("MIRROR_ONCE", 5, "TRANSPARENT_BLACK", 0, False),
+            ):
+                hlsl = root / f"addressed-static-{version}-{mode}.hlsl"
+                binary = hlsl.with_suffix(".bin")
+                signature = (
+                    f"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0{flags}), visibility=SHADER_VISIBILITY_PIXEL), "
+                    f"StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_{mode}, "
+                    "addressV=TEXTURE_ADDRESS_BORDER, addressW=TEXTURE_ADDRESS_CLAMP, mipLODBias=0, maxAnisotropy=1, "
+                    f"comparisonFunc=COMPARISON_ALWAYS, borderColor=STATIC_BORDER_COLOR_{border}, minLOD=0, maxLOD=0, visibility=SHADER_VISIBILITY_PIXEL)"
+                )
+                hlsl.write_text(f'#define ROOT_SIGNATURE "{signature}"\n', encoding="ascii")
+                invoke([dxc, "-T", profile, "-E", "ROOT_SIGNATURE", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--srv-addressed-sampler", str(binary)]
+                if valid:
+                    invoke(cmd, marker=f"srv_addressed_sampler=true version={version} filter=Linear address=[{address}, 4, 3] border={border_id}")
+                else:
+                    invoke(cmd, expected_error="restricted addressed sampler: unsupported layout")
+                invoke([inspector, "--srv-static-sampler", str(binary)], expected_error="restricted static sampler: unsupported layout")
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")

@@ -1,0 +1,77 @@
+name: Virtio 3D rendering qualification
+on:
+  push:
+    branches: [dev/dxil-mip-subresource-state, dev/dxil-mip-lod-range, dev/virtio-3d-region-copy, dev/virtio-programmable-draw, dev/virtio-dxil-lowering, dev/win32-d3d12-real-dxc-staging]
+    paths:
+      - 'src/virtio_gpu*.rs'
+      - 'src/shader_*.rs'
+      - 'scripts/shader_inspect.rs'
+      - 'scripts/check_dxc_signatures.py'
+      - 'src/main.rs'
+      - 'src/hardware.rs'
+      - 'src/kernel_stack.rs'
+      - 'scripts/gpu_engine_evidence.py'
+      - 'scripts/smoke_boot.py'
+      - 'Cargo.toml'
+      - '.github/workflows/virtio-3d.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: virtio-3d-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  virtual-render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      SYSVOID_VIRTIO_GL_DISPLAY: sdl
+      SDL_VIDEODRIVER: x11
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate modern PCI and capset parser
+        run: |
+          mkdir -p target/virtio-3d
+          rustc --edition=2024 --test --target x86_64-unknown-linux-gnu src/virtio_gpu_pci.rs -o target/virtio-3d/transport-tests
+          target/virtio-3d/transport-tests
+          python3 scripts/gpu_engine_evidence.py
+      - name: Build bounded translator and genuine DXC fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/virtio-3d
+          rustc --edition=2024 --test --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o target/virtio-3d/shader-tests
+          RUST_MIN_STACK=8388608 target/virtio-3d/shader-tests tgsi_lowering
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o target/virtio-3d/shader-inspect
+          work="$RUNNER_TEMP/sysvoid-virtio-dxc"
+          mkdir -p "$work/compiler"
+          curl --fail --silent --show-error --location --max-time 120 --max-filesize 209715200 --proto '=https' https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/linux_dxc_2026_11_25.x86_x64.tar.gz -o "$work/dxc.tar.gz"
+          printf '%s  %s\n' '71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005' "$work/dxc.tar.gz" | sha256sum --check -
+          tar --extract --gzip --file "$work/dxc.tar.gz" --directory "$work/compiler" --no-same-owner --no-same-permissions
+          export LD_LIBRARY_PATH="$work/compiler/lib"
+          printf '%s\n' 'float4 main(float4 p : POSITION) : SV_Position { return p; }' > "$work/vs.hlsl"
+          printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { precise float a = p.x * 0.0625f; return float4(a,p.y,p.z,p.w); }' > "$work/ps.hlsl"
+          "$work/compiler/bin/dxc" -Gis -T vs_6_0 -E main -Fo "$work/vs.dxil" "$work/vs.hlsl"
+          "$work/compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$work/ps.dxil" "$work/ps.hlsl"
+          target/virtio-3d/shader-inspect --dxil-tgsi "$work/vs.dxil"
+          target/virtio-3d/shader-inspect --dxil-tgsi "$work/ps.dxil" || { "$work/compiler/bin/dxc" -dumpbin "$work/ps.dxil"; exit 1; }
+          printf 'SYSVOID_VIRTIO_DXIL_VS=%s\nSYSVOID_VIRTIO_DXIL_PS=%s\n' "$work/vs.dxil" "$work/ps.dxil" >> "$GITHUB_ENV"
+      - name: Build opt-in renderer and boot fixture
+        run: |
+          cargo fetch --locked --target x86_64-unknown-uefi
+          python3 scripts/build_pe_fixture.py
+          cargo build --release --locked --offline --features virtio-dxil-draw-self-test --target-dir target/virtio-3d
+          cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
+      - name: Install QEMU GL backend and disposable display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-system-gui ovmf xvfb xauth mesa-utils libgl1-mesa-dri
+      - name: Qualify virtual renderer with software GL (never physical GPU credit)
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24" sh -ec '
+            glxinfo -B
+            python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --image target/virtio-3d/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-dxil
+          '

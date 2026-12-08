@@ -23,7 +23,13 @@ impl Queue{
         write(c+20,1u8);write(c+20,3u8);
         write(c,1u32);
         if read::<u32>(c+4)&1==0{return Err(b"virtio modern feature absent");}
-        write(c+8,0u32);write(c+12,0u32);write(c+8,1u32);write(c+12,1u32);
+        let low=if cfg!(feature="virtio-3d-capset-self-test"){
+            write(c,0u32);
+            if read::<u32>(c+4)&1==0{return Err(b"virtio GPU VIRGL feature absent");}
+            if t.device.is_none(){return Err(b"virtio GPU device configuration absent");}
+            1u32
+        }else{0};
+        write(c+8,0u32);write(c+12,low);write(c+8,1u32);write(c+12,1u32);
         write(c+20,11u8);
         if read::<u8>(c+20)&8==0{return Err(b"virtio feature negotiation refused");}
         if read::<u16>(c+18)<1{return Err(b"virtio GPU control queue absent");}
@@ -74,6 +80,233 @@ fn command(op:u32,id:u64)->[u8;56]{
     let mut b=[0;56];b[..4].copy_from_slice(&op.to_le_bytes());b[4..8].copy_from_slice(&1u32.to_le_bytes());b[8..16].copy_from_slice(&id.to_le_bytes());b
 }
 fn word(b:&mut[u8],at:usize,value:u32){b[at..at+4].copy_from_slice(&value.to_le_bytes());}
+// Original fixed-function render/readback probe. All IDs, resource geometry
+// and command packets are supervisor-generated; no user command submission.
+// Protocol: virtio GPU control commands and public VirGL command word layout.
+#[cfg(feature="virtio-3d-render-self-test")]
+fn render_3d(q:&mut Queue,frames:&mut FrameAllocator)->Result<()>{
+    const CTX:u32=1;const RES:u32=1;const SURF:u32=2;
+    const SIDE:u32=16;const BYTES:usize=(SIDE*SIDE*4)as usize;
+    const FORMAT:u32=67; // RGBA8 UNORM
+    let backing=page(frames)?;
+    let addr=backing.address()as usize;
+    let mut ctx=[0u8;96];ctx[..24].copy_from_slice(&command(0x200,200)[..24]);
+    word(&mut ctx,16,CTX);word(&mut ctx,24,7);ctx[32..39].copy_from_slice(b"sysVoid");
+    crate::serial::write(b"sysVoid: creating virtio 3D context\r\n");
+    q.submit(&ctx,24,0x1100,200)?;
+    let mut res=[0u8;72];res[..24].copy_from_slice(&command(0x204,201)[..24]);
+    for (i,v) in [RES,2,FORMAT,2,SIDE,SIDE,1,1,0,0,0,0].into_iter().enumerate(){word(&mut res,24+i*4,v);}
+    q.submit(&res,24,0x1100,201)?;
+    let mut attach=command(0x106,202);word(&mut attach,24,RES);word(&mut attach,28,1);
+    attach[32..40].copy_from_slice(&backing.address().to_le_bytes());word(&mut attach,40,4096);
+    q.submit(&attach[..48],24,0x1100,202)?;
+    let mut ctx_res=command(0x202,203);word(&mut ctx_res,16,CTX);word(&mut ctx_res,24,RES);
+    q.submit(&ctx_res[..32],24,0x1100,203)?;
+    let packet=|q:&mut Queue,id:u64,words:&[u32]|->Result<()>{
+        if words.is_empty()||words.len()>48{return Err(b"virgl probe command budget");}
+        let mut b=[0u8;224];b[..24].copy_from_slice(&command(0x207,id)[..24]);
+        word(&mut b,16,CTX);word(&mut b,24,(words.len()*4)as u32);
+        for (i,&v) in words.iter().enumerate(){word(&mut b,32+4*i,v);}
+        q.submit(&b[..32+4*words.len()],24,0x1100,id)?;Ok(())
+    };
+    // Surface object and framebuffer binding. Command headers encode
+    // 8-bit command, 8-bit object type and 16-bit payload length.
+    packet(q,204,&[(5<<16)|(8<<8)|1,SURF,RES,FORMAT,0,0,(3<<16)|5,1,0,SURF])?;
+    // Two independent colors prevent a zero or stale readback from passing.
+    for (i,(rgba,expected)) in [([1.0f32,0.0,0.0,1.0],[255u8,0,0,255]),([0.0,1.0,0.0,1.0],[0,255,0,255])].into_iter().enumerate(){
+        for j in 0..4096{write(addr+j,0xa5u8);}
+        fence(Ordering::SeqCst);
+        let id=205+2*i as u64;
+        packet(q,id,&[(8<<16)|7,4,rgba[0].to_bits(),rgba[1].to_bits(),rgba[2].to_bits(),rgba[3].to_bits(),0,0,0])?;
+        let mut transfer=[0u8;72];transfer[..24].copy_from_slice(&command(0x206,id+1)[..24]);
+        word(&mut transfer,16,CTX);
+        for (at,v) in [(36,SIDE),(40,SIDE),(44,1),(56,RES),(64,SIDE*4),(68,SIDE*SIDE*4)]{word(&mut transfer,at,v);}
+        q.submit(&transfer,24,0x1100,id+1)?;
+        fence(Ordering::SeqCst);
+        for j in 0..BYTES{if read::<u8>(addr+j)!=expected[j%4]{return Err(b"virgl renderer pixel oracle mismatch");}}
+        for j in BYTES..4096{if read::<u8>(addr+j)!=0xa5{return Err(b"virgl readback guard overwritten");}}
+    }
+    // A second independent device resource starts blue. Copy a non-square
+    // interior region from the last green render into its offset rectangle.
+    // No CPU writes to either texture are used to create the expected pixels.
+    const DST:u32=3;const DST_SURF:u32=4;
+    let dst_backing=page(frames)?;let dst_addr=dst_backing.address()as usize;
+    word(&mut res,24,DST);res[8..16].copy_from_slice(&220u64.to_le_bytes());
+    q.submit(&res,24,0x1100,220)?;
+    word(&mut attach,24,DST);attach[8..16].copy_from_slice(&221u64.to_le_bytes());
+    attach[32..40].copy_from_slice(&dst_backing.address().to_le_bytes());
+    q.submit(&attach[..48],24,0x1100,221)?;
+    word(&mut ctx_res,24,DST);ctx_res[8..16].copy_from_slice(&222u64.to_le_bytes());
+    q.submit(&ctx_res[..32],24,0x1100,222)?;
+    packet(q,223,&[(5<<16)|(8<<8)|1,DST_SURF,DST,FORMAT,0,0,(3<<16)|5,1,0,DST_SURF])?;
+    packet(q,224,&[(8<<16)|7,4,0,0,1.0f32.to_bits(),1.0f32.to_bits(),0,0,0])?;
+    // VirGL RESOURCE_COPY_REGION, 13 payload words. Separate source and
+    // destination levels, origins, and extent; all values are kernel-owned.
+    packet(q,225,&[(13<<16)|17,DST,0,3,5,0,RES,0,1,2,0,7,4,1])?;
+    for j in 0..4096{write(dst_addr+j,0xa5u8);write(addr+j,0xa5u8);}
+    fence(Ordering::SeqCst);
+    for (id,resource,base) in [(226u64,DST,dst_addr),(227,RES,addr)]{
+        let mut transfer=[0u8;72];transfer[..24].copy_from_slice(&command(0x206,id)[..24]);
+        word(&mut transfer,16,CTX);
+        for (at,v) in [(36,SIDE),(40,SIDE),(44,1),(56,resource),(64,SIDE*4),(68,SIDE*SIDE*4)]{word(&mut transfer,at,v);}
+        q.submit(&transfer,24,0x1100,id)?;
+        fence(Ordering::SeqCst);
+        for y in 0..SIDE as usize{for x in 0..SIDE as usize{
+            let color=if resource==RES||((3..10).contains(&x)&&(5..9).contains(&y)){[0,255,0,255]}else{[0,0,255,255]};
+            let at=base+4*(y*SIDE as usize+x);
+            for (i,v) in color.into_iter().enumerate(){if read::<u8>(at+i)!=v{return Err(b"virgl region copy pixel mismatch");}}
+        }}
+        for j in BYTES..4096{if read::<u8>(base+j)!=0xa5{return Err(b"virgl region copy guard overwritten");}}
+    }
+    // Execute an original programmable draw in the same guarded context.
+    // Use a centered 8x8 quad (two triangles) to distinguish rasterization
+    // from a framebuffer clear, and arithmetic in the fragment program.
+    const VB:u32=5;const VE:u32=6;const VS:u32=7;const FS:u32=8;
+    const BLEND:u32=9;const RASTER:u32=10;const DSA:u32=11;
+    let mut vertex_resource=[0u8;72];
+    vertex_resource[..24].copy_from_slice(&command(0x204,240)[..24]);
+    for (i,v) in [VB,0,64,16,96,1,1,1,0,0,0,0].into_iter().enumerate(){word(&mut vertex_resource,24+4*i,v);}
+    q.submit(&vertex_resource,24,0x1100,240)?;
+    let mut b=command(0x202,241);word(&mut b,16,CTX);word(&mut b,24,VB);q.submit(&b[..32],24,0x1100,241)?;
+    let mut vertices=[0u32;36];
+    vertices[..12].copy_from_slice(&[(35<<16)|9,VB,0,0,96,0,0,0,0,96,1,1]);
+    for (i,(x,y)) in [(-0.5f32,-0.5f32),(0.5,-0.5),(0.5,0.5),(-0.5,-0.5),(0.5,0.5),(-0.5,0.5)].into_iter().enumerate(){
+        vertices[12+i*4..16+i*4].copy_from_slice(&[x.to_bits(),y.to_bits(),0,1.0f32.to_bits()]);
+    }
+    packet(q,242,&vertices)?;
+    packet(q,243,&[(5<<16)|(5<<8)|1,VE,0,0,0,31,(1<<16)|(5<<8)|2,VE,(3<<16)|6,16,0,VB])?;
+    let shader=|q:&mut Queue,id:u64,handle:u32,stage:u32,text:&[u8]|->Result<()>{
+        if text.is_empty()||text.len()>164||text.last()!=Some(&0){return Err(b"virtio shader text budget");}
+        let n=(text.len()+3)/4;
+        let mut words=[0u32;48];
+        words[..6].copy_from_slice(&[(((5+n)as u32)<<16)|(4<<8)|1,handle,stage,text.len()as u32,300,0]);
+        for (i,&byte) in text.iter().enumerate(){words[6+i/4]|=u32::from(byte)<<(8*(i%4));}
+        packet(q,id,&words[..6+n])
+    };
+    shader(q,244,VS,0,b"VERT\nDCL IN[0]\nDCL OUT[0], POSITION\n0: MOV OUT[0], IN[0]\n1: END\n\0")?;
+    shader(q,245,FS,1,b"FRAG\nDCL OUT[0], COLOR\nIMM[0] FLT32 {0.25, 0.0, 0.5, 0.5}\n0: ADD OUT[0], IMM[0], IMM[0]\n1: END\n\0")?;
+    packet(q,246,&[(2<<16)|31,VS,0,(2<<16)|31,FS,1])?;
+    let mut blend=[0u32;14];blend[0]=(11<<16)|(1<<8)|1;blend[1]=BLEND;blend[4]=15<<27;blend[12]=(1<<16)|(1<<8)|2;blend[13]=BLEND;
+    packet(q,247,&blend)?;
+    packet(q,248,&[(9<<16)|(2<<8)|1,RASTER,(1<<29)|(1<<30)|2,1.0f32.to_bits(),0,0,1.0f32.to_bits(),0,0,0,(1<<16)|(2<<8)|2,RASTER])?;
+    packet(q,249,&[(5<<16)|(3<<8)|1,DSA,0,0,0,0,(1<<16)|(3<<8)|2,DSA])?;
+    packet(q,250,&[(7<<16)|4,0,8.0f32.to_bits(),8.0f32.to_bits(),0.5f32.to_bits(),8.0f32.to_bits(),8.0f32.to_bits(),0.5f32.to_bits()])?;
+    packet(q,251,&[(8<<16)|7,4,0,0,0,1.0f32.to_bits(),0,0,0])?;
+    packet(q,252,&[(12<<16)|8,0,6,4,0,1,0,0,0,0,0,5,0])?;
+    for j in 0..4096{write(dst_addr+j,0xa5u8);}
+    fence(Ordering::SeqCst);
+    let mut transfer=[0u8;72];transfer[..24].copy_from_slice(&command(0x206,253)[..24]);word(&mut transfer,16,CTX);
+    for (at,v) in [(36,SIDE),(40,SIDE),(44,1),(56,DST),(64,SIDE*4),(68,SIDE*SIDE*4)]{word(&mut transfer,at,v);}
+    q.submit(&transfer,24,0x1100,253)?;
+    fence(Ordering::SeqCst);
+    for y in 0..16{for x in 0..16{
+        let expected=if (4..12).contains(&x)&&(4..12).contains(&y){[128,0,255,255]}else{[0,0,0,255]};
+        for (i,v) in expected.into_iter().enumerate(){if read::<u8>(dst_addr+4*(y*16+x)+i)!=v{return Err(b"virtio programmable draw pixel mismatch");}}
+    }}
+    for j in BYTES..4096{if read::<u8>(dst_addr+j)!=0xa5{return Err(b"virtio programmable draw guard overwritten");}}
+    #[cfg(feature="virtio-dxil-draw-self-test")]
+    {
+        use crate::{shader_container::Container,shader_signature::StageSignatures,shader_metadata,shader_module_values};
+        let vs=Container::parse(include_bytes!(env!("SYSVOID_VIRTIO_DXIL_VS"))).map_err(|_|&b"virtio DXIL vertex container refused"[..])?;
+        let ps=Container::parse(include_bytes!(env!("SYSVOID_VIRTIO_DXIL_PS"))).map_err(|_|&b"virtio DXIL pixel container refused"[..])?;
+        let v=StageSignatures::inspect(&vs).map_err(|_|&b"virtio DXIL vertex signature refused"[..])?;
+        let p=StageSignatures::inspect(&ps).map_err(|_|&b"virtio DXIL pixel signature refused"[..])?;
+        StageSignatures::link_simple(&v,&p).map_err(|_|&b"virtio DXIL linkage refused"[..])?;
+        let upload=|q:&mut Queue,c:&Container<'_>,sig:&StageSignatures<'_>,handle:u32,stage:u32,id:u64|->Result<()>{
+            let [input]=sig.input.elements()else{return Err(b"virtio DXIL input count refused");};
+            if input.register!=0||(stage==1&&input.system!=1){return Err(b"virtio DXIL input semantic refused");}
+            let program=c.program().map_err(|_|&b"virtio DXIL program refused"[..])?;
+            crate::serial::write(b"sysVoid: inspect virtio DXIL metadata\r\n");
+            let meta=shader_metadata::inspect(program.payload,program.stage).map_err(|_|&b"virtio DXIL metadata refused"[..])?;
+            crate::serial::write(b"sysVoid: compile virtio DXIL instructions\r\n");
+            let ir=shader_module_values::compile_stage_io(program.payload,&meta,program.major,program.minor,sig).map_err(|_|&b"virtio DXIL operations refused"[..])?;
+            let mut text=[0u8;4096];
+            if !crate::kernel_stack::verify(){return Err(b"virtio DXIL stack guard failed");}
+            let len=ir.emit_tgsi(program.stage,&mut text).map_err(|_|&b"virtio DXIL TGSI lowering refused"[..])?;
+            crate::serial::write(b"sysVoid: upload lowered virtio shader\r\n");
+            // Continuations have aligned offsets; only the final chunk can
+            // have padding. Header length includes the terminal NUL.
+            for (part,chunk) in text[..len].chunks(160).enumerate(){
+                let n=(chunk.len()+3)/4;let mut words=[0u32;48];
+                let off=if part==0{len as u32}else{0x80000000|((part*160)as u32)};
+                words[..6].copy_from_slice(&[(((5+n)as u32)<<16)|(4<<8)|1,handle,stage,off,2048,0]);
+                for (i,&byte) in chunk.iter().enumerate(){words[6+i/4]|=u32::from(byte)<<(8*(i%4));}
+                packet(q,id+part as u64,&words[..6+n])?;
+            }
+            Ok(())
+        };
+        crate::serial::write(b"sysVoid: translating original DXC shader pair for virtio GPU\r\n");
+        upload(q,&vs,&v,12,0,300)?;upload(q,&ps,&p,13,1,340)?;
+        if !crate::kernel_stack::verify(){return Err(b"virtio DXIL final stack guard failed");}
+        crate::serial::write(b"sysVoid: submit translated DXIL draw\r\n");
+        packet(q,380,&[(2<<16)|31,12,0,(2<<16)|31,13,1])?;
+        packet(q,381,&[(8<<16)|7,4,0,0,0,1.0f32.to_bits(),0,0,0])?;
+        packet(q,382,&[(12<<16)|8,0,6,4,0,1,0,0,0,0,0,5,0])?;
+        for j in 0..4096{write(dst_addr+j,0xa5u8);}
+        fence(Ordering::SeqCst);
+        transfer[8..16].copy_from_slice(&383u64.to_le_bytes());
+        q.submit(&transfer,24,0x1100,383)?;
+        fence(Ordering::SeqCst);
+        for y in 0..16{for x in 0..16{
+            let expected=if (4..12).contains(&x)&&(4..12).contains(&y){[(((2*x+1)*255+16)/32)as u8,255,128,255]}else{[0,0,0,255]};
+            for (i,v) in expected.into_iter().enumerate(){if read::<u8>(dst_addr+4*(y*16+x)+i)!=v{return Err(b"virtio translated DXIL pixel mismatch");}}
+        }}
+        for j in BYTES..4096{if read::<u8>(dst_addr+j)!=0xa5{return Err(b"virtio translated DXIL DMA guard overwritten");}}
+        crate::serial::write(b"sysVoid: original DXC vertex fragment shader translation and virtual device pixel oracle verified\r\n");
+    }
+    // Context teardown owns all shader and state objects; unbind the vertex
+    // resource before removing it. Existing outer reset handles failures.
+    packet(q,400,&[(3<<16)|6,0,0,0,(2<<16)|31,0,0,(2<<16)|31,0,1])?;
+    let mut b=command(0x203,401);word(&mut b,16,CTX);word(&mut b,24,VB);q.submit(&b[..32],24,0x1100,401)?;
+    let mut b=command(0x102,402);word(&mut b,24,VB);q.submit(&b[..32],24,0x1100,402)?;
+    crate::serial::write(b"sysVoid: virtio programmable vertex fragment draw and guarded readback verified\r\n");
+    packet(q,403,&[(2<<16)|5,0,0,(1<<16)|(8<<8)|3,DST_SURF])?;
+    let mut b=command(0x203,404);word(&mut b,16,CTX);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,404)?;
+    let mut b=command(0x107,405);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,405)?;
+    let mut b=command(0x102,406);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,406)?;
+    crate::serial::write(b"sysVoid: virtio 3D independent region copy source destination and guards verified\r\n");
+    packet(q,407,&[(1<<16)|(8<<8)|3,SURF])?;
+    let mut b=command(0x203,408);word(&mut b,16,CTX);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,408)?;
+    let mut b=command(0x107,409);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,409)?;
+    let mut b=command(0x102,410);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,410)?;
+    let mut b=command(0x201,411);word(&mut b,16,CTX);q.submit(&b[..24],24,0x1100,411)?;
+    crate::serial::write(b"sysVoid: virtio 3D renderer clear and independent guarded readback verified\r\n");
+    Ok(())
+}
+#[cfg(feature="virtio-3d-capset-self-test")]
+fn probe_3d(q:&mut Queue,t:Transport,frames:&mut FrameAllocator)->Result<()>{
+    use crate::virtio_gpu_pci::Capset;
+    let device=t.device.ok_or(&b"virtio GPU device config missing"[..])?;
+    let mut count=None;
+    // PCI configuration generation brackets each read.
+    for _ in 0..16{
+        let before=read::<u8>(t.common.base+21);
+        fence(Ordering::SeqCst);
+        let n=read::<u32>(device.base+12);
+        fence(Ordering::SeqCst);
+        if before==read::<u8>(t.common.base+21){count=Some(n);break;}
+    }
+    let count=count.filter(|n|(1..=8).contains(n)).ok_or(&b"virtio GPU capset count refused"[..])?;
+    let mut seen=0u32;let mut virgl=false;
+    for i in 0..count{
+        let id=100+u64::from(i);
+        let mut b=command(0x108,id);word(&mut b,24,i);
+        crate::serial::write(b"sysVoid: querying virtio 3D capset\r\n");
+        let raw=q.submit(&b[..32],40,0x1102,id)?;
+        let cap=Capset::parse(&raw[24..40]).ok_or(&b"virtio GPU capset response refused"[..])?;
+        let bit=1u32<<cap.id;if seen&bit!=0{return Err(b"virtio GPU duplicate capset");}seen|=bit;
+        virgl|=cap.virgl();
+    }
+    if !virgl{return Err(b"virtio GPU VIRGL capset absent");}
+    // Discovery only: no context creation, shader submission, or GPU
+    // execution claim. The outer owner still resets and clears bus master.
+    crate::serial::write(b"sysVoid: virtio GPU VIRGL capset metadata verified\r\n");
+    #[cfg(feature="virtio-3d-render-self-test")]
+    render_3d(q,frames)?;
+    #[cfg(not(feature="virtio-3d-render-self-test"))]
+    let _=frames;
+    Ok(())
+}
 #[cfg(feature = "virtio-scanout-self-test")]
 fn wait_for_capture()->Result<()>{
     // Dedicated test-only second UART. The host acknowledges only after
@@ -107,7 +340,11 @@ fn run(frames:&mut FrameAllocator,t:Transport,
     #[cfg(feature="virtio-texture-self-test")] guest_frame:&[[u32;1024];3],
     #[cfg(feature="virtio-d3d12-present-self-test")] programmed_frame:&[u32;1024],
 )->Result<()>{
+    #[cfg(feature="virtio-3d-capset-self-test")]
+    crate::serial::write(b"sysVoid: starting virtio 3D queue negotiation\r\n");
     let mut q=Queue::new(frames,t)?;
+    #[cfg(feature="virtio-3d-capset-self-test")]
+    {crate::serial::write(b"sysVoid: virtio 3D queue enabled\r\n");return probe_3d(&mut q,t,frames);}
     #[cfg(not(feature="virtio-texture-self-test"))]
     let pixels=if cfg!(feature="virtio-depth-self-test"){crate::software_gpu::qualification_depth()}else{crate::software_gpu::qualification()}
         .map_err(|_| &b"GPU software reference refused"[..])?;

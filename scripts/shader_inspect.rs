@@ -23,7 +23,41 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --srv-root-table | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    if first=="--srv-dynamic-sampler"{
+        let path=args.next().ok_or("missing root signature")?;
+        if args.next().is_some(){return Err("usage: shader-inspect --srv-dynamic-sampler FILE".into());}
+        let bytes=read_shader_file(path)?;
+        let version=shader_container::srv_dynamic_sampler_tables(&bytes).ok_or("restricted dynamic sampler: unsupported layout")?;
+        println!("srv_dynamic_sampler_tables=true version={version}");
+        return Ok(());
+    }
+    if first=="--srv-addressed-sampler"{
+        let path=args.next().ok_or("missing root signature")?;
+        if args.next().is_some(){return Err("usage: shader-inspect --srv-addressed-sampler FILE".into());}
+        let bytes=read_shader_file(path)?;
+        let (table,sampler)=shader_container::single_srv_addressed_sampler(&bytes).ok_or("restricted addressed sampler: unsupported layout")?;
+        println!("srv_addressed_sampler=true version={} filter={:?} address={:?} border={}",table.version,sampler.filter,sampler.address,sampler.border);
+        return Ok(());
+    }
+    if first=="--srv-static-sampler"{
+        let path=args.next().ok_or("missing root signature")?;
+        if args.next().is_some(){return Err("usage: shader-inspect --srv-static-sampler FILE".into());}
+        let bytes=read_shader_file(path)?;
+        let (table,filter)=shader_container::single_srv_static_sampler(&bytes).ok_or("restricted static sampler: unsupported layout")?;
+        println!("single_srv_static_sampler=true version={} filter={:?}",table.version,filter);
+        println!("Static layout only; sampled shader execution is not enabled.");
+        return Ok(());
+    }
+    if first=="--srv-root-table"{
+        let path=args.next().ok_or("missing root signature")?;
+        if args.next().is_some(){return Err("usage: shader-inspect --srv-root-table FILE".into());}
+        let bytes=read_shader_file(path)?;
+        let table=shader_container::single_srv_root_table(&bytes).ok_or("restricted SRV root table: unsupported layout")?;
+        println!("single_srv_root_table=true version={} pixel_only={}",table.version,table.pixel_only);
+        println!("Root layout only; descriptor heap binding and texture rendering remain unsupported.");
+        return Ok(());
+    }
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -42,18 +76,25 @@ fn run()->Result<(),String>{
     let signatures=first=="--signatures";
     let metadata=first=="--dxil-metadata";
     let entry=first=="--dxil-entry";
+    let cbuffer=first=="--dxil-cbuffer";
+    let texture=first=="--dxil-texture";
     let binding=first=="--dxil-binding";
     let io=first=="--dxil-io";
-    let eval_io=first=="--dxil-eval-io";
+    let tgsi=first=="--dxil-tgsi";
+    let eval_cbv=first=="--dxil-eval-cbv";
+    let mip_mode=if first=="--dxil-eval-mip-point"{Some(shader_module_values::TextureFilter::Point)}else if first=="--dxil-eval-mip-linear"{Some(shader_module_values::TextureFilter::Linear)}else{None};
+    let sampled=if first=="--dxil-eval-point"{Some(shader_module_values::TextureFilter::Point)}else if first=="--dxil-eval-linear"{Some(shader_module_values::TextureFilter::Linear)}else{None};
+    let eval_texture=first=="--dxil-eval-texture"||sampled.is_some()||mip_mode.is_some();
+    let eval_io=first=="--dxil-eval-io"||eval_cbv||eval_texture;
     let raw=first=="--bitcode";
     let records=first=="--records";
     let float=first=="--eval-f32";
     let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
     let evaluate=first=="--eval-integer"||float||stage.is_some();
-    let path=if raw||evaluate||records||signatures||metadata||entry||binding||io||eval_io{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records||signatures||metadata||entry||cbuffer||texture||binding||io||eval_io||tgsi{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate||eval_io{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-binding | --dxil-io | --dxil-eval-io | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --srv-root-table | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
@@ -104,18 +145,80 @@ fn run()->Result<(),String>{
     if raw{return inspect_bitcode(&bytes);}
     let container=shader_container::Container::parse(&bytes).map_err(|e|format!("{e:?}"))?;
     let program=container.program().map_err(|e|format!("{e:?}"))?;
-    if entry||binding||io||eval_io{
+    if texture{
+        if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for resource metadata".into());}
+        let m=shader_metadata::inspect(program.payload,program.stage).map_err(|e|format!("DXIL texture metadata: {e:?}"))?;
+        let row=shader_metadata::inspect_texture(program.payload,program.stage).map_err(|e|format!("DXIL texture metadata: {e:?}"))?;
+        shader_module_values::inspect_texture_binding(program.payload,&m,program.major,program.minor).map_err(|e|format!("DXIL texture binding: {e:?}"))?;
+        println!("single_texture2d_f32_binding=true");
+        println!("name={:?} symbol_type={} symbol_value={}",core::str::from_utf8(&row.name[..row.len]).unwrap_or(""),row.symbol.ty,row.symbol.value);
+        println!("resource_id=0 space=0 register=0 range=1 shape=2 samples=0 component=9");
+        println!("Typed resource declaration only; texture instructions and rendering remain unsupported.");
+        return Ok(());
+    }
+    if cbuffer{
+        if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for resource metadata".into());}
+        let row=shader_metadata::inspect_cbuffer(program.payload,program.stage).map_err(|e|format!("DXIL constant-buffer metadata: {e:?}"))?;
+        shader_module_values::inspect_cbuffer_types(program.payload,&row).map_err(|e|format!("DXIL constant-buffer metadata: {e:?}"))?;
+        println!("single_cbuffer_metadata=true");
+        println!("name={:?} symbol_type={} symbol_value={}",core::str::from_utf8(&row.name[..row.len]).unwrap_or(""),row.symbol.ty,row.symbol.value);
+        for (name,value) in ["resource_id","space","register","range","byte_size"].into_iter().zip(row.fields){
+            println!("{name}_type={} {name}_value_id={}",value.ty,value.value);
+        }
+        println!("Unresolved metadata references only; no shader resource execution.");
+        return Ok(());
+    }
+    if entry||binding||io||eval_io||tgsi{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for entry metadata".into());}
         let m=shader_metadata::inspect(program.payload,program.stage).map_err(|e|format!("DXIL entry metadata: {e:?}"))?;
+        if tgsi{
+            let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
+            sig.simple_float4().map_err(|e|format!("restricted signature: {e:?}"))?;
+            if sig.input.elements().len()!=1||sig.input.elements()[0].register!=0||program.stage==0&&sig.input.elements()[0].system!=1{return Err("restricted TGSI input signature".into());}
+            let p=shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("TGSI lowering body: {e:?}"))?;
+            let mut text=[0u8;4096];let n=p.emit_tgsi(program.stage,&mut text).map_err(|e|format!("TGSI lowering: {e:?}"))?;
+            print!("{}",core::str::from_utf8(&text[..n-1]).map_err(|_|"invalid TGSI text")?);return Ok(());
+        }
         if eval_io{
             let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
             sig.simple_float4().map_err(|e|format!("restricted signature: {e:?}"))?;
             if sig.input.elements().len()!=1||sig.input.elements()[0].register!=0{return Err("one register-zero float4 input required".into());}
-            if raw_inputs.len()!=4{return Err("four float32 input components required".into());}
+            if let Some(filter)=mip_mode{
+                // Fixed two-level 2x3 / 1x1 RGBA8 chain, explicit bytes.
+                if raw_inputs.len()!=32{return Err("four float32 inputs and 28 mip texture bytes required".into());}
+                let mut input=[0.0f32;4];let mut texels=[0u8;28];
+                for (out,arg) in input.iter_mut().zip(&raw_inputs[..4]){*out=arg.to_str().ok_or("non-UTF8 mip input")?.parse().map_err(|_|"invalid mip f32")?;}
+                for (out,arg) in texels.iter_mut().zip(&raw_inputs[4..]){*out=arg.to_str().ok_or("non-UTF8 mip byte")?.parse().map_err(|_|"invalid mip byte")?;}
+                let p=shader_module_values::compile_stage_mipped(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("DXIL mip body: {e:?}"))?;
+                let chain=shader_module_values::TextureMipChain::new(2,3,2,shader_module_values::TextureFormat::Rgba8,&texels).map_err(|e|format!("DXIL mip chain: {e:?}"))?;
+                let [a,b,c,d]=p.run_with_mip_sampler(input,chain,shader_module_values::TextureSampler::clamp(filter)).map_err(|e|format!("DXIL mip evaluation: {e:?}"))?;
+                println!("result={a},{b},{c},{d}");
+                return Ok(());
+            }
+            if eval_texture{
+                // Fixed 2x3 explicit test image, no implicit file or resource access.
+                if raw_inputs.len()!=28{return Err("28 float32 input and texture components required".into());}
+                let mut input=[0.0f32;4];let mut texels=[[0.0f32;4];6];
+                for (out,arg) in input.iter_mut().chain(texels.iter_mut().flatten()).zip(&raw_inputs){
+                    *out=arg.to_str().ok_or("non-UTF8 texture input")?.parse().map_err(|_|"invalid texture f32")?;
+                }
+                let p=if sampled.is_some(){shader_module_values::compile_stage_sampled(program.payload,&m,program.major,program.minor,&sig)}else{shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,&sig)}.map_err(|e|format!("DXIL texture body: {e:?}"))?;
+                let image=shader_module_values::TextureView::new(2,3,&texels).map_err(|e|format!("DXIL texture view: {e:?}"))?;
+                let [a,b,c,d]=if let Some(filter)=sampled{p.run_with_sampler(input,image,filter)}else{p.run_with_texture(input,image)}.map_err(|e|format!("DXIL texture evaluation: {e:?}"))?;
+                println!("result={a},{b},{c},{d}");
+                println!("Restricted offline texture load only; GPU execution remains unverified.");
+                return Ok(());
+            }
+            if raw_inputs.len()!=if eval_cbv{8}else{4}{return Err(if eval_cbv{"eight float32 input and CBV components required"}else{"four float32 input components required"}.into());}
             let mut input=[0.0f32;4];
             for (out,arg) in input.iter_mut().zip(&raw_inputs){*out=arg.to_str().ok_or("non-UTF8 input")?.parse().map_err(|_|"invalid f32")?;}
-            let p=shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("DXIL stage I/O body: {e:?}"))?;
-            let [a,b,c,d]=p.run(input).map_err(|e|format!("DXIL stage I/O evaluation: {e:?}"))?;
+            let p=if eval_cbv{shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,&sig)}else{shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,&sig)}.map_err(|e|format!("DXIL stage I/O body: {e:?}"))?;
+            let cbv=if eval_cbv{
+                let mut cbv=[0.0f32;4];
+                for (out,arg) in cbv.iter_mut().zip(&raw_inputs[4..]){*out=arg.to_str().ok_or("non-UTF8 CBV")?.parse().map_err(|_|"invalid CBV f32")?;}
+                Some(cbv)
+            }else{None};
+            let [a,b,c,d]=p.run_with_cbv(input,cbv).map_err(|e|format!("DXIL stage I/O evaluation: {e:?}"))?;
             if let Some([i,j,k,l])=p.lanes(){println!("lanes={i},{j},{k},{l}");}else{println!("lanes=arithmetic");}
             println!("result={a},{b},{c},{d}");
             println!("Restricted offline float4 evaluation only; GPU execution remains unverified.");

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 """Boot the release image in QEMU and check the post-handoff serial markers and graphics."""
 
 import argparse
@@ -197,9 +198,47 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
     print(f"PASS: x86-64 UEFI handoff, 4 KiB frame readback, and {width}x{height} GOP boot graphic")
 
 
-def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
+def boot_outcome(output: bytes, mode: str, ext4_damage: str, virtual_3d: bool = False) -> str | None:
+    if mode == "virtio-dxil":
+        if b"sysVoid: original DXC vertex fragment shader translation and virtual device pixel oracle verified" not in output:
+            return None
+        return boot_outcome(output, "virtio-3d", ext4_damage, virtual_3d=True)
+    if mode == "virtio-3d":
+        markers = (
+            b"sysVoid: virtio GPU VIRGL capset metadata verified",
+            b"sysVoid: virtio 3D renderer clear and independent guarded readback verified",
+            b"sysVoid: virtio 3D independent region copy source destination and guards verified",
+            b"sysVoid: virtio programmable vertex fragment draw and guarded readback verified",
+            b"sysVoid: virtio GPU 3D capability discovery reset and DMA shutdown verified",
+            b"sysVoid: virtio 3D render probe cleanup completed",
+        )
+        if not all(marker in output for marker in markers):
+            return None
+        # Reuse all existing PE/boot prerequisites, without substituting a
+        # software-rendered framebuffer for the dedicated 3D oracle.
+        if boot_outcome(output, "virtio-gpu", ext4_damage, virtual_3d=True) is None:
+            return None
+        return "virtual 3D clear/readback and DMA shutdown verified (not physical GPU qualification)"
+    if mode == "dxil-pe":
+        if b"sysVoid: two isolated PE CBV clients verified public root binding persistent upload and mapped RGBA readback" not in output:
+            return None
+        if b"sysVoid: two isolated PE standard DXIL clients verified public device root PSO draw copy mapped RGBA readback and stale pipeline rejection" not in output:
+            return None
+        if not all(marker in output for marker in (b"sysVoid: two isolated PE SRV clients verified public texture upload draw padded RGBA readback and stale resource rejection", b"sysVoid: DXIL SRV rendering and transaction rollback verified")):
+            return None
+        if not all(marker in output for marker in (b"sysVoid: DXIL point and linear rendering and rollback verified", b"sysVoid: two isolated PE sampled clients verified static point and linear filtering and padded RGBA readback")):
+            return None
+        if not all(marker in output for marker in (b"sysVoid: two isolated PE mip clients verified public resource subresource upload MaxLOD and padded RGBA readback",b"sysVoid: DXIL native mip upload LOD and rollback verified",b"sysVoid: DXIL dynamic sampler rendering and rollback verified", b"sysVoid: two isolated PE dynamic sampler clients verified point and linear padded RGBA readback")):
+            return None
+        if not all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x6a01,0x6a02,0x6b01,0x6b02,0x6c01,0x6c02,0x6d01,0x6d02,0x6e01,0x6e02,0x6f01,0x6f02)):
+            return None
+        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified", b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified", b"sysVoid: DXIL CBV rendering and transaction rollback verified")):
+            return None
+        if boot_outcome(output, "win32-d3objects", ext4_damage) is None:
+            return None
+        return "isolated PE standard DXIL clients and D3D12 object regression verified"
     if mode == "dxil-stage":
-        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified")):
+        if not all(marker in output for marker in (b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified", b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified", b"sysVoid: serialized DXIL root CBV binding and stale resource rejection verified", b"sysVoid: DXIL CBV rendering and transaction rollback verified")):
             return None
         return boot_outcome(output, "normal", ext4_damage)
     if mode == "win32-desktop":
@@ -444,7 +483,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                                 and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5201,0x5202))):
                                                                                 if mode=="win32-render":
                                                                                     return "protected software reference rendering pipeline and framebuffer verified"
-                                                                                if b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified" in output:
+                                                                                if virtual_3d or b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified" in output:
                                                                                     if mode=="virtio-gpu":
                                                                                         return "virtio GPU fenced 2D transfer and reset plus reference pixels verified (headless transport)"
                                                                                     if b"sysVoid: virtio GPU scanout capture acknowledged and output disabled" in output:
@@ -913,6 +952,14 @@ def smoke(
     iso: Path | None = None, iso_usb: bool = False, ext4_damage: str = "superblock",
     interrupt_image: Path | None = None, recovery_image: Path | None = None,
 ) -> None:
+    # The DXIL PE feature includes the cumulative Win32/D3D12 object tests.
+    # Reuse their disposable writable NVMe fixture and all disk checks, but
+    # require the additional DXIL-specific serial/exit-status oracle.
+    qualification_mode = mode
+    if mode == "dxil-pe":
+        mode = "win32-d3objects"
+    elif mode in ("virtio-3d", "virtio-dxil"):
+        mode = "virtio-gpu"
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
         if iso is not None:
@@ -969,6 +1016,9 @@ def smoke(
         shutil.copyfile(variables, work / "vars.fd")
         log = work / "serial.log"
 
+        gl_display = os.environ.get("SYSVOID_VIRTIO_GL_DISPLAY", "sdl")
+        if qualification_mode in ("virtio-3d", "virtio-dxil") and gl_display not in ("sdl", "gtk"):
+            raise SystemExit("Unsupported virtio GL display backend")
         command = [
             qemu, "-machine", "q35,accel=tcg", "-m", "256M",
             *(["-cpu","max"] if mode=="win32-desktop" else []),
@@ -976,8 +1026,8 @@ def smoke(
             "-drive", "if=pflash,format=raw,file=vars.fd",
             *boot_media,
             *nvme_media,
-            "-vga", "std", "-display", "none",
-            *(["-device","virtio-gpu-pci,id=svgpu"] if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
+            "-vga", "none" if qualification_mode in ("virtio-3d", "virtio-dxil") else "std", "-display", f"{gl_display},gl=on" if qualification_mode in ("virtio-3d", "virtio-dxil") else "none",
+            *(["-device","virtio-gpu-gl-pci,id=svgpu" if qualification_mode in ("virtio-3d", "virtio-dxil") else "virtio-gpu-pci,id=svgpu"] if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-serial", "file:serial.log",
             *(["-chardev","socket,id=svack,path=svack.sock,server=on,wait=off","-serial","chardev:svack"] if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-monitor", "none", "-qmp", "stdio",
@@ -1016,7 +1066,11 @@ def smoke(
         with subprocess.Popen(
             command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as process:
+            evidence = None
             try:
+                if qualification_mode in ("virtio-3d", "virtio-dxil") and os.environ.get("SYSVOID_REQUIRE_HOST_GPU_ACTIVITY") == "1":
+                    from gpu_engine_evidence import Evidence
+                    evidence = Evidence(process.pid)
                 deadline = time.monotonic() + (300 if "accounts" in mode or mode=="win32-desktop" else 60)
                 output = b""
                 desktop_stage=0
@@ -1028,6 +1082,8 @@ def smoke(
                 scanout_verified=0
                 scanout_count=4 if mode=="virtio-d3frames" else 3 if mode=="virtio-d3present" else 1
                 while time.monotonic() < deadline:
+                    if evidence:
+                        evidence.poll()
                     if log.exists():
                         output = log.read_bytes()
                     if mode in ("win32-input", "win32-mouse", "win32-compositor") and not key_sent and b"sysVoid: GUI keyboard input ready after first presentation" in output:
@@ -1137,7 +1193,7 @@ def smoke(
                                         ack.sendall(b"K")
                                     scanout_verified+=1
                                     print("PASS: independent virtio GPU scanout screenshot verifies all 4096 pixels")
-                    outcome = boot_outcome(output, mode, ext4_damage)
+                    outcome = boot_outcome(output, qualification_mode, ext4_damage)
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
                     if mode not in NVME_FAILURE_MODES:
                         markers += (TIMER, b"sysVoid: owned kernel stack and boundary canary verified")
@@ -1158,6 +1214,10 @@ def smoke(
                                     b"sysVoid: two isolated PE programmed shader clients verified bytecode ownership distinct RGBA pixels and stale pipeline rejection")
                         markers += tuple(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() for pid in (0x6901,0x6902))
                     if outcome and all(marker in output for marker in markers):
+                        if evidence:
+                            if not evidence.finish():
+                                raise SystemExit("Virtual GPU oracle passed, but no process-attributed physical host graphics activity was measured")
+                            print("PASS: virtual GPU oracle plus process-attributed physical host render-engine activity (not native driver qualification)")
                         if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames"):
                             if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") and scanout_verified!=scanout_count:
                                 raise SystemExit("virtio scanout screenshot was not independently verified")
@@ -1241,6 +1301,8 @@ def smoke(
                     time.sleep(0.1)
                 raise SystemExit("Boot smoke test failed. Serial output:\n" + output.decode(errors="replace"))
             finally:
+                if evidence:
+                    evidence.close()
                 if process.poll() is None:
                     process.terminate()
                     try:
@@ -1293,6 +1355,9 @@ def main() -> None:
     expectation.add_argument("--expect-virtio-depth", dest="mode", action="store_const", const="virtio-depth")
     expectation.add_argument("--expect-virtio-scanout", dest="mode", action="store_const", const="virtio-scanout")
     expectation.add_argument("--expect-virtio-gpu", dest="mode", action="store_const", const="virtio-gpu")
+    expectation.add_argument("--expect-virtio-3d", dest="mode", action="store_const", const="virtio-3d")
+    expectation.add_argument("--expect-virtio-dxil", dest="mode", action="store_const", const="virtio-dxil")
+    expectation.add_argument("--expect-dxil-pe", dest="mode", action="store_const", const="dxil-pe")
     expectation.add_argument("--expect-dxil-stage", dest="mode", action="store_const", const="dxil-stage")
     expectation.add_argument("--expect-win32-render", dest="mode", action="store_const", const="win32-render")
     expectation.add_argument("--expect-win32-d3blend", dest="mode", action="store_const", const="win32-d3blend")
