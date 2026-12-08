@@ -152,5 +152,23 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
         .map_err(|_|&b"NIC fixture: TCP ACK encode failed\r\n"[..])?;
     transmit(base,tx,&mut txbuf,3,&tcp[..14+n])?;
     serial::write(b"sysVoid: native QEMU NIC IPv6 TCP active-open handshake sent\r\n");
+    let request=open.send(b"SYSVOID-PING").map_err(|_|&b"NIC fixture: TCP send failed\r\n"[..])?;
+    let n=crate::net_tcp::encode(GUEST_IP,ROUTER_IP,&request,&mut tcp[14..])
+        .map_err(|_|&b"NIC fixture: TCP data encode failed\r\n"[..])?;
+    transmit(base,tx,&mut txbuf,4,&tcp[..14+n])?;
+    let mut data_ack=None;
+    receive(base,rx,buffers,&mut cursor,|b|{
+        if b[..6]!=MAC||b[6..12]!=ROUTER||b[12..14]!=[0x86,0xdd]{return false}
+        let Ok(p)=crate::net_ipv6::parse(&b[14..])else{return false};
+        if p.src!=ROUTER_IP||p.dst!=GUEST_IP{return false}
+        let Ok(s)=crate::net_tcp::decode(&p)else{return false};
+        if s.data!=b"SYSVOID-PONG"{return false}
+        data_ack=open.receive_data(&s).ok();data_ack.is_some()
+    })?;
+    let ack=data_ack.ok_or(&b"NIC fixture: TCP response missing\r\n"[..])?;
+    let n=crate::net_tcp::encode(GUEST_IP,ROUTER_IP,&ack,&mut tcp[14..])
+        .map_err(|_|&b"NIC fixture: TCP response ACK encode failed\r\n"[..])?;
+    transmit(base,tx,&mut txbuf,5,&tcp[..14+n])?;
+    serial::write(b"sysVoid: native QEMU NIC IPv6 TCP payload roundtrip verified\r\n");
     Ok(())
 }
