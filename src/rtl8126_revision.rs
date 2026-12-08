@@ -16,9 +16,21 @@ pub fn identify(pci:u32,class:u16,tx_config:u32)->Option<Silicon>{
     if !matches!(pci,0x812610ec|0x500010ec)||class!=0x0200||tx_config==u32::MAX{return None}
     match (tx_config>>20)&0x7cf{0x649=>Some(Silicon::A2),0x64a=>Some(Silicon::A3),_=>None}
 }
+/// Read-only PHYstatus sample; 0xff may indicate inaccessible hardware.
+/// This is a firmware-time snapshot, not a kernel-controlled link.
+pub fn link_marker(value:u8)->&'static[u8]{
+    if value==0xff{b"SVDBG1 net=realtek-link-unknown\r\n"}
+    else if value&2!=0{b"SVDBG1 net=realtek-link-up\r\n"}
+    else{b"SVDBG1 net=realtek-link-down\r\n"}
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn link(){
+        assert_eq!(link_marker(0xff),b"SVDBG1 net=realtek-link-unknown\r\n");
+        assert_eq!(link_marker(2),b"SVDBG1 net=realtek-link-up\r\n");
+        assert_eq!(link_marker(0),b"SVDBG1 net=realtek-link-down\r\n");
+    }
     #[test]fn revisions(){
         for pci in [0x812610ec,0x500010ec]{
             assert_eq!(identify(pci,0x0200,0x64900000),Some(Silicon::A2));
