@@ -125,3 +125,32 @@ Run offline helper tests with:
 
 A passing synthetic test is not a physical qualification. No test PC,
 remote media controller, or live ChatGPT connection has been configured.
+
+
+## Faster development lab while native networking is unfinished
+
+On the Jarvis Ubuntu host, install QEMU, OVMF and Chromium through the
+distribution's supported package mechanism. Extract the latest verified
+USB preview bundle in a normal user account. Run from that directory:
+
+    python3 run_live_lab.py . --commit "$(cat SOURCE.txt)" --open-chatgpt --report boot-report.json
+
+Check SOURCE.txt against the selected authenticated GitHub build first.
+The launcher checks the ISO checksum, makes a private verified copy,
+boots it as a read-only USB device in QEMU, and opens ChatGPT in HOST
+Chromium if explicitly requested. Use the regular browser sign-in.
+The guest remains offline, has no access to the host's drives or browser
+profile, and has no remote command bridge. The launcher provides a boot
+diagnostic report when the VM closes. Share this report in the current
+development conversation. This is an interim host-assisted lab, not
+Chromium running on sysVoid or a native ChatGPT integration, and does
+not establish remote control of the guest.
+
+For an automated bounded smoke check without a browser:
+
+    python3 run_live_lab.py . --commit "$(cat SOURCE.txt)" --headless --seconds 45
+
+Do not run the launcher as root. Use a trusted build. No actual disk
+installation, real NIC activation, or physical hardware attestation is
+performed. A native browser still requires secure network transport,
+a supported platform ABI, GUI and sandbox support.
