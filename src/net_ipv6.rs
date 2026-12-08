@@ -1,0 +1,92 @@
+//! Bounded IPv6 and Neighbor Discovery wire handling. No device IO.
+pub type Ip6 = [u8;16];
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Error { Truncated, Invalid, Unsupported, Checksum }
+#[derive(Debug,PartialEq,Eq)]
+pub struct Packet<'a>{pub src:Ip6,pub dst:Ip6,pub next:u8,pub hop:u8,pub payload:&'a[u8]}
+pub fn parse(b:&[u8])->Result<Packet<'_>,Error>{
+    if b.len()<40{return Err(Error::Truncated)}
+    if b[0]>>4!=6{return Err(Error::Invalid)}
+    let n=usize::from(u16::from_be_bytes([b[4],b[5]]));
+    if n==0{return Err(Error::Unsupported)}
+    if b.len()<40+n{return Err(Error::Truncated)}
+    if !matches!(b[6],6|17|58){return Err(Error::Unsupported)}
+    Ok(Packet{src:b[8..24].try_into().unwrap(),dst:b[24..40].try_into().unwrap(),next:b[6],hop:b[7],payload:&b[40..40+n]})
+}
+fn sum(b:&[u8])->u32{
+    b.chunks(2).fold(0u32,|s,p|s+u32::from(u16::from_be_bytes([p[0],*p.get(1).unwrap_or(&0)])))
+}
+pub fn transport_checksum(src:Ip6,dst:Ip6,next:u8,b:&[u8])->Result<u16,Error>{
+    if b.len()>65535{return Err(Error::Unsupported)}
+    let mut s=sum(&src)+sum(&dst)+b.len() as u32+u32::from(next)+sum(b);
+    while s>>16!=0{s=(s&65535)+(s>>16);}
+    Ok(!(s as u16))
+}
+pub fn link_local(a:Ip6)->bool{a[0]==0xfe && a[1]&0xc0==0x80}
+pub fn solicited_node(a:Ip6)->Ip6{
+    let mut out=[0;16];out[0]=0xff;out[1]=2;out[11]=1;out[12]=0xff;
+    out[13..].copy_from_slice(&a[13..]);out
+}
+pub fn multicast_mac(a:Ip6)->Option<[u8;6]>{
+    if a[0]!=0xff{return None}
+    Some([0x33,0x33,a[12],a[13],a[14],a[15]])
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct Advertisement<'a>{pub lifetime:u16,pub managed:bool,pub other:bool,pub options:&'a[u8]}
+pub fn advertisement<'a>(p:&Packet<'a>)->Result<Advertisement<'a>,Error>{
+    let b=p.payload;
+    if p.next!=58||p.hop!=255||!link_local(p.src){return Err(Error::Invalid)}
+    if b.len()<16{return Err(Error::Truncated)}
+    if b[0]!=134||b[1]!=0{return Err(Error::Invalid)}
+    if transport_checksum(p.src,p.dst,58,b)?!=0{return Err(Error::Checksum)}
+    let mut rest=&b[16..];
+    while !rest.is_empty(){
+        if rest.len()<2{return Err(Error::Truncated)}
+        let n=usize::from(rest[1])*8;
+        if n==0{return Err(Error::Invalid)}
+        if n>rest.len(){return Err(Error::Truncated)}
+        if (rest[0]==3 && n!=32)||(rest[0]==5 && n!=8)||(rest[0]==25 && (n<24 || rest[1]%2==0)){return Err(Error::Invalid)}
+        rest=&rest[n..];
+    }
+    Ok(Advertisement{lifetime:u16::from_be_bytes([b[6],b[7]]),managed:b[5]&0x80!=0,other:b[5]&0x40!=0,options:&b[16..]})
+}
+/// Prefix Information option, suitable only as an input to future SLAAC/DAD.
+pub fn autonomous_prefix(b:&[u8])->Result<Option<(Ip6,u32,u32)>,Error>{
+    if b.len()!=32||b[0]!=3||b[1]!=4{return Err(Error::Invalid)}
+    let valid=u32::from_be_bytes(b[4..8].try_into().unwrap());
+    let preferred=u32::from_be_bytes(b[8..12].try_into().unwrap());
+    let prefix:Ip6=b[16..32].try_into().unwrap();
+    if b[2]!=64||b[3]&0x40==0||preferred>valid||link_local(prefix)||prefix[0]==0xff{return Ok(None)}
+    let mut normalized=prefix;normalized[8..].fill(0);
+    Ok(Some((normalized,valid,preferred)))
+}
+pub fn udp_payload<'a>(p:&Packet<'a>)->Result<&'a[u8],Error>{
+    if p.next!=17{return Err(Error::Unsupported)}
+    let b=p.payload;
+    if b.len()<8{return Err(Error::Truncated)}
+    if usize::from(u16::from_be_bytes([b[4],b[5]]))!=b.len()||b[6..8]==[0,0]{return Err(Error::Invalid)}
+    if transport_checksum(p.src,p.dst,17,b)?!=0{return Err(Error::Checksum)}
+    Ok(&b[8..])
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn addresses()->(Ip6,Ip6){let mut s=[0;16];s[0]=0xfe;s[1]=0x80;s[15]=1;let mut d=[0;16];d[0]=0xff;d[1]=2;d[15]=1;(s,d)}
+    #[test]fn multicast(){let (s,_)=addresses();let a=solicited_node(s);assert_eq!(multicast_mac(a),Some([0x33,0x33,0xff,0,0,1]));assert_eq!(multicast_mac(s),None);}
+    #[test]fn ra(){
+        let (s,d)=addresses();let mut b=[0u8;48];b[0]=134;b[6..8].copy_from_slice(&1800u16.to_be_bytes());b[16..20].copy_from_slice(&[3,4,64,0x40]);b[20..24].copy_from_slice(&7200u32.to_be_bytes());b[24..28].copy_from_slice(&3600u32.to_be_bytes());b[32]=0x20;b[33]=1;
+        let c=transport_checksum(s,d,58,&b).unwrap();b[2..4].copy_from_slice(&c.to_be_bytes());
+        let p=Packet{src:s,dst:d,next:58,hop:255,payload:&b};let a=advertisement(&p).unwrap();assert_eq!(a.lifetime,1800);assert_eq!(autonomous_prefix(a.options).unwrap().unwrap().1,7200);
+        assert_eq!(advertisement(&Packet{hop:64,..p}),Err(Error::Invalid));
+        b[17]=0;b[2..4].fill(0);let c=transport_checksum(s,d,58,&b).unwrap();b[2..4].copy_from_slice(&c.to_be_bytes());
+        assert_eq!(advertisement(&Packet{src:s,dst:d,next:58,hop:255,payload:&b}),Err(Error::Invalid));
+    }
+    #[test]fn udp(){
+        let (s,d)=addresses();let mut b=[0u8;49];b[0]=0x60;b[5]=9;b[6]=17;b[7]=64;b[8..24].copy_from_slice(&s);b[24..40].copy_from_slice(&d);b[40..].copy_from_slice(&[0,1,0,2,0,9,0,0,42]);
+        assert_eq!(udp_payload(&parse(&b).unwrap()),Err(Error::Invalid));
+        let c=transport_checksum(s,d,17,&b[40..]).unwrap();b[46..48].copy_from_slice(&if c==0{65535u16}else{c}.to_be_bytes());
+        assert_eq!(udp_payload(&parse(&b).unwrap()).unwrap(),&[42]);b[48]^=1;
+        assert_eq!(udp_payload(&parse(&b).unwrap()),Err(Error::Checksum));
+        for n in 0..49{assert!(parse(&b[..n]).is_err())}
+    }
+}
