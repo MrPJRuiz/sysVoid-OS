@@ -179,6 +179,8 @@ mod software_gpu_calls;
 mod graphics_inventory;
 mod gpu_driver_catalog;
 mod gpu_mmio_contract;
+mod iommu_inventory;
+mod iommu_boot;
 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
 mod virtio_gpu_pci;
 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -214,6 +216,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     // UEFI provides a valid system table and image handle at entry.
     unsafe { uefi::seed_clock(table) };
     let services = unsafe { (*table).boot_services };
+    let acpi_root=unsafe{uefi::acpi_root(table)};
     let _inventory = unsafe { hardware::report(services) };
     let framebuffer = unsafe { framebuffer::Framebuffer::discover(table, services) };
 
@@ -224,6 +227,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
         Ok(memory_map) => {
             let mut context = KernelContext {
                 memory_map,
+                acpi_root,
                 framebuffer,
                 graphics: _inventory.graphics,
                 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -246,6 +250,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
 
 struct KernelContext {
     memory_map: uefi::MemoryMap,
+    acpi_root:Option<u64>,
     framebuffer: Option<framebuffer::Framebuffer>,
     graphics: graphics_inventory::Catalog,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -262,6 +267,7 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
     let context = unsafe { context.cast::<KernelContext>().read() };
     kernel_main(
         context.memory_map,
+        context.acpi_root,
         context.framebuffer,
         context.graphics,
         #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -277,6 +283,7 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
 
 fn kernel_main(
     memory_map: uefi::MemoryMap,
+    acpi_root:Option<u64>,
     #[allow(unused_mut)] mut framebuffer: Option<framebuffer::Framebuffer>,
     graphics: graphics_inventory::Catalog,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -291,6 +298,7 @@ fn kernel_main(
     serial::write(b"sysVoid: kernel entered after ExitBootServices\r\n");
     exceptions::install();
     serial::write(b"sysVoid: CPU exception table installed\r\n");
+    iommu_boot::report(acpi_root,&memory_map);
     let reserved_display = framebuffer
         .as_ref()
         .map(framebuffer::Framebuffer::physical_range);
