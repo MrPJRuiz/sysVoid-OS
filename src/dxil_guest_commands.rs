@@ -86,7 +86,7 @@ const SAMPLER_CPU_BASE:u64=0x600000000000;
 const SAMPLER_GPU_BASE:u64=0x610000000000;
 use crate::shader_module_values::{TextureFilter,TextureAddress,TextureSampler};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-struct SamplerDesc{filter:TextureFilter,u:TextureAddress,v:TextureAddress,w:TextureAddress,border:[u32;4],max_lod:u32}
+struct SamplerDesc{filter:TextureFilter,u:TextureAddress,v:TextureAddress,w:TextureAddress,border:[u32;4],min_lod:u32,max_lod:u32}
 impl SamplerDesc{
     fn parse(raw:&[u8])->Option<Self>{
         if raw.len()!=52{return None;}
@@ -98,21 +98,21 @@ impl SamplerDesc{
         let address=|i|match word(i){1=>Some(TextureAddress::Wrap),2=>Some(TextureAddress::Mirror),3=>Some(TextureAddress::Clamp),4=>Some(TextureAddress::Border),_=>None};
         let (u,v,w)=(address(1)?,address(2)?,address(3)?);
         let border=[word(7),word(8),word(9),word(10)];
-        let max_lod=f32::from_bits(word(12));
-        if word(4)!=0||word(5)!=1||word(6)!=8||word(11)!=0||!max_lod.is_finite()||max_lod<0.0||
+        let min_lod=f32::from_bits(word(11));let max_lod=f32::from_bits(word(12));
+        if word(4)!=0||word(5)!=1||word(6)!=8||!min_lod.is_finite()||!max_lod.is_finite()||min_lod<0.0||min_lod>max_lod||
             border.iter().any(|&b|!f32::from_bits(b).is_finite()){return None;}
-        Some(Self{filter,u,v,w,border,max_lod:word(12)})
+        Some(Self{filter,u,v,w,border,min_lod:word(11),max_lod:word(12)})
     }
     fn sampler(self)->TextureSampler{TextureSampler{filter:self.filter,u:self.u,v:self.v,border:self.border.map(f32::from_bits)}} 
     fn clamp(filter:TextureFilter)->Self{
-        Self{filter,u:TextureAddress::Clamp,v:TextureAddress::Clamp,w:TextureAddress::Clamp,border:[0;4],max_lod:0}
+        Self{filter,u:TextureAddress::Clamp,v:TextureAddress::Clamp,w:TextureAddress::Clamp,border:[0;4],min_lod:0,max_lod:0}
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct SamplerEntry{desc:SamplerDesc,revision:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) struct SamplerCapture{heap:u64,slot:usize,entry:SamplerEntry}
-impl SamplerCapture{pub(super) fn sampler(self)->(TextureSampler,f32){(self.entry.desc.sampler(),f32::from_bits(self.entry.desc.max_lod))}}
+impl SamplerCapture{pub(super) fn sampler(self)->(TextureSampler,f32,f32){(self.entry.desc.sampler(),f32::from_bits(self.entry.desc.min_lod),f32::from_bits(self.entry.desc.max_lod))}}
 pub(super) struct SamplerHeap{generation:u64,count:usize,revision:u64,entries:[Option<SamplerEntry>;8],bound:bool,table:Option<SamplerCapture>}
 impl SamplerHeap{
     pub(super) const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8],bound:false,table:None};
@@ -161,6 +161,10 @@ fn sampler_heap_case()->bool{
         let mut bad=raw;bad[4*i..4*i+4].copy_from_slice(&u32::MAX.to_le_bytes());
         if SamplerDesc::parse(&bad).is_some(){return false;}
     }
+    let mut range=raw;range[44..48].copy_from_slice(&0.5f32.to_bits().to_le_bytes());
+    if SamplerDesc::parse(&range).is_some(){return false;}
+    range[48..52].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
+    if SamplerDesc::parse(&range).is_none_or(|d|d.min_lod!=0.5f32.to_bits()||d.max_lod!=1.0f32.to_bits()){return false;}
     // Verify each public addressing enum and the exact finite border color.
     for (mode,expected) in [(1u32,TextureAddress::Wrap),(2,TextureAddress::Mirror),(3,TextureAddress::Clamp),(4,TextureAddress::Border)]{
         let mut addressed=raw;
@@ -894,14 +898,15 @@ pub(super) fn mip_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{
     use crate::shader_container::StaticFilter::{Point,Linear};
     srv_draw_case(vs,ps,root,Some(Point),true,3,28,Some(1.0))&&
         srv_draw_case(vs,ps,root,Some(Linear),true,3,28,Some(1.0))&&
-        srv_draw_case(vs,ps,root,Some(Point),true,3,28,Some(0.0))
+        srv_draw_case(vs,ps,root,Some(Point),true,3,28,Some(0.0))&&
+        srv_draw_case(vs,ps,root,Some(Linear),true,3,28,Some(0.5))
 }
 fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_container::StaticFilter>,dynamic:bool,address:u32,format:u32,mip:Option<f32>)->bool{
     let Some(bpp)=texel_bytes(format)else{return false;};
     for mode in 0..if address!=3||format!=28{1}else if dynamic{6}else if filter.is_some(){3}else{4}{
         let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
         if !public_create(&mut d,&mut m,vs,ps,root){return false;}
-        if d.dxil_pipeline.as_ref().is_none_or(|p|p.needs_mips()!=mip.is_some()){return false;}
+        if d.dxil_pipeline.as_ref().is_none_or(|p|p.needs_mips()!=dynamic){return false;}
         d.refs[6]=1;d.refs[7]=1;d.refs[12]=1;d.refs[0]+=3;
         d.buffers[1]=Buffer{size:1536,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
         let width=if mode==3&&!dynamic{1}else{2};
@@ -984,6 +989,7 @@ fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_contai
                     // alternates columns; border is outside except at (0,0).
                     let colored=match address{1=>true,2=>x%2==0,4=>x==0&&y==0,_=>true};
                     if mip==Some(1.0){u32::from_le_bytes([if x==0{128}else{255},if y==0{128}else{255},255,255])}
+                    else if mip==Some(0.5){u32::from_le_bytes([if x==0{144}else{255},if y==0&&x==0{160}else{255},if x==0{223}else{255},255])}
                     else if format==49||format==61{u32::from_le_bytes([if x==0{192}else{255},if format==61&&y==0{128}else{255},64,255])}
                     else if !colored{u32::from_le_bytes([if x==0{128}else{255},if y==0{128}else{255},64,255])}
                     else{u32::from_le_bytes([if x==0{if linear{160}else{192}}else{255},if linear&&y==0{192}else{255},if linear{128}else{192},255])}
