@@ -70,3 +70,27 @@ client exists yet. The wire module is tested separately, not a running stack.
 The normal USB image remains offline and read-only. The feature-gated firmware
 probe is compiled separately and is not packaged as a qualified physical
 network boot image. Firmware PXE is not a native Realtek driver.
+
+## Native Ethernet descriptor planning and IPv6 discovery
+
+The firmware PCI inventory now reports the exact segment/bus/device/function
+for network endpoints with compile-time UEFI ABI offset checks. No BAR writes,
+MMIO, or DMA activation are performed by discovery.
+
+The isolated src/rtl8126_ring.rs module plans disjoint, aligned descriptor and
+buffer regions and encodes a 64-slot legacy descriptor format with bounded
+single-frame transmit lengths and explicit ownership publication images.
+The common Realtek descriptor format is documented in the RTL8169 data sheet
+and Linux r8169 hardware definitions; RTL8126 revision-specific format and
+register programming still require verification. This is an offline planner,
+not a working DMA driver; no physical addresses are allocated or mapped and
+no descriptor is exposed to hardware. Real device reset, PHY, RX completion
+and cache/ordering contracts remain outstanding.
+
+IPv6 now includes router solicitation and duplicate-address-detection probe
+encoders with valid ICMPv6 checksums, solicited multicast destinations and
+no source link-layer option for unspecified source. Tentative /64 addresses
+are constructed from caller-provided opaque interface IDs. A live DAD state
+machine, multicast membership, interface ID generation, router lifetimes and
+socket service remain future work. See RFC 4861/4862. These routines are
+host-tested separately and not active in the boot preview.
