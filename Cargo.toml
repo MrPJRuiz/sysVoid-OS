@@ -9,6 +9,7 @@ publish = false
 qemu-net-self-test = []
 qemu-net-ipv4-self-test = ["qemu-net-self-test"]
 firmware-network-probe = []
+installed-root-probe = []
 dxil-stage-self-test = []
 pe-self-test = []
 pe-exports-self-test = ["pe-imports-self-test"]
