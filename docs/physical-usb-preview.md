@@ -64,3 +64,64 @@ Offline regression:
 A native ChatGPT UI, network drivers, TCP/IP, TLS trust, authentication,
 browser and scoped command interface are still outstanding. The USB image
 remains read-only; do not embed credentials or grant remote shell access.
+
+## Physical hardware development loop
+
+Use a dedicated test PC with internal disks disconnected, plus an independent
+Linux lab controller (Jarvis or another PC) that remains online when the test
+machine reboots or crashes. Do not turn the public source repository into a
+privileged self-hosted Actions runner: untrusted PRs must never execute on
+the physical lab controller. The current helper runs locally under the owner.
+
+1. Review and push a candidate to dev/physical-usb-preview. In GitHub Actions,
+   require the exact commit's USB qualification to succeed and download its
+   artifact. Check the commit on the Actions run page; use the trusted artifact,
+   not an arbitrary mirror. Keep the previous working media as recovery.
+2. Extract into a fresh directory. From that directory run:
+
+       python3 sysvoid_lab.py verify . --commit EXACT_40_CHARACTER_COMMIT
+
+   The helper verifies the ISO SHA256SUMS and SOURCE.txt; neither is a signature.
+   A mismatch refuses the candidate. The artifact also records QEMU and OVMF
+   versions and a separate QEMU diagnostic report.
+3. With the test PC powered off, use an explicitly selected expendable USB
+   drive to write the verified ISO. The helper never writes to block devices.
+   If the machine supports a real compatible UART, attach an appropriate
+   serial adapter to the controller and choose its stable Linux path from
+   /dev/serial/by-id/. Do not connect incompatible TTL/RS-232 signals.
+4. Start a fresh private serial capture before boot:
+
+       python3 sysvoid_lab.py capture /dev/serial/by-id/YOUR_ADAPTER boot.log --seconds 90
+
+   Boot the test PC from the candidate USB. Capture restores the serial
+   configuration, sends no bytes to the guest, and refuses overwrite.
+5. Classify the capture against the same source commit:
+
+       python3 sysvoid_lab.py result boot.log --commit EXACT_40_CHARACTER_COMMIT > result.json
+
+   A wrong build, explicit failure or incomplete report returns nonzero.
+   Share result.json in the existing development conversation; this contains
+   the allowlisted report, not the original raw log. Retain raw logs privately.
+   Record the test machine's GPU/CPU model separately and label results as
+   physical observations, not verified GPU acceleration.
+6. Review fixes, push the next candidate and repeat. The current preview
+   cannot apply updates from inside the guest. It also cannot provide an
+   authenticated remote command channel.
+
+For unattended physical iteration, the controller needs a dedicated KVM or
+BMC with independently tested remote power, boot selection and virtual media
+or a separate USB media emulator, with the previous boot image available for
+rollback. Prefer local-only access or an authenticated private network.
+Do not expose a remote shell or power interface to the public internet.
+Provision a private lab control plane with owner-approved exact-commit
+requests, bounded test commands, least-privilege credentials and an explicit
+stop/recovery path before automating reboot or media replacement. Those
+components are not implemented or connected here. A ChatGPT account alone
+does not provide machine control.
+
+Run offline helper tests with:
+
+    python3 scripts/check_sysvoid_lab.py
+
+A passing synthetic test is not a physical qualification. No test PC,
+remote media controller, or live ChatGPT connection has been configured.
