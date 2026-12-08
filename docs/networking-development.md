@@ -306,3 +306,25 @@ The new QEMU gate requires Intel DMAR discovery with a virtual IOMMU.
 No translation activation, register writes or actual DMA isolation are
 implied. Live domain setup and verified requester routing remain required.
 Chromium porting remains deferred until usable networking.
+
+## Independent native IPv4 fallback and PXE fixture correction
+
+The PXE test now includes a QEMU BOOTP boot filename offer, without a boot
+file server or external network access. Firmware return status is logged
+on a separate line so that diagnostic markers survive PXE console output.
+PXE boot negotiation is not equivalent to native address assignment;
+this experimental test must still pass before claiming a correction.
+References: https://www.qemu.org/docs/master/system/qemu-manpage.html and
+https://www.tianocore.org/tianocore-wiki.github.io/platforms-packages/component-guides/pxe.html.
+
+A separate qemu-net-ipv4-self-test feature uses the existing emulated NIC
+and a loopback peer that sees, but deliberately does not answer, the
+initial IPv6 router solicitation. Only a bounded receive timeout can enter
+the IPv4-only fixture path. The guest then sends checksummed IPv4/UDP DHCP
+discover/request frames; the independent host validates the headers,
+checksums, transaction ID, client identity, selected server and address.
+The guest must receive matching offer/ack and produce a tentative lease.
+The QEMU gate requires both sides' observations and DMA shutdown. It does
+not install the IPv4 address, perform ARP conflict checks or open general
+sockets. The default preview remains offline. No physical NIC activation
+or Chromium port is included. New gates require CI qualification.
