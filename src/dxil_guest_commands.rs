@@ -86,7 +86,7 @@ const SAMPLER_CPU_BASE:u64=0x600000000000;
 const SAMPLER_GPU_BASE:u64=0x610000000000;
 use crate::shader_module_values::{TextureFilter,TextureAddress,TextureSampler};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-struct SamplerDesc{filter:TextureFilter,u:TextureAddress,v:TextureAddress,w:TextureAddress,border:[u32;4]}
+struct SamplerDesc{filter:TextureFilter,u:TextureAddress,v:TextureAddress,w:TextureAddress,border:[u32;4],max_lod:u32}
 impl SamplerDesc{
     fn parse(raw:&[u8])->Option<Self>{
         if raw.len()!=52{return None;}
@@ -98,20 +98,21 @@ impl SamplerDesc{
         let address=|i|match word(i){1=>Some(TextureAddress::Wrap),2=>Some(TextureAddress::Mirror),3=>Some(TextureAddress::Clamp),4=>Some(TextureAddress::Border),_=>None};
         let (u,v,w)=(address(1)?,address(2)?,address(3)?);
         let border=[word(7),word(8),word(9),word(10)];
-        if word(4)!=0||word(5)!=1||word(6)!=8||word(11)!=0||word(12)!=0||
+        let max_lod=f32::from_bits(word(12));
+        if word(4)!=0||word(5)!=1||word(6)!=8||word(11)!=0||!max_lod.is_finite()||max_lod<0.0||
             border.iter().any(|&b|!f32::from_bits(b).is_finite()){return None;}
-        Some(Self{filter,u,v,w,border})
+        Some(Self{filter,u,v,w,border,max_lod:word(12)})
     }
     fn sampler(self)->TextureSampler{TextureSampler{filter:self.filter,u:self.u,v:self.v,border:self.border.map(f32::from_bits)}} 
     fn clamp(filter:TextureFilter)->Self{
-        Self{filter,u:TextureAddress::Clamp,v:TextureAddress::Clamp,w:TextureAddress::Clamp,border:[0;4]}
+        Self{filter,u:TextureAddress::Clamp,v:TextureAddress::Clamp,w:TextureAddress::Clamp,border:[0;4],max_lod:0}
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct SamplerEntry{desc:SamplerDesc,revision:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) struct SamplerCapture{heap:u64,slot:usize,entry:SamplerEntry}
-impl SamplerCapture{pub(super) fn sampler(self)->TextureSampler{self.entry.desc.sampler()}}
+impl SamplerCapture{pub(super) fn sampler(self)->(TextureSampler,f32){(self.entry.desc.sampler(),f32::from_bits(self.entry.desc.max_lod))}}
 pub(super) struct SamplerHeap{generation:u64,count:usize,revision:u64,entries:[Option<SamplerEntry>;8],bound:bool,table:Option<SamplerCapture>}
 impl SamplerHeap{
     pub(super) const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8],bound:false,table:None};
@@ -270,7 +271,7 @@ impl Objects{
         let Some(format)=crate::shader_module_values::TextureFormat::dxgi(b.format)else{return false;};
         b.texture&&b.heap==1&&b.mapped==0&&b.maps==0&&
             (1..=64).contains(&b.width)&&(1..=64).contains(&b.height)&&
-            crate::shader_module_values::TextureMipChain::new(b.width.into(),b.height.into(),self.mip_levels[resource.slot].into(),format,&self.storage[resource.slot][..b.size]).is_ok()
+            self.storage[resource.slot].get(..b.size).is_some_and(|bytes|crate::shader_module_values::TextureMipChain::new(b.width.into(),b.height.into(),self.mip_levels[resource.slot].into(),format,bytes).is_ok())
     }
     fn write_srv(&mut self,handle:u64,resource:Resource)->bool{
         if self.removed||!self.srv_texture_valid(resource){return false;}
