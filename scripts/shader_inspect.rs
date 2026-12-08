@@ -80,6 +80,7 @@ fn run()->Result<(),String>{
     let texture=first=="--dxil-texture";
     let binding=first=="--dxil-binding";
     let io=first=="--dxil-io";
+    let tgsi=first=="--dxil-tgsi";
     let eval_cbv=first=="--dxil-eval-cbv";
     let mip_mode=if first=="--dxil-eval-mip-point"{Some(shader_module_values::TextureFilter::Point)}else if first=="--dxil-eval-mip-linear"{Some(shader_module_values::TextureFilter::Linear)}else{None};
     let sampled=if first=="--dxil-eval-point"{Some(shader_module_values::TextureFilter::Point)}else if first=="--dxil-eval-linear"{Some(shader_module_values::TextureFilter::Linear)}else{None};
@@ -90,7 +91,7 @@ fn run()->Result<(),String>{
     let float=first=="--eval-f32";
     let stage=if first=="--stage-vertex"{Some(shader_stage::Stage::Vertex)}else if first=="--stage-pixel"{Some(shader_stage::Stage::Pixel)}else{None};
     let evaluate=first=="--eval-integer"||float||stage.is_some();
-    let path=if raw||evaluate||records||signatures||metadata||entry||cbuffer||texture||binding||io||eval_io{args.next().ok_or("missing bitcode file")?}else{first};
+    let path=if raw||evaluate||records||signatures||metadata||entry||cbuffer||texture||binding||io||eval_io||tgsi{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate||eval_io{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
     if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --srv-root-table | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
@@ -167,9 +168,17 @@ fn run()->Result<(),String>{
         println!("Unresolved metadata references only; no shader resource execution.");
         return Ok(());
     }
-    if entry||binding||io||eval_io{
+    if entry||binding||io||eval_io||tgsi{
         if program.encoding!=shader_container::Encoding::Dxil{return Err("DXIL container required for entry metadata".into());}
         let m=shader_metadata::inspect(program.payload,program.stage).map_err(|e|format!("DXIL entry metadata: {e:?}"))?;
+        if tgsi{
+            let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
+            sig.simple_float4().map_err(|e|format!("restricted signature: {e:?}"))?;
+            if sig.input.elements().len()!=1||sig.input.elements()[0].register!=0||program.stage==0&&sig.input.elements()[0].system!=1{return Err("restricted TGSI input signature".into());}
+            let p=shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("TGSI lowering body: {e:?}"))?;
+            let mut text=[0u8;4096];let n=p.emit_tgsi(program.stage,&mut text).map_err(|e|format!("TGSI lowering: {e:?}"))?;
+            print!("{}",core::str::from_utf8(&text[..n-1]).map_err(|_|"invalid TGSI text")?);return Ok(());
+        }
         if eval_io{
             let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
             sig.simple_float4().map_err(|e|format!("restricted signature: {e:?}"))?;
