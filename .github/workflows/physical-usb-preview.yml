@@ -97,14 +97,15 @@ jobs:
         shell: bash
         run: |
           source .test-tools/env.sh
-          python3 scripts/build_install_disk.py --output target/sysvoid-installed-fixture.img > target/install-layout.json
+          cargo build --release --locked --offline --no-default-features --features installed-root-probe --target-dir target/installed-root
+          python3 scripts/build_install_disk.py --efi target/installed-root/x86_64-unknown-uefi/release/sysvoid.efi --output target/sysvoid-installed-fixture.img > target/install-layout.json
           sgdisk --verify target/sysvoid-installed-fixture.img
-          SYSVOID_TEST_INSTALLED_NVME=1 uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --iso target/sysvoid-installed-fixture.img
+          SYSVOID_REQUIRE_INSTALLED_ROOT=1 SYSVOID_TEST_INSTALLED_NVME=1 uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --iso target/sysvoid-installed-fixture.img
       - name: Package independent NVMe diagnostic deployment kit
         shell: bash
         run: |
           mkdir install-preview
-          cp target/x86_64-unknown-uefi/release/sysvoid.efi install-preview/SYSVOID.EFI
+          cp target/installed-root/x86_64-unknown-uefi/release/sysvoid.efi install-preview/SYSVOID.EFI
           cp target/x86_64-unknown-none/release/boot-check install-preview/BOOTCHK.ELF
           cp scripts/build_install_disk.py scripts/install_physical_preview.py scripts/uefi_install_option.py scripts/register_sysvoid_boot.py scripts/sysvoid_lab.py scripts/sysvoid_chat.py install-preview/
           cp docs/physical-install-preview.md install-preview/README.md
