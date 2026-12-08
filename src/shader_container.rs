@@ -88,6 +88,16 @@ impl<'a> Container<'a>{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct SrvRootTable{pub version:u32,pub pixel_only:bool}
 pub fn single_srv_root_table(bytes:&[u8])->Option<SrvRootTable>{
+    let (table,sampler)=srv_root_layout(bytes,false)?;
+    if sampler.is_some(){return None;}Some(table)
+}
+/// Mip-zero clamp sampling via one immutable s0/space0 static sampler.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum StaticFilter{Point,Linear}
+pub fn single_srv_static_sampler(bytes:&[u8])->Option<(SrvRootTable,StaticFilter)>{
+    let (table,sampler)=srv_root_layout(bytes,true)?;Some((table,sampler?))
+}
+fn srv_root_layout(bytes:&[u8],with_sampler:bool)->Option<(SrvRootTable,Option<StaticFilter>)>{
     let container=Container::parse(bytes).ok()?;
     let mut parts=container.parts();
     let part=parts.next()?;
@@ -95,8 +105,10 @@ pub fn single_srv_root_table(bytes:&[u8])->Option<SrvRootTable>{
     let w=|i|word(part.data,i);
     let version=w(0)?;
     let end=match version{1=>64,2=>68,_=>return None};
-    if part.data.len()!=end||bytes.len()!=44+end||w(4)?!=1||w(8)?!=24||
-        w(12)?!=0||!matches!(w(16)?,0) && w(16)?!=end as u32||w(20)?!=1{return None;}
+    let total=end+if with_sampler{52}else{0};
+    if part.data.len()!=total||bytes.len()!=44+total||w(4)?!=1||w(8)?!=24||w(20)?!=1{return None;}
+    if with_sampler{if w(12)?!=1||w(16)?!=end as u32{return None;}}
+    else if w(12)?!=0||w(16)?!=0&&w(16)?!=end as u32{return None;}
     // Canonical contiguous parameter header, descriptor-table header, range.
     let visibility=w(28)?;
     if w(24)?!=0||!matches!(visibility,0|5)||w(32)?!=36||
@@ -107,7 +119,17 @@ pub fn single_srv_root_table(bytes:&[u8])->Option<SrvRootTable>{
         w(64)?
     };
     if !matches!(offset,0|u32::MAX){return None;}
-    Some(SrvRootTable{version,pixel_only:visibility==5})
+    let sampler=if with_sampler{
+        // Serialized D3D12_STATIC_SAMPLER_DESC: thirteen little-endian words.
+        // Deliberately accept only point/all-linear, clamp, no bias, no
+        // comparison, mip zero, one s0 register, pixel or all visibility.
+        let a=|i:usize|w(end+4*i);
+        let filter=match a(0)?{0=>StaticFilter::Point,0x15=>StaticFilter::Linear,_=>return None};
+        if a(1)?!=3||a(2)?!=3||a(3)?!=3||a(4)?!=0||a(5)?!=1||a(6)?!=8||a(7)?!=0||
+            a(8)?!=0||a(9)?!=0||a(10)?!=0||a(11)?!=0||!matches!(a(12)?,0|5){return None;}
+        Some(filter)
+    }else{None};
+    Some((SrvRootTable{version,pixel_only:visibility==5},sampler))
 }
 // Synthetic structural probe, deliberately not executable LLVM bitcode.
 pub fn qualification()->bool{
@@ -155,6 +177,27 @@ mod tests{
             let mut all=b;put(&mut all,72,0);put(&mut all,len-4,0);
             assert_eq!(single_srv_root_table(&all[..len]),Some(SrvRootTable{version,pixel_only:false}));
             if version==2{let mut bad=b;put(&mut bad,108,1);assert!(single_srv_root_table(&bad[..len]).is_none());}
+        }
+    }
+    #[test]fn static_sampler_layout_is_exact_and_isolated_from_unsampled_path(){
+        for version in [1,2]{
+            let (root,len)=srv_root_fixture(version);
+            let mut b=[0u8;164];let total=len+52;b[..len].copy_from_slice(&root[..len]);
+            put(&mut b,24,total as u32);put(&mut b,40,(total-44)as u32);put(&mut b,56,1);
+            for (i,v) in [0,3,3,3,0,1,8,0,0,0,0,0,5].into_iter().enumerate(){put(&mut b,len+4*i,v);}
+            let table=SrvRootTable{version,pixel_only:true};
+            assert_eq!(single_srv_static_sampler(&b[..total]),Some((table,StaticFilter::Point)));
+            assert!(single_srv_root_table(&b[..total]).is_none());
+            for n in 0..total{assert!(single_srv_static_sampler(&b[..n]).is_none());}
+            put(&mut b,len,0x15);
+            assert_eq!(single_srv_static_sampler(&b[..total]),Some((table,StaticFilter::Linear)));
+            for (i,v) in [(0,0x55),(1,1),(2,4),(3,2),(4,0x3f800000),(5,2),(6,1),(7,1),
+                (8,0x3f800000),(9,0x3f800000),(10,1),(11,1),(12,1)]{
+                let mut bad=b;put(&mut bad,len+4*i,v);
+                assert!(single_srv_static_sampler(&bad[..total]).is_none(),"sampler field {i}");
+            }
+            let mut bad=b;put(&mut bad,60,24);assert!(single_srv_static_sampler(&bad[..total]).is_none());
+            put(&mut b,len+48,0);assert_eq!(single_srv_static_sampler(&b[..total]),Some((table,StaticFilter::Linear)));
         }
     }
     #[test]fn native_structural_probe(){assert!(qualification());}
