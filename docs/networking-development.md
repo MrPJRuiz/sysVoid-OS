@@ -222,3 +222,23 @@ provenance and loading, live PCI/MMIO and DMA isolation, TX/RX, real
 IPv6 SLAAC/DAD/ND and IPv4 fallback, interoperable TCP, DNS and TLS, a
 firewall, and authenticated Jarvis connectivity. Do not treat the fixture
 TCP exchange or firmware action model as production sockets or drivers.
+
+Run 48079966726 passed network unit tests (including firmware interpreter,
+OCP transactions and descriptor completion), offline USB and native
+emulated IPv6 TCP exchange. Firmware PXE remains unsuccessful.
+
+The NIC DMA model now tracks requester identity, nonoverlapping pinned
+IOVA/physical spans, direction-specific device access, mapping admission,
+quiescence and IOTLB invalidation prerequisites for page release. The
+Realtek ring planner checks coverage of both descriptor rings and separate
+TX/RX buffers before model admission. Backend evidence is not live IOMMU
+proof; no hardware is enabled.
+
+For real-format qualification, scripts/fetch_rtl8126_firmware.py fetches
+both upstream assets at linux-firmware commit
+6a0152a5d1a9d7699e13ca7ed81df2caa1262a77 (20251021), checks size and pinned
+Git blob identity, and records SHA-256 in a local manifest. CI runs the
+parser against these exact bytes, without executing the actions. This is
+an experimental qualification gate, not a signed firmware chain or a
+redistribution package. The firmware is not included in the boot ISO.
+Upstream: https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware.git/+/refs/tags/20251021/rtl_nic/
