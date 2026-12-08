@@ -447,3 +447,8 @@ The first dedicated GL boot test built successfully, but the host QEMU process a
 ## Dynamic sampler LOD ranges and fractional native mip interpolation
 
 The preceding mip subresource/PE qualification passed all 12 DXC/native steps (47986384660) and the preceding staging PE regression passed. Dynamic sampler PSOs now always compile explicit SampleLevel operations into the mip-capable path, including constant zero LOD; this allows nonzero MinLOD to work consistently. Immutable sampler captures validate finite nonnegative MinLOD <= MaxLOD, and clamp the shader LOD before texture-chain selection. Added regression tests for both limits and a fractional-level native trilinear full-pixel oracle. Static samplers still accept mip-zero only. New changes are unverified.
+
+
+### Virtual GPU backend retest and local hardware-capable host entry point
+
+Both GTK test runs failed inside the QEMU host EGL context, not in a completed GPU rendering oracle. Switch the default GL test to SDL/X11, retaining an explicit GTK override, and add serial markers before queue negotiation, capability queries and context creation. The new `bash scripts/qualify_virtio_3d_host.sh hardware` entry point refuses recognized software GL renderers and requires an active hardware-capable local GL session; its positive result still requires independent QEMU GPU-engine evidence before being classified as accelerated virtual rendering. It cannot establish a native physical GPU driver. The software CI and local test do not install packages, pass through raw PCI hardware, or modify host device ownership. No direct physical device access is available here.
