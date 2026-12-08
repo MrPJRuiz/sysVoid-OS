@@ -86,6 +86,34 @@ fn string<'a>(image: &pe::Image<'a>, rva: u32, max: usize) -> Result<&'a [u8], E
     }
     Ok(&bytes[..n])
 }
+/// Inspect the names of RVA-based delayed dependencies. No IAT writes,
+/// module loading, executable admission, or delay-helper emulation.
+#[cfg(not(target_os="uefi"))]
+pub fn delayed_modules<'a>(image:&pe::Image<'a>)->Result<([Option<&'a[u8]>;64],usize),Error>{
+    let mut modules=[None;64];let mut count=0;
+    let Some(dir)=image.directory(13).filter(|d|d.size!=0)else{return Ok((modules,0))};
+    if dir.size<32||dir.size>2080||dir.size%32!=0||dir.address%4!=0{return Err(Error::Directory)}
+    let data=backed(image,dir.address,dir.size)?;
+    for (i,desc) in data.chunks_exact(32).enumerate(){
+        if desc.iter().all(|&b|b==0){
+            if data[(i+1)*32..].iter().any(|&b|b!=0){return Err(Error::Directory)}
+            return Ok((modules,count))
+        }
+        if count==64{return Err(Error::Limit)}
+        if dword(&desc[..4])!=1{return Err(Error::Unsupported)}
+        let name=string(image,dword(&desc[4..8]),MAX_DLL)?;
+        if name.len()<5||!name[name.len()-4..].eq_ignore_ascii_case(b".dll")||
+            !name.iter().all(|b|b.is_ascii_alphanumeric()||b"_.-".contains(b))||
+            name.windows(2).any(|w|w==b".."){return Err(Error::Name)}
+        if modules[..count].iter().flatten().any(|m:&&[u8]|m.eq_ignore_ascii_case(name)){return Err(Error::Name)}
+        for field in [8,12,16]{
+            let rva=dword(&desc[field..field+4]);
+            if rva==0||rva%8!=0||u64::from(rva)+8>image.image_size()as u64{return Err(Error::Thunk)}
+        }
+        modules[count]=Some(name);count+=1;
+    }
+    Err(Error::Terminator)
+}
 impl<'a> Plan<'a> {
     pub fn parse(image: &pe::Image<'a>) -> Result<Self, Error> {
         if [11, 13]
