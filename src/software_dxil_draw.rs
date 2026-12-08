@@ -3,7 +3,7 @@ use super::{Device,Handle,State,Vertex,Error,Result,SIDE,PIXELS,area,edge,Comman
 use crate::{shader_container::Container,shader_signature::StageSignatures,shader_metadata,shader_module_values::{self,IoProgram,TextureView}};
 
 #[derive(Clone,Copy)]
-pub struct Pipeline{vertex:IoProgram,pixel:IoProgram,kind:u8,addressed:Option<shader_module_values::TextureSampler>,mipped:bool,max_lod:f32}
+pub struct Pipeline{vertex:IoProgram,pixel:IoProgram,kind:u8,addressed:Option<shader_module_values::TextureSampler>,mipped:bool,min_lod:f32,max_lod:f32}
 impl Pipeline{
     pub fn compile(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,0)}
     pub fn compile_cbv(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,1)}
@@ -14,14 +14,14 @@ impl Pipeline{
     pub fn compile_addressed_sampled(vs:&[u8],ps:&[u8],sampler:shader_module_values::TextureSampler)->Result<Self>{
         let mut p=Self::compile_sampled(vs,ps,sampler.filter)?;p.addressed=Some(sampler);Ok(p)
     }
-    pub fn compile_dynamic_sampled(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,5).or_else(|_|Self::compile_kind(vs,ps,6))}
+    pub fn compile_dynamic_sampled(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,6)}
     pub fn needs_mips(&self)->bool{self.mipped}
     pub fn needs_dynamic_sampler(&self)->bool{matches!(self.kind,5|6)}
     // Resolve a captured sampler for this draw only. The owned PSO stays
     // dynamic, and callers may never override a static sampler.
-    pub fn resolve_sampler(&self,filter:Option<(shader_module_values::TextureSampler,f32)>)->Result<Self>{
+    pub fn resolve_sampler(&self,filter:Option<(shader_module_values::TextureSampler,f32,f32)>)->Result<Self>{
         match (self.needs_dynamic_sampler(),filter){
-            (true,Some((f,max_lod))) if max_lod.is_finite()&&max_lod>=0.0=>Ok(Self{kind:match f.filter{shader_module_values::TextureFilter::Point=>3,shader_module_values::TextureFilter::Linear=>4},addressed:Some(f),max_lod,..*self}),
+            (true,Some((f,min_lod,max_lod))) if min_lod.is_finite()&&max_lod.is_finite()&&min_lod>=0.0&&min_lod<=max_lod=>Ok(Self{kind:match f.filter{shader_module_values::TextureFilter::Point=>3,shader_module_values::TextureFilter::Linear=>4},addressed:Some(f),min_lod,max_lod,..*self}),
             (false,None)=>Ok(*self),_=>Err(Error::Invalid),
         }
     }
@@ -41,7 +41,7 @@ impl Pipeline{
             let m=shader_metadata::inspect(program.payload,program.stage).map_err(|_|Error::Invalid)?;
             match resource{1=>shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,s),2=>shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,s),3..=5=>shader_module_values::compile_stage_sampled(program.payload,&m,program.major,program.minor,s),6=>shader_module_values::compile_stage_mipped(program.payload,&m,program.major,program.minor,s),_=>shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s)}.map_err(|_|Error::Invalid)
         };
-        Ok(Self{vertex:compile(&vc,&v,0)?,pixel:compile(&pc,&p,kind)?,kind,addressed:None,mipped:kind==6,max_lod:0.0})
+        Ok(Self{vertex:compile(&vc,&v,0)?,pixel:compile(&pc,&p,kind)?,kind,addressed:None,mipped:kind==6,min_lod:0.0,max_lod:0.0})
     }
 }
 /// Deliberately bounded CPU reference state, not public D3D12 ABI state.
@@ -157,7 +157,7 @@ fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,pos
             let encoded=(z.clamp(0.0,1.0)*65535.0+0.5)as u16;
             if state.depth.is_some_and(|d|!d.compare.accepts(encoded,depth[index])){continue;}
             let input=[x as f32+0.5,y as f32+0.5,z,1.0];
-            let rgba=if let Some(t)=mips{let sampler=pipeline.addressed.ok_or(Error::Invalid)?;pipeline.pixel.run_with_mip_sampler_limit(input,t,sampler,pipeline.max_lod)}else if let Some(t)=texture{if let Some(sampler)=pipeline.addressed{pipeline.pixel.run_with_addressed_sampler(input,t,sampler)}else if let Some(filter)=pipeline.sampler_filter(){pipeline.pixel.run_with_sampler(input,t,filter)}else{pipeline.pixel.run_with_texture(input,t)}}else{pipeline.pixel.run_with_cbv(input,cbv)}.map_err(|_|Error::Invalid)?
+            let rgba=if let Some(t)=mips{let sampler=pipeline.addressed.ok_or(Error::Invalid)?;pipeline.pixel.run_with_mip_sampler_range(input,t,sampler,pipeline.min_lod,pipeline.max_lod)}else if let Some(t)=texture{if let Some(sampler)=pipeline.addressed{pipeline.pixel.run_with_addressed_sampler(input,t,sampler)}else if let Some(filter)=pipeline.sampler_filter(){pipeline.pixel.run_with_sampler(input,t,filter)}else{pipeline.pixel.run_with_texture(input,t)}}else{pipeline.pixel.run_with_cbv(input,cbv)}.map_err(|_|Error::Invalid)?
                 .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
             scratch[index]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],if rgba_target{rgba[3]}else{0}]);
             if state.depth.is_some_and(|d|d.write){depth[index]=encoded;}
