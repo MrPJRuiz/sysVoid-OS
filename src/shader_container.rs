@@ -131,6 +131,30 @@ fn srv_root_layout(bytes:&[u8],with_sampler:bool)->Option<(SrvRootTable,Option<S
     }else{None};
     Some((SrvRootTable{version,pixel_only:visibility==5},sampler))
 }
+/// Two descriptor tables: t0 SRV at parameter 0 and s0 sampler at
+/// parameter 1. No static samplers or additional ranges. Root 1.1 uses
+/// volatile descriptors; only the SRV permits DATA_VOLATILE.
+pub fn srv_dynamic_sampler_tables(bytes:&[u8])->Option<u32>{
+    let container=Container::parse(bytes).ok()?;
+    let mut parts=container.parts();let part=parts.next()?;
+    if part.kind!=*b"RTS0"||parts.next().is_some(){return None;}
+    let w=|i|word(part.data,i);let version=w(0)?;
+    let range_size=match version{1=>20,2=>24,_=>return None};
+    let end=64+2*range_size;
+    if part.data.len()!=end||bytes.len()!=44+end||w(4)?!=2||w(8)?!=24||
+        w(12)?!=0||!matches!(w(16)?,0)&&w(16)?!=end as u32||w(20)?!=1{return None;}
+    // DXC writes both parameter headers first, then each table and range.
+    let first=48;let second=first+8+range_size;
+    for (parameter,table,kind,flags) in [(24,first,0,3),(36,second,3,1)]{
+        if w(parameter)?!=0||!matches!(w(parameter+4)?,0|5)||w(parameter+8)?!=table as u32||
+            w(table)?!=1||w(table+4)?!=(table+8)as u32{return None;}
+        let range=table+8;
+        if w(range)?!=kind||w(range+4)?!=1||w(range+8)?!=0||w(range+12)?!=0{return None;}
+        let offset=if version==2{if w(range+16)?!=flags{return None;}w(range+20)?}else{w(range+16)?};
+        if !matches!(offset,0|u32::MAX){return None;}
+    }
+    Some(version)
+}
 // Synthetic structural probe, deliberately not executable LLVM bitcode.
 pub fn qualification()->bool{
     let mut b=[0u8;72];b[..4].copy_from_slice(b"DXBC");
@@ -198,6 +222,27 @@ mod tests{
             }
             let mut bad=b;put(&mut bad,60,24);assert!(single_srv_static_sampler(&bad[..total]).is_none());
             put(&mut b,len+48,0);assert_eq!(single_srv_static_sampler(&b[..total]),Some((table,StaticFilter::Linear)));
+        }
+    }
+    #[test]fn dynamic_sampler_tables_are_bounded_and_disjoint(){
+        for version in [1u32,2]{
+            let range=if version==1{20}else{24};let end=64+2*range;let len=end+44;
+            let mut b=[0u8;156];b[..4].copy_from_slice(b"DXBC");b[36..40].copy_from_slice(b"RTS0");
+            for (at,v) in [(20,1),(24,len as u32),(28,1),(32,36),(40,end as u32)]{put(&mut b,at,v);}
+            for (at,v) in [(0,version),(4,2),(8,24),(12,0),(16,end as u32),(20,1)]{put(&mut b,44+at,v);}
+            for (parameter,table,kind,flags) in [(24,48,0,3),(36,56+range,3,1)]{
+                for (at,v) in [(parameter,0),(parameter+4,5),(parameter+8,table as u32),(table,1),(table+4,(table+8)as u32),
+                    (table+8,kind),(table+12,1),(table+16,0),(table+20,0)]{put(&mut b,44+at,v);}
+                if version==2{put(&mut b,44+table+24,flags);}
+                put(&mut b,44+table+8+range-4,u32::MAX);
+            }
+            assert_eq!(srv_dynamic_sampler_tables(&b[..len]),Some(version));
+            assert!(single_srv_root_table(&b[..len]).is_none());assert!(single_srv_static_sampler(&b[..len]).is_none());
+            for n in 0..len{assert!(srv_dynamic_sampler_tables(&b[..n]).is_none());}
+            for (at,v) in [(4,1),(8,25),(12,1),(16,24),(20,0),(24,1),(28,1),(32,49),(36,1),(40,1),(44,48),
+                (48,2),(52,48),(56,3),(60,2),(64,1),(68,1),(56+range,2),(64+range,0)]{
+                let mut bad=b;put(&mut bad,44+at,v);assert!(srv_dynamic_sampler_tables(&bad[..len]).is_none(),"field {at} version {version}");
+            }
         }
     }
     #[test]fn native_structural_probe(){assert!(qualification());}
