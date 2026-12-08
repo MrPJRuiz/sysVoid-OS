@@ -114,7 +114,7 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
     let mut dns=[0u8;512];
     let n=crate::net_dns::query("jarvis.example",0x5356,crate::net_dns::Family::V6,&mut dns)
         .map_err(|_|&b"NIC fixture: DNS encode failed\r\n"[..])?;
-    let mut datagram=[0u8;560];
+    let mut datagram=[0u8;574];
     datagram[..6].copy_from_slice(&ROUTER);datagram[6..12].copy_from_slice(&MAC);datagram[12..14].copy_from_slice(&[0x86,0xdd]);
     let size=crate::net_ipv6::encode_udp(GUEST_IP,ROUTER_IP,53056,53,&dns[..n],&mut datagram[14..])
         .map_err(|_|&b"NIC fixture: UDP encode failed\r\n"[..])?;
