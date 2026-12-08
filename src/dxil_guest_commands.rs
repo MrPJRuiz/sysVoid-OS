@@ -267,9 +267,10 @@ impl Objects{
     fn srv_texture_valid(&self,resource:Resource)->bool{
         if !self.current(resource){return false;}
         let b=self.buffers[resource.slot];
-        b.texture&&b.heap==1&&b.format==28&&b.mapped==0&&b.maps==0&&
+        let Some(format)=crate::shader_module_values::TextureFormat::dxgi(b.format)else{return false;};
+        b.texture&&b.heap==1&&b.mapped==0&&b.maps==0&&
             (1..=64).contains(&b.width)&&(1..=64).contains(&b.height)&&
-            b.size==usize::from(b.width)*usize::from(b.height)*4
+            b.size==usize::from(b.width)*usize::from(b.height)*format.bytes()
     }
     fn write_srv(&mut self,handle:u64,resource:Resource)->bool{
         if self.removed||!self.srv_texture_valid(resource){return false;}
@@ -876,21 +877,26 @@ pub(super) fn cbv_draw_qualification(vs:&[u8],ps:&[u8],root10:&[u8],root11:&[u8]
 // same three resource slots carry RTV, upload vertices/texels and SRV.
 pub(super) fn srv_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{
     if crate::shader_container::srv_dynamic_sampler_tables(root).is_some(){
-        return srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,3)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Linear),true,3)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,1)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,2)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,4);
+        return srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,3,28)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Linear),true,3,28)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,1,28)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,2,28)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true,4,28);
     }
     let policy=crate::shader_container::single_srv_addressed_sampler(root).map(|(_,p)|p);
     // Existing independent pixel oracle supports uniform U/V and black border.
     if policy.is_some_and(|p|p.address[0]!=p.address[1]||p.border!=0){return false;}
-    srv_draw_case(vs,ps,root,policy.map(|p|p.filter),false,policy.map_or(3,|p|p.address[0]))
+    if !srv_draw_case(vs,ps,root,policy.map(|p|p.filter),false,policy.map_or(3,|p|p.address[0]),28){return false;}
+    if policy.is_none(){
+        for format in [87,49,61]{if !srv_draw_case(vs,ps,root,None,false,3,format){return false;}}
+    }
+    true
 }
-fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_container::StaticFilter>,dynamic:bool,address:u32)->bool{
-    for mode in 0..if address!=3{1}else if dynamic{6}else if filter.is_some(){3}else{4}{
+fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_container::StaticFilter>,dynamic:bool,address:u32,format:u32)->bool{
+    let Some(bpp)=texel_bytes(format)else{return false;};
+    for mode in 0..if address!=3||format!=28{1}else if dynamic{6}else if filter.is_some(){3}else{4}{
         let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
         if !public_create(&mut d,&mut m,vs,ps,root){return false;}
         d.refs[6]=1;d.refs[7]=1;d.refs[12]=1;d.refs[0]+=3;
         d.buffers[1]=Buffer{size:1536,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
         let width=if mode==3&&!dynamic{1}else{2};
-        d.buffers[2]=Buffer{size:usize::from(width)*12,generation:1,texture:true,width,height:3,format:28,rt_allowed:false,..Buffer::EMPTY};
+        d.buffers[2]=Buffer{size:usize::from(width)*3*bpp,generation:1,texture:true,width,height:3,format,rt_allowed:false,..Buffer::EMPTY};
         for slot in 1..3{let Some(span)=d.storage.plan(slot,d.buffers[slot].size)else{return false;};d.storage.install(slot,span);}
         d.heap_kind=2;d.heap_generation=1;d.descriptors=1;
         let device=d.address(0);let list=d.address(4);let target=d.address(5);let pso=d.address(9);
@@ -905,9 +911,10 @@ fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_contai
         if d.call(&mut m,133,[d.address(7),0,REGS as u64,48,0])!=OK{return false;}
         let image=Resource{slot:2,generation:1};
         let upload=Resource{slot:1,generation:1};
-        let src=CopyLocation{resource:upload,offset:512,pitch:256,width,height:3,format:28,buffer:true};
+        let src=CopyLocation{resource:upload,offset:512,pitch:256,width,height:3,format,buffer:true};
         let Some(dst)=d.texture_location(image)else{return false;};
-        d.storage[1][1028..1032].copy_from_slice(&[64,128,128,0]);
+        let sample:&[u8]=match format{28=>&[64,128,128,0],87=>&[128,128,64,0],49=>&[64,128],61=>&[64],_=>return false};
+        d.storage[1][1024+bpp..1024+2*bpp].copy_from_slice(sample);
         if filter.is_some(){d.storage[1][772..776].copy_from_slice(&[64,128,128,0]);}
         if d.record(Work::Barrier{resource:image,before:COMMON,after:COPY_DEST})!=OK||
             d.record(Work::BufferTextureCopy{dst,src,region:Region{left:0,top:0,right:width,bottom:3},x:0,y:0})!=OK{return false;}
@@ -949,7 +956,8 @@ fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_contai
                     // wrap always chooses the right middle texel; mirror
                     // alternates columns; border is outside except at (0,0).
                     let colored=match address{1=>true,2=>x%2==0,4=>x==0&&y==0,_=>true};
-                    if !colored{u32::from_le_bytes([if x==0{128}else{255},if y==0{128}else{255},64,255])}
+                    if format==49||format==61{u32::from_le_bytes([if x==0{192}else{255},if format==61&&y==0{128}else{255},64,255])}
+                    else if !colored{u32::from_le_bytes([if x==0{128}else{255},if y==0{128}else{255},64,255])}
                     else{u32::from_le_bytes([if x==0{if linear{160}else{192}}else{255},if linear&&y==0{192}else{255},if linear{128}else{192},255])}
                 }else{BG};
                 let i=4*(y*32+x);if d.storage[0][i..i+4]!=expected.to_le_bytes(){return false;}
