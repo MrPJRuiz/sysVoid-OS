@@ -19,11 +19,14 @@ jobs:
           python3 scripts/check_sysvoid_lab.py
           python3 scripts/check_run_live_lab.py
           python3 scripts/check_install_disk.py
+          python3 scripts/check_uefi_install_option.py
+          python3 scripts/check_install_physical_preview.py
+          python3 scripts/check_register_sysvoid_boot.py
           python3 scripts/native_net_peer.py
       - name: Host prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl pkg-config mtools xorriso gdisk qemu-system-x86 ovmf
+          sudo apt-get install -y build-essential curl pkg-config mtools xorriso gdisk e2fsprogs qemu-system-x86 ovmf
           if ! command -v uv >/dev/null; then
             python3 -m pip install --user uv
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
