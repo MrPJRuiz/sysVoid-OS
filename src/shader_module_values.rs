@@ -502,31 +502,34 @@ impl IoProgram{
         self.run_with_cbv(input,None)
     }
     pub fn run_with_cbv(&self,input:[f32;4],cbv:Option<[f32;4]>)->Result<[f32;4],Error>{
-        self.run_resources(input,cbv,None,None,None,0.0)
+        self.run_resources(input,cbv,None,None,None,0.0,0.0)
     }
     pub fn run_with_texture(&self,input:[f32;4],texture:TextureView<'_>)->Result<[f32;4],Error>{
-        self.run_resources(input,None,Some(texture),None,None,0.0)
+        self.run_resources(input,None,Some(texture),None,None,0.0,0.0)
     }
     pub fn run_with_sampler(&self,input:[f32;4],texture:TextureView<'_>,filter:TextureFilter)->Result<[f32;4],Error>{
         self.run_with_addressed_sampler(input,texture,TextureSampler::clamp(filter))
     }
     pub fn run_with_addressed_sampler(&self,input:[f32;4],texture:TextureView<'_>,sampler:TextureSampler)->Result<[f32;4],Error>{
-        self.run_resources(input,None,Some(texture),Some(sampler),None,0.0)
+        self.run_resources(input,None,Some(texture),Some(sampler),None,0.0,0.0)
     }
     pub fn run_with_mip_sampler(&self,input:[f32;4],texture:TextureMipChain<'_>,sampler:TextureSampler)->Result<[f32;4],Error>{
         self.run_with_mip_sampler_limit(input,texture,sampler,f32::MAX)
     }
     pub fn run_with_mip_sampler_limit(&self,input:[f32;4],texture:TextureMipChain<'_>,sampler:TextureSampler,max_lod:f32)->Result<[f32;4],Error>{
-        if !max_lod.is_finite()||max_lod<0.0{return Err(Error::Unsupported);}
-        self.run_resources(input,None,None,Some(sampler),Some(texture),max_lod)
+        self.run_with_mip_sampler_range(input,texture,sampler,0.0,max_lod)
     }
-    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureSampler>,mips:Option<TextureMipChain<'_>>,max_lod:f32)->Result<[f32;4],Error>{
+    pub fn run_with_mip_sampler_range(&self,input:[f32;4],texture:TextureMipChain<'_>,sampler:TextureSampler,min_lod:f32,max_lod:f32)->Result<[f32;4],Error>{
+        if !min_lod.is_finite()||!max_lod.is_finite()||min_lod<0.0||min_lod>max_lod{return Err(Error::Unsupported);}
+        self.run_resources(input,None,None,Some(sampler),Some(texture),min_lod,max_lod)
+    }
+    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureSampler>,mips:Option<TextureMipChain<'_>>,min_lod:f32,max_lod:f32)->Result<[f32;4],Error>{
         if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
         let mut values=[0.0f32;36];values[..4].copy_from_slice(&input);
         for (i,&op) in self.ops[..self.count].iter().enumerate(){
             let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
             let v=match op{
-                FloatOp::SampleMip{u,v,lod,lane}=>*mips.as_ref().ok_or(Error::Unsupported)?.sample_level(get(u)?,get(v)?,get(lod)?.min(max_lod),filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
+                FloatOp::SampleMip{u,v,lod,lane}=>*mips.as_ref().ok_or(Error::Unsupported)?.sample_level(get(u)?,get(v)?,get(lod)?.clamp(min_lod,max_lod),filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Sample{u,v,lane}=>*texture.as_ref().ok_or(Error::Unsupported)?.sample_addressed(get(u)?,get(v)?,filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Texture{x,y,lane}=>texture.as_ref().ok_or(Error::Unsupported)?.load(x,y,lane)?,
                 FloatOp::CBuffer(lane)=>*cbv.as_ref().ok_or(Error::Unsupported)?.get(lane as usize).ok_or(Error::Reference)?,
@@ -880,6 +883,9 @@ mod io_tests{
         let mut ops=[FloatOp::Constant(0);32];for i in 0..4{ops[i]=FloatOp::SampleMip{u:0,v:1,lod:2,lane:i as u8};}
         let program=IoProgram{outputs:[4,5,6,7],ops,count:4};
         assert_eq!(program.run_with_mip_sampler([0.5,0.5,1.5,1.0],chain,linear),Ok([0.5,0.0,0.0,1.0]));
+        assert_eq!(program.run_with_mip_sampler_range([0.5,0.5,0.0,1.0],chain,linear,1.5,2.0),Ok([0.5,0.0,0.0,1.0]));
+        assert_eq!(program.run_with_mip_sampler_range([0.5,0.5,2.0,1.0],chain,linear,0.0,1.5),Ok([0.5,0.0,0.0,1.0]));
+        assert!(program.run_with_mip_sampler_range([0.5;4],chain,linear,2.0,1.0).is_err());
         assert_eq!(program.run_with_sampler([0.5,0.5,1.5,1.0],chain.level(0).unwrap(),TextureFilter::Linear),Err(Error::Unsupported));
         assert!(chain.level(3).is_err());assert!(TextureMipChain::new(4,5,3,TextureFormat::R8,&pixels).is_err());
         assert!(TextureMipChain::new(1,1,2,TextureFormat::R8,&[0;2]).is_err());
