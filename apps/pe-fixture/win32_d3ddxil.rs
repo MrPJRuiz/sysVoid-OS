@@ -213,7 +213,7 @@ root_create:
     xor r8d,r8d
     mov rax,[rbx]
     call qword ptr [rax+160]
-.if cbv_mode == 2
+.if cbv_mode >= 2
     // Allocate the third resource slot as a 2x3 single-mip shader texture.
     mov rcx,rbx
     lea rdx,[rip+properties]
@@ -302,10 +302,14 @@ record:
     lea rsi,[rsp+240]
     mov ecx,48
     rep movsb
-.if cbv_mode == 2
+.if cbv_mode >= 2
     // Last texel of row 2 in a placed 256-byte-pitch footprint.
     mov rax,[rsp+392]
     mov dword ptr [rax+1028],0x00808040
+.if cbv_mode == 3
+    // Match the last texel in the middle row: the first column is zero.
+    mov dword ptr [rax+772],0x00808040
+.endif
 .endif
     mov rcx,[rsp+368]
     xor edx,edx
@@ -328,7 +332,7 @@ record:
     mov rdx,[rsp+184]
     mov rax,[r13]
     call qword ptr [rax+240]
-.if cbv_mode == 2
+.if cbv_mode >= 2
     // Preserve target barrier at rsp+320; use a separate texture barrier.
     mov qword ptr [rsp+480],0
     mov rax,[rsp+448]
@@ -462,7 +466,7 @@ cbv_updated:
     // The vertex-buffer descriptor must be captured by value.
     mov qword ptr [rsp+400],-1
     mov qword ptr [rsp+408],-1
-.if cbv_mode == 2
+.if cbv_mode >= 2
     // All three resource slots are occupied. Submit the draw, reset the
     // synchronous list, and release the SRV before allocating readback.
     mov rcx,r13
@@ -655,6 +659,26 @@ pixel:
 cbv_odd:
     or eax,0x40ff0000
     jmp check
+.elseif cbv_mode == 3
+    // Odd PID: point sampler (root 1.0), z=.5.
+    // Even PID: linear sampler (root 1.1), z=.25.
+    // At x=.5 bilinear sampling averages the zero and colored columns.
+    cmp dword ptr [rsp+180],0
+    je linear_pixel
+    mov eax,0xffffffff
+    test ecx,ecx
+    jne check
+    mov al,192
+    jmp check
+linear_pixel:
+    mov eax,0xffc0ffff
+    test ecx,ecx
+    jne check
+    mov eax,0xff80ffa0
+    test edi,edi
+    jne check
+    mov eax,0xff80c0a0
+    jmp check
 .elseif cbv_mode == 2
     // Independent RGBA8 oracle: T.Load(1,2,0) + SV_Position.
     mov eax,0xffc0ffff
@@ -716,7 +740,7 @@ padding:
     call qword ptr [rax+16]
     test eax,eax
     jnz fail
-.if cbv_mode == 2
+.if cbv_mode >= 2
     // The closed copy list must reject a released render target.
     mov rcx,r14
     mov rax,[r14]
@@ -763,7 +787,7 @@ readback_desc:
 .p2align 3
 description:
     .long 1,0
-.if cbv_mode == 2
+.if cbv_mode >= 2
     .quad 0,1536
 .else
     .quad 0,512
@@ -775,7 +799,7 @@ heap_desc:
     .long 0,4,0,0
 rtv_heap_desc:
     .long 2,1,0,0
-.if cbv_mode == 2
+.if cbv_mode >= 2
 srv_heap_desc:
     .long 0,1,1,0
 .p2align 3
