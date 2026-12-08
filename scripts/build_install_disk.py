@@ -25,8 +25,8 @@ TABLE_SECTORS=32
 
 
 def layout(size):
-    if size%MIB or not 128*MIB<=size<=2**40:
-        raise ValueError("Choose a MiB-aligned image from 128 MiB to 1 TiB")
+    if size%SECTOR or not 128*MIB<=size<=2**40:
+        raise ValueError("Choose a 512-byte-aligned image from 128 MiB to 1 TiB")
     blocks=size//SECTOR
     esp=(2048,2048+ESP_SIZE//SECTOR-1)
     root=(esp[1]+1,((blocks-33)//2048)*2048-1)
@@ -77,7 +77,7 @@ def build(output,size,efi,program):
             raise ValueError("Boot component exceeds 16 MiB")
     if output.exists() or output.is_symlink():
         raise ValueError("Output must be a new file; refusing overwrite")
-    for tool in ("mformat","mmd","mcopy"):
+    for tool in ("mformat","mmd","mcopy","mke2fs","e2fsck","debugfs"):
         if not shutil.which(tool):
             raise ValueError("Missing host tool: "+tool)
     ids=tuple(uuid.uuid4() for _ in range(3))
@@ -92,16 +92,34 @@ def build(output,size,efi,program):
         run("mcopy","-i",str(esp_file),str(program),"::/EFI/SYSVOID/BOOTCHK.ELF")
         # Also expose a distinct loader path for future Boot#### registration.
         run("mcopy","-i",str(esp_file),str(efi),"::/EFI/SYSVOID/SYSVOID.EFI")
+        # Initialize a bounded 32 MiB development root using the same
+        # ext4 features qualified by the project's existing reader.
+        # Leave remaining partition space available for future growth.
+        root_image=work/"root.img"
+        root_tree=work/"root-tree"
+        (root_tree/"system"/"config").mkdir(parents=True)
+        (root_tree/"system"/"config"/"install.txt").write_text("sysVoid installation preview\n")
+        with root_image.open("xb") as f:f.truncate(32*MIB)
+        run("mke2fs","-q","-t","ext4","-b","4096","-I","256","-m","0",
+            "-O","none,has_journal,filetype,extent,64bit,metadata_csum",
+            "-E","lazy_itable_init=0,lazy_journal_init=0","-d",str(root_tree),str(root_image))
+        ownership=work/"ownership.txt"
+        ownership.write_text("\n".join(f"set_inode_field /{p} {field} 0" for p in
+            ("system","system/config","system/config/install.txt") for field in ("uid","gid"))+"\n")
+        run("debugfs","-w","-f",str(ownership),str(root_image))
+        run("e2fsck","-fn",str(root_image))
         with raw.open("x+b") as f:
             f.truncate(size)
             esp,root=gpt(f,size,ids)
             f.seek(esp[0]*SECTOR)
             with esp_file.open("rb") as source:shutil.copyfileobj(source,f)
-            # Root is reserved, not formatted or mounted by the preview.
+            f.seek(root[0]*SECTOR)
+            with root_image.open("rb") as source:shutil.copyfileobj(source,f)
+            # The diagnostic kernel does not mount this root.
             f.flush();os.fsync(f.fileno())
         os.link(raw,output) # fails if the destination exists; no block-device writes
     return {"bytes":size,"disk_guid":str(ids[0]),"esp_guid":str(ids[1]),"root_guid":str(ids[2]),
-            "esp_lba":esp,"root_lba":root,"root":"reserved, unformatted","scope":"read-only boot fixture; not physical installer"}
+            "esp_lba":esp,"root_lba":root,"root":"32 MiB formatted ext4 development root; not mounted by kernel","scope":"read-only boot fixture; not physical installer"}
 
 
 def main():
