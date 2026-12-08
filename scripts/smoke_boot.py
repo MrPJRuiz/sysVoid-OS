@@ -987,7 +987,7 @@ def smoke(
             "-serial", "file:serial.log",
             *(["-chardev","socket,id=svack,path=svack.sock,server=on,wait=off","-serial","chardev:svack"] if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-monitor", "none", "-qmp", "stdio",
-            *(["-netdev","user,id=svnet,restrict=on,ipv6=on","-device","e1000,netdev=svnet"] if firmware_net else ["-netdev",f"socket,id=svnet,connect=127.0.0.1:{peer.port}","-device","e1000,netdev=svnet,addr=02.0,mac=52:54:00:53:56:01,romfile="] if native_net else ["-nic","none"]), "-no-reboot",
+            *(["-netdev","user,id=svnet,restrict=on,ipv6=on,bootfile=sysvoid-dhcp-fixture","-device","e1000,netdev=svnet"] if firmware_net else ["-netdev",f"socket,id=svnet,connect=127.0.0.1:{peer.port}","-device","e1000,netdev=svnet,addr=02.0,mac=52:54:00:53:56:01,romfile="] if native_net else ["-nic","none"]), "-no-reboot",
         ]
         if mode == "ext4-journal-write":
             assert expected_disk_digest is not None
