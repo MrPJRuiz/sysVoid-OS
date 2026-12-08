@@ -322,7 +322,7 @@ impl CopyLocation{
     fn texture(resource:Resource)->Self{Self{resource,offset:0,pitch:128,width:32,height:32,format:28,buffer:false}}
 }
 #[derive(Clone,Copy)]
-enum Work{None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]Dxil{target:Resource,pipeline:u64,positions:[[u32;4];3]},#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]DxilBuffer{target:Resource,pipeline:u64,view:View,cbv:Option<View>,srv:Option<dxil_guest_commands::SrvCapture>,viewport:Region,scissor:Region},#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]Programmed{target:Resource,pipeline:u64,positions:[[u32;4];3],vertex_uniform:[u32;4],pixel_uniform:[u32;4]},BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
+enum Work{None,#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]Dxil{target:Resource,pipeline:u64,positions:[[u32;4];3]},#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]DxilBuffer{target:Resource,pipeline:u64,view:View,cbv:Option<View>,srv:Option<dxil_guest_commands::SrvCapture>,sampler:Option<dxil_guest_commands::SamplerCapture>,viewport:Region,scissor:Region},#[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]Programmed{target:Resource,pipeline:u64,positions:[[u32;4];3],vertex_uniform:[u32;4],pixel_uniform:[u32;4]},BufferTextureCopy{dst:CopyLocation,src:CopyLocation,region:Region,x:u8,y:u8},TextureCopy{dst:Resource,src:Resource,region:Region,x:u8,y:u8},ClearDepth{generation:u64,value:u16},ClearStencil{generation:u64,value:u8},ClearBoth{generation:u64,depth:u16,stencil:u8},Clear{target:Resource,color:u32},Draw{binding:RootState,pipeline:u64,target:Resource,indices:Option<View>,vertices:Option<View>,viewport:Region,scissor:Region,depth:Option<u64>,stencil_ref:u8,blend:Blend},CheckBindings(RootState),Barrier{resource:Resource,before:u32,after:u32},Copy{dst:Resource,src:Resource,dst_offset:usize,src_offset:usize,len:usize}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct View{resource:Resource,offset:usize,len:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -612,11 +612,11 @@ impl Objects{
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
             Work::Dxil{target,pipeline,..}=>{if !self.dxil_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET{return false;}}
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
-            Work::DxilBuffer{target,pipeline,view,cbv,srv,..}=>{
+            Work::DxilBuffer{target,pipeline,view,cbv,srv,sampler,..}=>{
                 if !self.dxil_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET||
                     !self.dxil_view_valid(view,target)||states[view.resource.slot]!=GENERIC_READ||
                     !self.dxil_cbv_valid(cbv,target)||cbv.is_some_and(|v|states[v.resource.slot]!=GENERIC_READ)||
-                    !self.dxil_srv_valid(srv,target)||srv.is_some_and(|v|states[v.resource().slot]!=PIXEL_SHADER_RESOURCE){return false;}
+                    !self.dxil_sampler_valid(sampler)||!self.dxil_srv_valid(srv,target)||srv.is_some_and(|v|states[v.resource().slot]!=PIXEL_SHADER_RESOURCE){return false;}
             }
             #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
             Work::Programmed{target,pipeline,..}=>{if !self.guest_draw_valid(target,pipeline)||states[target.slot]!=RENDER_TARGET{return false;}}
@@ -676,7 +676,7 @@ impl Objects{
         let mut compiled=None;
         for &w in &self.work[..self.count]{
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
-            if let Work::DxilBuffer{target,view,cbv,srv,viewport,scissor,..}=w{
+            if let Work::DxilBuffer{target,view,cbv,srv,sampler,viewport,scissor,..}=w{
                 let Some(p)=self.dxil_pipeline.as_ref()else{return false;};
                 let constants=if let Some(v)=cbv{
                     let Some(raw)=staged[v.resource.slot].get(v.offset..v.offset+16)else{return false;};
@@ -689,7 +689,8 @@ impl Objects{
                 let texture=if let Some(s)=srv{let slot=s.resource().slot;let b=self.buffers[slot];
                     let Ok(t)=crate::shader_module_values::TextureView::rgba8(b.width.into(),b.height.into(),&staged[slot][..b.size])else{return false;};Some(t)
                 }else{None};
-                if crate::software_gpu::dxil_draw::raster_rgba_resources(&mut pixels,p,positions,dxil_guest_commands::draw_state(viewport,scissor),constants,texture).is_err(){return false;}
+                let Ok(resolved)=p.resolve_sampler(sampler.map(|s|s.filter()))else{return false;};
+                if crate::software_gpu::dxil_draw::raster_rgba_resources(&mut pixels,&resolved,positions,dxil_guest_commands::draw_state(viewport,scissor),constants,texture).is_err(){return false;}
                 for (raw,p) in staged[target.slot][..4096].chunks_exact_mut(4).zip(pixels){raw.copy_from_slice(&p.to_le_bytes());}
             }
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
@@ -1197,12 +1198,12 @@ impl Objects{
                 if !self.recordable(){return self.bind_error();}
                 if b==0{self.binding=RootState::EMPTY;
                     #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
-                    self.srv_heap.clear_table();
+                    {self.srv_heap.clear_table();self.sampler_heap.clear_table();}
                     return OK;}
                 if self.live(b)!=Some(8){return self.bind_error();}
                 if self.binding.generation!=self.root_generation{self.binding=RootState{generation:self.root_generation,bindings:[Binding::Empty;4]};
                     #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
-                    self.srv_heap.clear_table();
+                    {self.srv_heap.clear_table();self.sampler_heap.clear_table();}
                 }
                 OK
             }
