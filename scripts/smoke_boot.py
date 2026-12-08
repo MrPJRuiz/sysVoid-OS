@@ -919,7 +919,8 @@ def smoke(
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory, ExitStack() as stack:
         work = Path(directory)
-        peer = stack.enter_context(Peer()) if native_net else None
+        ipv4_only = native_net and os.environ.get("SYSVOID_TEST_IPV4_ONLY")=="1"
+        peer = stack.enter_context(Peer(ipv4_only=ipv4_only)) if native_net else None
         if iso is not None:
             shutil.copyfile(iso, work / "boot.iso")
             if iso_usb:
@@ -1244,7 +1245,14 @@ def smoke(
                             if b"SVDBG1 net=intel-dmar-discovered" not in output:
                                 raise SystemExit("Intel DMAR discovery oracle missing:\n"+output.decode(errors="replace"))
                             print("PASS: firmware-described Intel DMA remapper discovered, no activation")
-                        if native_net:
+                        if ipv4_only:
+                            if peer is None or not peer.rs_seen.is_set() or not peer.dhcp_offer.is_set() or not peer.dhcp_ack.is_set():
+                                raise SystemExit("IPv4 fallback peer did not observe complete ordered negotiation")
+                            for marker in (b"sysVoid: native QEMU NIC IPv6 discovery timed out; IPv4 fallback selected",b"sysVoid: native QEMU NIC IPv4 DHCP tentative lease verified",b"sysVoid: native QEMU NIC stopped and DMA disabled"):
+                                if marker not in output:
+                                    raise SystemExit("IPv4 fallback oracle missing: "+str(marker))
+                            print("PASS: native isolated IPv4 fallback after IPv6 timeout; tentative DHCP lease")
+                        elif native_net:
                             if peer is None or not peer.exchanged.is_set() or not peer.neighbor_exchanged.is_set() or not peer.dns_exchanged.is_set() or not peer.tcp_exchanged.wait(timeout=1) or not peer.payload_exchanged.wait(timeout=1):
                                 raise SystemExit("Host peer did not independently validate solicitation, DNS query, TCP handshake and payload acknowledgment")
                             for marker in (b"sysVoid: native QEMU NIC TX descriptor completed",b"sysVoid: native QEMU NIC IPv6 router advertisement received",b"sysVoid: native QEMU NIC IPv6 neighbor resolution verified",b"sysVoid: native QEMU NIC IPv6 UDP DNS AAAA exchange verified",b"sysVoid: native QEMU NIC IPv6 TCP active-open handshake sent",b"sysVoid: native QEMU NIC IPv6 TCP payload roundtrip verified",b"sysVoid: native QEMU NIC stopped and DMA disabled"):
