@@ -59,7 +59,6 @@ impl<'a> Executable<'a> {
         let headers = image.get(offset..offset.checked_add(count * PROGRAM_HEADER_SIZE)?)?;
 
         let mut segments = [None; MAX_HEADERS];
-        let mut pages_in_use = [false; APERTURE_PAGES];
         let mut entry_is_executable = false;
         for (index, program) in headers.chunks_exact(PROGRAM_HEADER_SIZE).enumerate() {
             match field::<4>(program, 0)? as u32 {
@@ -68,17 +67,13 @@ impl<'a> Executable<'a> {
                 _ => return None, // Includes dynamic and interpreter headers.
             }
             let segment = parse_segment(image, program)?;
-            let first_page = (segment.address - BASE) / PAGE_SIZE;
-            let pages = &mut pages_in_use[first_page..first_page + segment.page_count()];
-            if pages.iter().any(|&occupied| occupied) {
-                return None;
-            }
-            pages.fill(true);
             entry_is_executable |= segment.executable()
                 && (segment.address..segment.address + segment.file.len()).contains(&entry);
             segments[index] = Some(segment);
         }
-        entry_is_executable.then_some(Self { entry, segments })
+        let result=entry_is_executable.then_some(Self { entry, segments })?;
+        result.layout()?; // common page-rounded overlap and W^X checks
+        Some(result)
     }
 
     pub fn layout(&self) -> Option<crate::load_layout::Layout<'a>> {
