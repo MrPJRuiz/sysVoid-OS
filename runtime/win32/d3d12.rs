@@ -136,6 +136,22 @@ cpu_descriptor_start:
     mov eax,177
     int 0x80
     ret
+gpu_descriptor_start:
+    mov eax,178
+    int 0x80
+    ret
+create_srv:
+    mov eax,179
+    int 0x80
+    ret
+set_descriptor_heaps:
+    mov eax,180
+    int 0x80
+    ret
+set_graphics_table:
+    mov eax,181
+    int 0x80
+    ret
 heap_properties:
     mov eax,132
     int 0x80
@@ -379,6 +395,8 @@ dsv_heap:
     .quad heap_table
 buffer3:
     .quad buffer_table
+srv_heap:
+    .quad heap_table
 device_table:
     .quad query
     .quad addref
@@ -398,7 +416,7 @@ device_table:
     .quad descriptor_increment
     .quad create_root_signature
     .quad create_cbv
-    .quad unsupported
+    .quad create_srv
     .quad unsupported
     .quad create_rtv
     .quad create_dsv
@@ -495,11 +513,11 @@ list_table:
     .quad set_pipeline
     .quad resource_barrier
     .quad unsupported_work
-    .quad unsupported_work
+    .quad set_descriptor_heaps
     .quad unsupported_work
     .quad set_graphics_root
     .quad unsupported_work
-    .quad unsupported_work
+    .quad set_graphics_table
     .quad unsupported_work
     .quad set_graphics_constant
     .quad unsupported_work
@@ -554,7 +572,7 @@ heap_table:
     .quad get_device
     .quad unsupported
     .quad cpu_descriptor_start
-    .quad unsupported
+    .quad gpu_descriptor_start
 root_table:
     .quad query
     .quad addref
