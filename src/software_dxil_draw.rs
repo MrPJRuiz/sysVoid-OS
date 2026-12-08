@@ -11,8 +11,18 @@ impl Pipeline{
     pub fn compile_sampled(vs:&[u8],ps:&[u8],filter:shader_module_values::TextureFilter)->Result<Self>{
         Self::compile_kind(vs,ps,match filter{shader_module_values::TextureFilter::Point=>3,shader_module_values::TextureFilter::Linear=>4})
     }
+    pub fn compile_dynamic_sampled(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,5)}
+    pub fn needs_dynamic_sampler(&self)->bool{self.kind==5}
+    // Resolve a captured sampler for this draw only. The owned PSO stays
+    // dynamic, and callers may never override a static sampler.
+    pub fn resolve_sampler(&self,filter:Option<shader_module_values::TextureFilter>)->Result<Self>{
+        match (self.needs_dynamic_sampler(),filter){
+            (true,Some(f))=>Ok(Self{kind:match f{shader_module_values::TextureFilter::Point=>3,shader_module_values::TextureFilter::Linear=>4},..*self}),
+            (false,None)=>Ok(*self),_=>Err(Error::Invalid),
+        }
+    }
     pub fn needs_cbv(&self)->bool{self.kind==1}
-    pub fn needs_texture(&self)->bool{matches!(self.kind,2..=4)}
+    pub fn needs_texture(&self)->bool{matches!(self.kind,2..=5)}
     pub fn sampler_filter(&self)->Option<shader_module_values::TextureFilter>{match self.kind{3=>Some(shader_module_values::TextureFilter::Point),4=>Some(shader_module_values::TextureFilter::Linear),_=>None}}
     fn compile_kind(vs:&[u8],ps:&[u8],kind:u8)->Result<Self>{
         let vc=Container::parse(vs).map_err(|_|Error::Invalid)?;
@@ -25,7 +35,7 @@ impl Pipeline{
         let compile=|c:&Container<'_>,s:&StageSignatures<'_>,resource:u8|{
             let program=c.program().map_err(|_|Error::Invalid)?;
             let m=shader_metadata::inspect(program.payload,program.stage).map_err(|_|Error::Invalid)?;
-            match resource{1=>shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,s),2=>shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,s),3|4=>shader_module_values::compile_stage_sampled(program.payload,&m,program.major,program.minor,s),_=>shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s)}.map_err(|_|Error::Invalid)
+            match resource{1=>shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,s),2=>shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,s),3..=5=>shader_module_values::compile_stage_sampled(program.payload,&m,program.major,program.minor,s),_=>shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s)}.map_err(|_|Error::Invalid)
         };
         Ok(Self{vertex:compile(&vc,&v,0)?,pixel:compile(&pc,&p,kind)?,kind})
     }
@@ -117,7 +127,7 @@ fn sample(vertices:[Vertex;3],x:usize,y:usize)->Option<[i32;3]>{
     Some(weights)
 }
 fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,positions:[[f32;4];3],state:DrawState,rgba_target:bool,cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>)->Result<()>{
-    if pipeline.needs_texture()!=texture.is_some()||pipeline.needs_cbv()!=cbv.is_some()||cbv.is_some_and(|v|v.iter().any(|x|!x.is_finite())){return Err(Error::Invalid);}
+    if pipeline.needs_dynamic_sampler()||pipeline.needs_texture()!=texture.is_some()||pipeline.needs_cbv()!=cbv.is_some()||cbv.is_some_and(|v|v.iter().any(|x|!x.is_finite())){return Err(Error::Invalid);}
     let v=state.viewport;let sc=state.scissor;
     let mut vertices=[Vertex{x:0,y:0};3];
     let mut depths=[0.0f32;3];
