@@ -6,4 +6,6 @@ mod gpu_driver_catalog;
 mod gpu_mmio_contract;
 #[path="../src/gpu_dma_ledger.rs"]
 mod gpu_dma_ledger;
+#[path="../src/iommu_inventory.rs"]
+mod iommu_inventory;
 fn main(){}
