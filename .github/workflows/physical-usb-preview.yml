@@ -61,6 +61,8 @@ jobs:
           target/network-tests/tcp
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_nd.rs -o target/network-tests/nd
           target/network-tests/nd
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_dhcp4.rs -o target/network-tests/dhcp4
+          target/network-tests/dhcp4
       - name: Build read-only image
         shell: bash
         run: |
@@ -88,7 +90,7 @@ jobs:
           mkdir -p usb-preview
           cp target/sysVoid-OS-preview-x86_64.iso usb-preview/
           cp docs/physical-usb-preview.md usb-preview/README.md
-          cp scripts/sysvoid_chat.py scripts/sysvoid_lab.py usb-preview/
+          cp scripts/sysvoid_chat.py scripts/sysvoid_lab.py scripts/physical-net-inventory.ps1 usb-preview/
           cp target/qemu-version.txt usb-preview/
           cp target/diagnostics.json usb-preview/qemu-diagnostics.json
           git rev-parse HEAD > usb-preview/SOURCE.txt
