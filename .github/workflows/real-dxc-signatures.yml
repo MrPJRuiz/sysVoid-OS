@@ -1,7 +1,7 @@
 name: Real DXC signature qualification
 on:
   push:
-    branches: [main, dev/win32-d3d12-real-dxc-staging]
+    branches: [main, dev/win32-d3d12-real-dxc-staging, dev/dxil-mip-subresource-state]
     paths:
       - 'src/**'
       - 'apps/pe-fixture/**'
@@ -52,6 +52,8 @@ jobs:
           mkdir -p target/dxc-host
           rustc --edition=2024 --test --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o target/dxc-host/shader-tests
           RUST_MIN_STACK=8388608 target/dxc-host/shader-tests
+          rustc --edition=2024 --test --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o target/dxc-host/mip-tests
+          RUST_MIN_STACK=8388608 target/dxc-host/mip-tests mip_
           rustc --edition=2024 --target x86_64-unknown-linux-gnu scripts/shader_inspect.rs -o target/dxc-host/shader-inspect
           python3 scripts/check_dxc_signatures.py --self-test
           python3 scripts/fixtures/shader_signature_fixture.py target/dxc-host
