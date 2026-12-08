@@ -175,3 +175,10 @@ this is not live SLAAC, internet DNS, or a production resolver. The host
 checks the transmitted packet and checksum independently before replying.
 The TCP wire codec and active-open state model are separately host-tested;
 no live TCP service, retransmission or TLS is implemented yet.
+
+Run 48075908897 also passed the native IPv6 UDP DNS exchange gate. The
+subsequent fixture now performs an IPv6 TCP three-way active-open exchange
+using independently validated SYN/SYN-ACK/ACK, a fixed test peer and fixed
+sequence numbers. This is not a production TCP transport or TLS service.
+The TCP exchange requires a new CI pass. Native Realtek activation and
+physical machine tests remain mandatory before claiming working networking.
