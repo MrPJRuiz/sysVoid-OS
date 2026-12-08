@@ -461,6 +461,8 @@ fn kernel_main(
             serial::write(b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified\r\n");
             #[cfg(feature="virtio-3d-capset-self-test")]
             serial::write(b"sysVoid: virtio GPU 3D capability discovery reset and DMA shutdown verified\r\n");
+            #[cfg(feature="virtio-3d-render-self-test")]
+            serial::write(b"sysVoid: virtio 3D render probe cleanup completed\r\n");
         }
     }
     #[cfg(all(feature = "win32-present-self-test", not(feature = "win32-desktop-self-test"), not(feature = "exception-self-test")))]
