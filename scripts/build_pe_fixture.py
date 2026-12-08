@@ -155,7 +155,9 @@ def main():
                    "SYSVOID_DXIL_ROOT10_FIXTURE", "SYSVOID_DXIL_ROOT11_FIXTURE",
                    "SYSVOID_DXIL_CBV_PIXEL_FIXTURE", "SYSVOID_DXIL_CBV10_FIXTURE",
                    "SYSVOID_DXIL_CBV11_FIXTURE", "SYSVOID_DXIL_SRV_PIXEL_FIXTURE",
-                   "SYSVOID_DXIL_SRV10_FIXTURE", "SYSVOID_DXIL_SRV11_FIXTURE")
+                   "SYSVOID_DXIL_SRV10_FIXTURE", "SYSVOID_DXIL_SRV11_FIXTURE",
+                   "SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE", "SYSVOID_DXIL_POINT10_FIXTURE",
+                   "SYSVOID_DXIL_LINEAR11_FIXTURE")
     shader_paths = [os.environ.get(key) for key in shader_keys]
     if any(shader_paths):
         if not all(shader_paths):
@@ -164,9 +166,9 @@ def main():
             path = Path(shader)
             if not path.is_absolute() or not path.is_file() or not 1 <= path.stat().st_size <= 8192:
                 raise ValueError("absolute bounded DXIL fixture path required")
-        # Compile the same original source in three modes. Each executable contains
+        # Compile the same original source in four modes. Each executable contains
         # only its own shader/root blobs, preserving the native image limit.
-        for name, mode in (("d3ddxil", "0"), ("d3dcbv", "1"), ("d3dsrv", "2")):
+        for name, mode in (("d3ddxil", "0"), ("d3dcbv", "1"), ("d3dsrv", "2"), ("d3dsampled", "3")):
             env = dict(os.environ, SYSVOID_DXIL_CBV_MODE=mode)
             if mode == "1":
                 env.update(SYSVOID_DXIL_PIXEL_FIXTURE=env["SYSVOID_DXIL_CBV_PIXEL_FIXTURE"],
@@ -176,6 +178,10 @@ def main():
                 env.update(SYSVOID_DXIL_PIXEL_FIXTURE=env["SYSVOID_DXIL_SRV_PIXEL_FIXTURE"],
                            SYSVOID_DXIL_ROOT10_FIXTURE=env["SYSVOID_DXIL_SRV10_FIXTURE"],
                            SYSVOID_DXIL_ROOT11_FIXTURE=env["SYSVOID_DXIL_SRV11_FIXTURE"])
+            if mode == "3":
+                env.update(SYSVOID_DXIL_PIXEL_FIXTURE=env["SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE"],
+                           SYSVOID_DXIL_ROOT10_FIXTURE=env["SYSVOID_DXIL_POINT10_FIXTURE"],
+                           SYSVOID_DXIL_ROOT11_FIXTURE=env["SYSVOID_DXIL_LINEAR11_FIXTURE"])
             obj=win32/f'{name}.obj'
             subprocess.run(['rustc','--edition=2024','--crate-type=lib','--emit=obj','--target=x86_64-unknown-uefi','-Cpanic=abort','-Copt-level=2','-Cdebuginfo=0',str(ROOT/'apps/pe-fixture/win32_d3ddxil.rs'),'-o',str(obj)],check=True,cwd=ROOT,env=env)
             subprocess.run([str(linker),'-flavor','link','/entry:sysvoid_d3ddxil_entry','/subsystem:console','/machine:x64','/nodefaultlib','/fixed','/dynamicbase:no','/nxcompat','/timestamp:0','/base:0x7f8000010000',f'/out:{win32/(name+".exe")}',str(obj),str(win32/'Kernel32.lib'),str(win32/'d3d12.lib')],check=True,cwd=ROOT)
