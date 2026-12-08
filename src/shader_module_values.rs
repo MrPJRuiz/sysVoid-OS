@@ -502,27 +502,31 @@ impl IoProgram{
         self.run_with_cbv(input,None)
     }
     pub fn run_with_cbv(&self,input:[f32;4],cbv:Option<[f32;4]>)->Result<[f32;4],Error>{
-        self.run_resources(input,cbv,None,None,None)
+        self.run_resources(input,cbv,None,None,None,0.0)
     }
     pub fn run_with_texture(&self,input:[f32;4],texture:TextureView<'_>)->Result<[f32;4],Error>{
-        self.run_resources(input,None,Some(texture),None,None)
+        self.run_resources(input,None,Some(texture),None,None,0.0)
     }
     pub fn run_with_sampler(&self,input:[f32;4],texture:TextureView<'_>,filter:TextureFilter)->Result<[f32;4],Error>{
         self.run_with_addressed_sampler(input,texture,TextureSampler::clamp(filter))
     }
     pub fn run_with_addressed_sampler(&self,input:[f32;4],texture:TextureView<'_>,sampler:TextureSampler)->Result<[f32;4],Error>{
-        self.run_resources(input,None,Some(texture),Some(sampler),None)
+        self.run_resources(input,None,Some(texture),Some(sampler),None,0.0)
     }
     pub fn run_with_mip_sampler(&self,input:[f32;4],texture:TextureMipChain<'_>,sampler:TextureSampler)->Result<[f32;4],Error>{
-        self.run_resources(input,None,None,Some(sampler),Some(texture))
+        self.run_with_mip_sampler_limit(input,texture,sampler,f32::MAX)
     }
-    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureSampler>,mips:Option<TextureMipChain<'_>>)->Result<[f32;4],Error>{
+    pub fn run_with_mip_sampler_limit(&self,input:[f32;4],texture:TextureMipChain<'_>,sampler:TextureSampler,max_lod:f32)->Result<[f32;4],Error>{
+        if !max_lod.is_finite()||max_lod<0.0{return Err(Error::Unsupported);}
+        self.run_resources(input,None,None,Some(sampler),Some(texture),max_lod)
+    }
+    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureSampler>,mips:Option<TextureMipChain<'_>>,max_lod:f32)->Result<[f32;4],Error>{
         if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
         let mut values=[0.0f32;36];values[..4].copy_from_slice(&input);
         for (i,&op) in self.ops[..self.count].iter().enumerate(){
             let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
             let v=match op{
-                FloatOp::SampleMip{u,v,lod,lane}=>*mips.as_ref().ok_or(Error::Unsupported)?.sample_level(get(u)?,get(v)?,get(lod)?,filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
+                FloatOp::SampleMip{u,v,lod,lane}=>*mips.as_ref().ok_or(Error::Unsupported)?.sample_level(get(u)?,get(v)?,get(lod)?.min(max_lod),filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Sample{u,v,lane}=>*texture.as_ref().ok_or(Error::Unsupported)?.sample_addressed(get(u)?,get(v)?,filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Texture{x,y,lane}=>texture.as_ref().ok_or(Error::Unsupported)?.load(x,y,lane)?,
                 FloatOp::CBuffer(lane)=>*cbv.as_ref().ok_or(Error::Unsupported)?.get(lane as usize).ok_or(Error::Reference)?,
