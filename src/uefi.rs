@@ -99,6 +99,7 @@ pub struct MemoryMap {
 }
 
 impl MemoryMap {
+    pub fn descriptors(&self) -> core::slice::ChunksExact<'static, u8> {self.bytes.chunks_exact(self.stride)}
     pub fn into_descriptors(self) -> core::slice::ChunksExact<'static, u8> {
         self.bytes.chunks_exact(self.stride)
     }
