@@ -2,7 +2,10 @@
 pub const PAGE_SIZE: usize = 4096;
 pub const USER_SLOT: usize = 255;
 pub const BASE: usize = USER_SLOT << 39;
+#[cfg(not(feature="wide-user-self-test"))]
 pub const APERTURE_PAGES: usize = 512;
+#[cfg(feature="wide-user-self-test")]
+pub const APERTURE_PAGES: usize = 131072; // 512 MiB, sparse leaf tables
 pub const IMAGE_END: usize = BASE + (APERTURE_PAGES - 2) * PAGE_SIZE;
 const MAX_MAPPINGS: usize = 98;
 #[derive(Clone, Copy)]
@@ -36,7 +39,6 @@ impl<'a> Layout<'a> {
             mappings: [None; MAX_MAPPINGS],
             count: 0,
         };
-        let mut occupied = [false; APERTURE_PAGES];
         let mut executable_entry = false;
         for m in mappings {
             if layout.count == MAX_MAPPINGS
@@ -49,12 +51,13 @@ impl<'a> Layout<'a> {
             {
                 return None;
             }
-            let first = (m.address - BASE) / PAGE_SIZE;
-            let pages = occupied.get_mut(first..first.checked_add(m.page_count())?)?;
-            if pages.iter().any(|&p| p) {
-                return None;
-            }
-            pages.fill(true);
+            // Compare page-rounded intervals instead of allocating a bitmap
+            // proportional to the virtual address aperture on the kernel stack.
+            let end=m.address.checked_add(m.page_count().checked_mul(PAGE_SIZE)?)?;
+            if end>IMAGE_END || layout.segments().any(|old|{
+                let old_end=old.address+old.page_count()*PAGE_SIZE;
+                m.address<old_end && old.address<end
+            }) { return None; }
             executable_entry |=
                 m.executable && (m.address..m.address.checked_add(m.file.len())?).contains(&entry);
             layout.mappings[layout.count] = Some(m);
