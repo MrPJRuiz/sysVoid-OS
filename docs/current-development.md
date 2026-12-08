@@ -457,3 +457,8 @@ Both GTK test runs failed inside the QEMU host EGL context, not in a completed G
 ## Virtual GPU region-copy qualification
 
 SDL/X11 resolved the previous GTK host EGL failure: workflow 48044224153 passed all eight steps with Mesa llvmpipe, including independent 3D clear/readback and DMA shutdown. A new fixed supervisor probe creates a second device resource and surface, clears it to a distinct color, copies a non-square interior region using the VirGL resource-copy command, and verifies all pixels of both source and destination plus both backing-page guards. The command layout is based on the public VirGL protocol (https://android.googlesource.com/platform/external/virglrenderer/+/68429e8e1106d0861d9f9f180583bd8381b8bf96/src/virgl_protocol.h). It retains monotonic fences and explicit object teardown. This extends device-side resource operations; it does not yet qualify general shader execution or physical GPU acceleration. New region-copy test unverified.
+
+
+## Virtual programmable draw probe
+
+The previous device-side region copy passed all eight virtual-render CI steps. The next fixed supervisor-owned probe creates a vertex buffer, vertex elements, two original small TGSI shader programs, viewport, blend, rasterizer and depth/stencil state. It executes a six-vertex centered quad, with fragment arithmetic producing a distinct color, and checks every inside/outside pixel and the DMA guard region. Public VirGL protocol encodings were consulted; no third-party source was incorporated. The new probe is not yet qualified, does not accept application shaders, and does not prove physical GPU execution. General DXIL translation, scheduling and physical driver support remain outstanding.
