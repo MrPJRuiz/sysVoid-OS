@@ -23,7 +23,13 @@ impl Queue{
         write(c+20,1u8);write(c+20,3u8);
         write(c,1u32);
         if read::<u32>(c+4)&1==0{return Err(b"virtio modern feature absent");}
-        write(c+8,0u32);write(c+12,0u32);write(c+8,1u32);write(c+12,1u32);
+        let low=if cfg!(feature="virtio-3d-capset-self-test"){
+            write(c,0u32);
+            if read::<u32>(c+4)&1==0{return Err(b"virtio GPU VIRGL feature absent");}
+            if t.device.is_none(){return Err(b"virtio GPU device configuration absent");}
+            1u32
+        }else{0};
+        write(c+8,0u32);write(c+12,low);write(c+8,1u32);write(c+12,1u32);
         write(c+20,11u8);
         if read::<u8>(c+20)&8==0{return Err(b"virtio feature negotiation refused");}
         if read::<u16>(c+18)<1{return Err(b"virtio GPU control queue absent");}
@@ -74,6 +80,35 @@ fn command(op:u32,id:u64)->[u8;56]{
     let mut b=[0;56];b[..4].copy_from_slice(&op.to_le_bytes());b[4..8].copy_from_slice(&1u32.to_le_bytes());b[8..16].copy_from_slice(&id.to_le_bytes());b
 }
 fn word(b:&mut[u8],at:usize,value:u32){b[at..at+4].copy_from_slice(&value.to_le_bytes());}
+#[cfg(feature="virtio-3d-capset-self-test")]
+fn probe_3d(q:&mut Queue,t:Transport)->Result<()>{
+    use crate::virtio_gpu_pci::Capset;
+    let device=t.device.ok_or(&b"virtio GPU device config missing"[..])?;
+    let mut count=None;
+    // PCI configuration generation brackets each read.
+    for _ in 0..16{
+        let before=read::<u8>(t.common.base+21);
+        fence(Ordering::SeqCst);
+        let n=read::<u32>(device.base+12);
+        fence(Ordering::SeqCst);
+        if before==read::<u8>(t.common.base+21){count=Some(n);break;}
+    }
+    let count=count.filter(|n|(1..=8).contains(n)).ok_or(&b"virtio GPU capset count refused"[..])?;
+    let mut seen=0u32;let mut virgl=false;
+    for i in 0..count{
+        let id=100+u64::from(i);
+        let mut b=command(0x108,id);word(&mut b,24,i);
+        let raw=q.submit(&b[..32],40,0x1102,id)?;
+        let cap=Capset::parse(&raw[24..40]).ok_or(&b"virtio GPU capset response refused"[..])?;
+        let bit=1u32<<cap.id;if seen&bit!=0{return Err(b"virtio GPU duplicate capset");}seen|=bit;
+        virgl|=cap.virgl();
+    }
+    if !virgl{return Err(b"virtio GPU VIRGL capset absent");}
+    // Discovery only: no context creation, shader submission, or GPU
+    // execution claim. The outer owner still resets and clears bus master.
+    crate::serial::write(b"sysVoid: virtio GPU VIRGL capset metadata verified; rendering not qualified\r\n");
+    Ok(())
+}
 #[cfg(feature = "virtio-scanout-self-test")]
 fn wait_for_capture()->Result<()>{
     // Dedicated test-only second UART. The host acknowledges only after
@@ -108,6 +143,8 @@ fn run(frames:&mut FrameAllocator,t:Transport,
     #[cfg(feature="virtio-d3d12-present-self-test")] programmed_frame:&[u32;1024],
 )->Result<()>{
     let mut q=Queue::new(frames,t)?;
+    #[cfg(feature="virtio-3d-capset-self-test")]
+    {return probe_3d(&mut q,t);}
     #[cfg(not(feature="virtio-texture-self-test"))]
     let pixels=if cfg!(feature="virtio-depth-self-test"){crate::software_gpu::qualification_depth()}else{crate::software_gpu::qualification()}
         .map_err(|_| &b"GPU software reference refused"[..])?;
