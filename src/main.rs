@@ -73,6 +73,10 @@ mod gpt;
 mod hardware;
 mod network_inventory;
 mod net_pci;
+#[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+mod qemu_net;
+#[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+mod net_ipv6;
 #[cfg(feature = "firmware-network-probe")]
 mod firmware_network;
 #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
@@ -237,6 +241,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
             let mut context = KernelContext {
                 memory_map,
                 framebuffer,
+                #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+                qemu_net: _inventory.qemu_net,
                 #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
                 graphics: _inventory.graphics,
                 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -261,6 +267,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
 struct KernelContext {
     memory_map: uefi::MemoryMap,
     framebuffer: Option<framebuffer::Framebuffer>,
+    #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+    qemu_net: Option<qemu_net::Endpoint>,
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     graphics: graphics_inventory::Catalog,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -278,6 +286,8 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
     kernel_main(
         context.memory_map,
         context.framebuffer,
+        #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+        context.qemu_net,
         #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
         context.graphics,
         #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -294,6 +304,8 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
 fn kernel_main(
     memory_map: uefi::MemoryMap,
     #[allow(unused_mut)] mut framebuffer: Option<framebuffer::Framebuffer>,
+    #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+    qemu_net: Option<qemu_net::Endpoint>,
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     graphics: graphics_inventory::Catalog,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -360,6 +372,11 @@ fn kernel_main(
         }
         serial::write(b"sysVoid: standard DXIL recorded RGBA command ownership and rollback verified\r\n");
         serial::write(b"sysVoid: standard DXIL software triangle pixel oracle and transaction rollback verified\r\n");
+    }
+    #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+    {
+        if let Err(e)=qemu_net::run(&mut frames,qemu_net){serial::write(e);halt();}
+        serial::write(b"sysVoid: native QEMU NIC stopped and DMA disabled\r\n");
     }
     let timer_verified = timer::verify_interrupts();
     if timer_verified {
