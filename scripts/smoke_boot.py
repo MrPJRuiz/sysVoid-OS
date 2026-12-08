@@ -15,6 +15,8 @@ import time
 import uuid
 import zlib
 from pathlib import Path
+from contextlib import ExitStack
+from native_net_peer import Peer
 
 from journal_fixture import JOURNAL_PAYLOAD, MULTI_PAYLOAD, crc32c, make_journal_fixture
 
@@ -915,8 +917,9 @@ def smoke(
     interrupt_image: Path | None = None, recovery_image: Path | None = None,
     firmware_net: bool = False, native_net: bool = False,
 ) -> None:
-    with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
+    with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory, ExitStack() as stack:
         work = Path(directory)
+        peer = stack.enter_context(Peer()) if native_net else None
         if iso is not None:
             shutil.copyfile(iso, work / "boot.iso")
             if iso_usb:
@@ -983,7 +986,7 @@ def smoke(
             "-serial", "file:serial.log",
             *(["-chardev","socket,id=svack,path=svack.sock,server=on,wait=off","-serial","chardev:svack"] if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-monitor", "none", "-qmp", "stdio",
-            *(["-netdev","user,id=svnet,restrict=on,ipv6=on","-device","e1000,netdev=svnet"] if firmware_net else ["-netdev","user,id=svnet,restrict=on,ipv6=on","-device","e1000,netdev=svnet,addr=02.0,mac=52:54:00:53:56:01,romfile="] if native_net else ["-nic","none"]), "-no-reboot",
+            *(["-netdev","user,id=svnet,restrict=on,ipv6=on","-device","e1000,netdev=svnet"] if firmware_net else ["-netdev",f"socket,id=svnet,connect=127.0.0.1:{peer.port}","-device","e1000,netdev=svnet,addr=02.0,mac=52:54:00:53:56:01,romfile="] if native_net else ["-nic","none"]), "-no-reboot",
         ]
         if mode == "ext4-journal-write":
             assert expected_disk_digest is not None
@@ -1237,6 +1240,8 @@ def smoke(
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
                         if native_net:
+                            if peer is None or not peer.exchanged.is_set():
+                                raise SystemExit("Host peer did not independently validate the solicitation")
                             for marker in (b"sysVoid: native QEMU NIC TX descriptor completed",b"sysVoid: native QEMU NIC IPv6 router advertisement received",b"sysVoid: native QEMU NIC stopped and DMA disabled"):
                                 if marker not in output:
                                     raise SystemExit("Native NIC oracle missing: "+str(marker))
