@@ -17,10 +17,43 @@ pub enum Driver{Unbound,SoftwareReference}
 pub enum Bar{Absent,Io(u32),Memory{base:u64,prefetch:bool,wide:bool},HighHalf}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Resources{
+    pub apertures:[Option<Aperture>;6],
     pub subsystem_vendor:u16,pub subsystem_device:u16,pub bars:[Bar;6],
     pub pcie:Option<u8>,pub msi:Option<u8>,pub msix:Option<u8>,
 }
+/// A firmware-reported, identity-translated memory aperture. This is
+/// inventory only: it grants neither MMIO mapping nor access permission.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Aperture{base:u64,len:u64}
+impl Aperture{
+    pub fn base(self)->u64{self.base}
+    pub fn len(self)->u64{self.len}
+    pub fn parse(bar:Bar,raw:&[u8])->Option<Self>{
+        let Bar::Memory{base,wide,..}=bar else{return None;};
+        // UEFI PCI I/O GetBarAttributes: QWORD descriptor + End Tag.
+        // Accept one identity-translated, naturally aligned memory range.
+        if raw.len()!=48||raw[..4]!=[0x8a,43,0,0]||raw[46]!=0x79{return None;}
+        let q=|i:usize|u64::from_le_bytes(raw[i..i+8].try_into().unwrap());
+        let granularity=q(6);let minimum=q(14);let translation=q(30);let len=q(38);
+        if granularity!=if wide{64}else{32}||base==0||minimum!=base||translation!=0||
+            !len.is_power_of_two()||len<16||base%len!=0{return None;}
+        let end=base.checked_add(len)?;
+        if !wide&&end>0x1_0000_0000{return None;}
+        Some(Self{base,len})
+    }
+    fn overlaps(self,other:Self)->bool{self.base<other.base+other.len&&other.base<self.base+self.len}
+}
 impl Resources{
+    pub fn record_aperture(&mut self,index:usize,raw:&[u8])->bool{
+        let Some(bar)=self.bars.get(index).copied()else{return false;};
+        let Some(aperture)=Aperture::parse(bar,raw)else{return false;};
+        if self.apertures.iter().enumerate().any(|(i,a)|i!=index&&a.is_some_and(|a|a.overlaps(aperture))){return false;}
+        if self.apertures[index].is_some_and(|a|a!=aperture){return false;}
+        self.apertures[index]=Some(aperture);true
+    }
+    pub fn apertures_complete(&self)->bool{
+        self.bars.iter().zip(self.apertures.iter()).all(|(bar,a)|!matches!(bar,Bar::Memory{base,..} if *base!=0)||a.is_some())&&self.apertures.iter().any(Option::is_some)
+    }
     fn parse(c:&[u8;256])->Option<Self>{
         let word=|i:usize|u16::from_le_bytes(c[i..i+2].try_into().unwrap());
         let dword=|i:usize|u32::from_le_bytes(c[i..i+4].try_into().unwrap());
@@ -63,7 +96,7 @@ impl Resources{
                 at=c[pos+1];
             }
         }
-        Some(Self{subsystem_vendor:word(0x2c),subsystem_device:word(0x2e),bars,pcie,msi,msix})
+        Some(Self{apertures:[None;6],subsystem_vendor:word(0x2c),subsystem_device:word(0x2e),bars,pcie,msi,msix})
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -147,6 +180,27 @@ mod tests{
             let mut bad=c;bad[0x24]=4;assert!(a.with_resources(&bad).is_none());
             let mut bad=c;bad[0x50]=0x10;assert!(a.with_resources(&bad).is_none());
         }
+    }
+    #[test]fn firmware_bar_lengths_are_bounded_and_never_grant_access(){
+        fn descriptor(base:u64,len:u64,wide:bool)->[u8;48]{
+            let mut d=[0;48];d[..4].copy_from_slice(&[0x8a,43,0,0]);d[46]=0x79;
+            for (i,v) in [(6,if wide{64u64}else{32}),(14,base),(38,len)]{d[i..i+8].copy_from_slice(&v.to_le_bytes());}d
+        }
+        let bar=Bar::Memory{base:0xf0000000,prefetch:false,wide:false};
+        let raw=descriptor(0xf0000000,0x1000000,false);
+        let a=Aperture::parse(bar,&raw).unwrap();assert_eq!(a.base(),0xf0000000);assert_eq!(a.len(),0x1000000);
+        for n in 0..48{assert!(Aperture::parse(bar,&raw[..n]).is_none());}
+        for (at,v) in [(6,64u64),(14,0xf1000000),(30,1),(38,0),(38,3),(38,0x20000000)]{
+            let mut bad=raw;bad[at..at+8].copy_from_slice(&v.to_le_bytes());assert!(Aperture::parse(bar,&bad).is_none());
+        }
+        let wide=Bar::Memory{base:0x800000000,prefetch:true,wide:true};
+        let b=descriptor(0x800000000,0x100000000,true);
+        let mut r=Resources{subsystem_vendor:0,subsystem_device:0,bars:[bar,wide,Bar::HighHalf,bar,Bar::Absent,Bar::Absent],pcie:None,msi:None,msix:None,apertures:[None;6]};
+        assert!(r.record_aperture(0,&raw));assert!(r.record_aperture(1,&b));
+        assert!(!r.record_aperture(2,&b));assert!(!r.record_aperture(3,&raw));assert!(!r.apertures_complete());
+        r.bars[3]=Bar::Absent;assert!(r.apertures_complete());
+        let overflow=Bar::Memory{base:0xfffffffffffff000,prefetch:false,wide:true};
+        assert!(Aperture::parse(overflow,&descriptor(0xfffffffffffff000,4096,true)).is_none());
     }
     #[test]fn inventory_does_not_admit_acceleration(){
         let mut c=Catalog::default();
