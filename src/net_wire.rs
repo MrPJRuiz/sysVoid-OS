@@ -68,6 +68,21 @@ pub fn udp<'a>(ip:&Ipv4<'a>)->Result<Udp<'a>,Error>{
     }
     Ok(Udp{src:word(b),dst:word(&b[2..4]),payload:&b[8..]})
 }
+/// Encode an unfragmented IPv4 UDP datagram with both checksums.
+/// An unspecified source is admitted only for DHCP client broadcasts.
+pub fn encode_udp(src:Ip4,dst:Ip4,sport:u16,dport:u16,data:&[u8],out:&mut[u8])->Result<usize,Error>{
+    if sport==0||dport==0||dst==[0;4]||data.len()>1472||
+        (src==[0;4]&&(dst!=[255;4]||sport!=68||dport!=67)){return Err(Error::Invalid)}
+    let n=28+data.len();if out.len()<n{return Err(Error::Truncated)}
+    let b=&mut out[..n];b.fill(0);b[0]=0x45;b[2..4].copy_from_slice(&(n as u16).to_be_bytes());
+    b[6]=0x40;b[8]=64;b[9]=17;b[12..16].copy_from_slice(&src);b[16..20].copy_from_slice(&dst);
+    let c=checksum(&b[..20]);b[10..12].copy_from_slice(&c.to_be_bytes());
+    b[20..22].copy_from_slice(&sport.to_be_bytes());b[22..24].copy_from_slice(&dport.to_be_bytes());b[24..26].copy_from_slice(&((n-20)as u16).to_be_bytes());b[28..].copy_from_slice(data);
+    let mut pseudo=[0u8;12];pseudo[..4].copy_from_slice(&src);pseudo[4..8].copy_from_slice(&dst);pseudo[9]=17;pseudo[10..12].copy_from_slice(&((n-20)as u16).to_be_bytes());
+    let sum=u32::from(!checksum(&pseudo))+u32::from(!checksum(&b[20..]));
+    let c=!(((sum&0xffff)+(sum>>16))as u16);
+    b[26..28].copy_from_slice(&(if c==0{65535}else{c}).to_be_bytes());Ok(n)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -90,6 +105,13 @@ mod tests{
         assert!(udp(&ipv4(&b).unwrap()).is_ok());b[30]^=1;
         assert_eq!(udp(&ipv4(&b).unwrap()),Err(Error::Checksum));
         b[6]=0x20;assert_eq!(ipv4(&b),Err(Error::Unsupported));
+    }
+    #[test]fn encode_dhcp(){
+        let mut b=[0u8;128];let n=encode_udp([0;4],[255;4],68,67,b"odd",&mut b).unwrap();
+        let ip=ipv4(&b[..n]).unwrap();let u=udp(&ip).unwrap();
+        assert_eq!((u.src,u.dst,u.payload),(68,67,&b"odd"[..]));assert_ne!(&b[26..28],&[0,0]);
+        b[n-1]^=1;assert_eq!(udp(&ipv4(&b[..n]).unwrap()),Err(Error::Checksum));
+        assert_eq!(encode_udp([0;4],[255;4],1,53,b"x",&mut b),Err(Error::Invalid));
     }
     #[test]fn malformed(){
         for n in 0..20 {assert_eq!(ipv4(&[0;20][..n]),Err(Error::Truncated))}
