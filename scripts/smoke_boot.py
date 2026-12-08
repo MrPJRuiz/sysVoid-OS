@@ -1021,7 +1021,7 @@ def smoke(
             raise SystemExit("Unsupported virtio GL display backend")
         command = [
             qemu, "-machine", "q35,accel=tcg", "-m", "256M",
-            *(["-device", "intel-iommu"] if os.environ.get("SYSVOID_TEST_IOMMU")=="intel" else []),
+            *(["-device", "intel-iommu"] if os.environ.get("SYSVOID_TEST_IOMMU")=="intel" else ["-device", "amd-iommu"] if os.environ.get("SYSVOID_TEST_IOMMU")=="amd" else []),
             *(["-cpu","max"] if mode=="win32-desktop" else []),
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd",
@@ -1198,6 +1198,8 @@ def smoke(
                     markers = (KERNEL, EXCEPTIONS, MEMORY, GRAPHICS, PCI_DISPLAY, PCI_STORAGE)
                     if os.environ.get("SYSVOID_TEST_IOMMU")=="intel":
                         markers += (b"sysVoid: Intel DMAR remapping unit discovered; translation not enabled",)
+                    elif os.environ.get("SYSVOID_TEST_IOMMU")=="amd":
+                        markers += (b"sysVoid: AMD IVRS remapping unit discovered; translation not enabled",)
                     if os.environ.get("SYSVOID_REQUIRE_GPU_CATALOG")=="1":
                         markers += (b"sysVoid: GPU installer catalog ready; physical acceleration not available",) + tuple(b"sysVoid: offline GPU development profile "+name+b" bundled; activation disabled" for name in (b"nvidia",b"amd",b"intel"))
                     if mode not in NVME_FAILURE_MODES:
