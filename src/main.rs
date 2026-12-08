@@ -178,6 +178,7 @@ mod software_gpu;
 mod software_gpu_calls;
 mod graphics_inventory;
 mod gpu_driver_catalog;
+mod gpu_mmio_contract;
 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
 mod virtio_gpu_pci;
 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -293,6 +294,12 @@ fn kernel_main(
     let reserved_display = framebuffer
         .as_ref()
         .map(framebuffer::Framebuffer::physical_range);
+    for adapter in graphics.iter(){
+        if gpu_driver_catalog::Profile::matches(*adapter).is_some(){
+            if gpu_mmio_contract::inspect(&graphics,adapter,memory_map.descriptors()).is_ok(){serial::write(b"sysVoid: GPU aperture map cross-check passed; native driver still unbound\r\n");}
+            else{serial::write(b"sysVoid: GPU aperture map cross-check refused; native driver unbound\r\n");}
+        }
+    }
     let mut frames = memory::FrameAllocator::new(memory_map, reserved_display);
     let Some(mut page) = frames.allocate() else {
         serial::write(b"sysVoid: no writable conventional memory frame\r\n");
