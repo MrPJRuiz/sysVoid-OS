@@ -36,6 +36,8 @@ const _: () = {
 
 #[derive(Default)]
 pub struct Inventory {
+    #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+    pub qemu_net: Option<crate::qemu_net::Endpoint>,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
     pub virtio_gpu:Option<crate::virtio_gpu_pci::Endpoint>,
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
@@ -137,6 +139,12 @@ unsafe fn report_controller(services:*const BootServices,pci: *mut PciIo, _inven
                                     serial::write_hex(u64::from((tx_config>>20)&0xfcf));
                                     serial::write(b"\r\n");
                                 }
+                            }
+                            #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+                            if config[0]==0x100e8086 && subsystem==0x11001af4 && class==0x0200
+                                && (segment,bus,device,function)==(0,0,2,0) && index==0
+                                && aperture.length==0x20000 {
+                                _inventory.qemu_net=Some(crate::qemu_net::Endpoint{base:aperture.base});
                             }
                             serial::write(b"sysVoid: firmware NIC aperture index/base/length=");
                             for value in [index as u64,aperture.base,aperture.length]{
