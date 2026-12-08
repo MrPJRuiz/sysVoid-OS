@@ -1,12 +1,13 @@
 name: Native GPU installer catalog qualification
 on:
   push:
-    branches: [dev/native-gpu-resource-contract, dev/native-gpu-driver-bundles, dev/win32-d3d12-real-dxc-staging, main]
+    branches: [dev/native-gpu-iommu-foundation, dev/native-gpu-resource-contract, dev/native-gpu-driver-bundles, dev/win32-d3d12-real-dxc-staging, main]
     paths:
       - 'drivers/gpu/**'
       - 'src/gpu_driver_catalog.rs'
       - 'src/gpu_mmio_contract.rs'
       - 'src/gpu_dma_ledger.rs'
+      - 'src/iommu_*.rs'
       - 'src/uefi.rs'
       - 'src/graphics_inventory.rs'
       - 'src/main.rs'
@@ -51,5 +52,10 @@ jobs:
       - name: Boot ordinary preview and require offline GPU inventory
         env:
           SYSVOID_REQUIRE_GPU_CATALOG: '1'
+        run: |
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+      - name: Boot with an emulated Intel remapping unit (discovery only)
+        env:
+          SYSVOID_TEST_IOMMU: intel
         run: |
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
