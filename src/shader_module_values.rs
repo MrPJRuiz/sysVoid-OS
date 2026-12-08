@@ -287,11 +287,14 @@ pub fn inspect(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Resul
 pub struct IoProgram{outputs:[u8;4],ops:[FloatOp;32],count:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum FloatOp{Texture{ x:u16,y:u16,lane:u8 },CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
-/// Explicit CPU-only, single-mip RGBA32F image, row-major and bounded.
+/// Explicit CPU-only, single-mip RGBA32F or RGBA8 UNORM image, row-major and bounded.
 #[derive(Clone,Copy)]
 pub struct TextureView<'a>{width:usize,height:usize,texels:TexturePixels<'a>}
 #[derive(Clone,Copy)]
 enum TexturePixels<'a>{Float(&'a [[f32;4]]),Rgba8(&'a [u8])}
+/// Reference sampling policy only; not yet exposed through a D3D12 sampler.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TextureFilter{Point,Linear}
 impl<'a> TextureView<'a>{
     pub fn new(width:usize,height:usize,texels:&'a [[f32;4]])->Result<Self,Error>{
         if !(1..=64).contains(&width)||!(1..=64).contains(&height)||width.checked_mul(height)!=Some(texels.len()){return Err(Error::Limit);}
@@ -301,6 +304,40 @@ impl<'a> TextureView<'a>{
         if !(1..=64).contains(&width)||!(1..=64).contains(&height)||width.checked_mul(height).and_then(|n|n.checked_mul(4))!=Some(bytes.len()){return Err(Error::Limit);}
         Ok(Self{width,height,texels:TexturePixels::Rgba8(bytes)})
     }
+    // Normalized mip-zero sampling with CLAMP addressing. Clamp before
+    // scaling so even extreme finite UV inputs cannot overflow or wrap.
+    // Point chooses floor(u*width); linear uses half-texel-centered weights.
+    // No allocation, floor library dependency, implicit LOD, or derivatives.
+    pub fn sample_clamp(&self,u:f32,v:f32,filter:TextureFilter)->Result<[f32;4],Error>{
+        if !u.is_finite()||!v.is_finite(){return Err(Error::Unsupported);}
+        let u=u.clamp(0.0,1.0);let v=v.clamp(0.0,1.0);
+        let point=|c:f32,n:usize|((c*n as f32)as usize).min(n-1) as u16;
+        let mut result=[0.0;4];
+        if filter==TextureFilter::Point{
+            for (i,out) in result.iter_mut().enumerate(){*out=self.load(point(u,self.width),point(v,self.height),i as u8)?;}
+        }else{
+            let axis=|c:f32,n:usize|{
+                // Clamp in texel space after subtracting the half-texel.
+                // Both endpoints collapse to the edge when outside.
+                let f=(c*n as f32-0.5).clamp(0.0,(n-1)as f32);
+                let i=f as usize; (i as u16,(i+1).min(n-1) as u16,f-i as f32)
+            };
+            let (x0,x1,tx)=axis(u,self.width);let (y0,y1,ty)=axis(v,self.height);
+            for (i,out) in result.iter_mut().enumerate(){
+                let lane=i as u8;
+                let a=self.load(x0,y0,lane)?;
+                let b=if tx==0.0{a}else{self.load(x1,y0,lane)?};
+                let top=blend_texels(a,b,tx)?;
+                *out=if ty==0.0{top}else{
+                    let c=self.load(x0,y1,lane)?;
+                    let d=if tx==0.0{c}else{self.load(x1,y1,lane)?};
+                    blend_texels(top,blend_texels(c,d,tx)?,ty)?
+                };
+            }
+        }
+        if result.iter().any(|x|!x.is_finite()){return Err(Error::Unsupported);}
+        Ok(result)
+    }
     fn load(&self,x:u16,y:u16,lane:u8)->Result<f32,Error>{
         let (x,y)=(usize::from(x),usize::from(y));
         if lane>=4{return Err(Error::Reference);}
@@ -309,6 +346,16 @@ impl<'a> TextureView<'a>{
         let index=y*self.width+x;
         Ok(match self.texels{TexturePixels::Float(texels)=>texels[index][lane as usize],TexturePixels::Rgba8(bytes)=>f32::from(bytes[index*4+lane as usize])/255.0})
     }
+}
+// Only participating texels must be finite. A zero-weight neighbor is
+// never loaded; use weighted sums instead of b-a to avoid overflow when
+// interpolating between opposite finite extremes.
+fn blend_texels(a:f32,b:f32,t:f32)->Result<f32,Error>{
+    if !a.is_finite()||!b.is_finite(){return Err(Error::Unsupported);}
+    if t==0.0||a==b{return Ok(a);}
+    let value=a*(1.0-t)+b*t;
+    if !value.is_finite(){return Err(Error::Unsupported);}
+    Ok(value)
 }
 impl IoProgram{
     pub fn lanes(&self)->Option<[u8;4]>{self.outputs.iter().all(|&i|i<4).then_some(self.outputs)}
@@ -569,6 +616,48 @@ mod io_tests{
         assert!(TextureView::new(2,2,&texels).is_err());
         texels[5][0]=f32::NAN;
         assert_eq!(p.run_with_texture([1.0;4],TextureView::new(2,3,&texels).unwrap()),Err(Error::Unsupported));
+    }
+    #[test]fn point_and_linear_clamp_have_exact_texel_center_oracles(){
+        use TextureFilter::{Point,Linear};
+        let pixels=[[0.0,0.0,0.0,1.0],[1.0,0.0,0.0,1.0],[0.0,1.0,0.0,1.0],[1.0,1.0,1.0,1.0]];
+        let t=TextureView::new(2,2,&pixels).unwrap();
+        for (u,v,i) in [(0.25,0.25,0),(0.75,0.25,1),(0.25,0.75,2),(0.75,0.75,3)]{
+            assert_eq!(t.sample_clamp(u,v,Point),Ok(pixels[i]));
+            assert_eq!(t.sample_clamp(u,v,Linear),Ok(pixels[i]));
+        }
+        assert_eq!(t.sample_clamp(0.5,0.5,Point),Ok(pixels[3]));
+        assert_eq!(t.sample_clamp(0.5,0.5,Linear),Ok([0.5,0.5,0.25,1.0]));
+        assert_eq!(t.sample_clamp(0.5,0.25,Linear),Ok([0.5,0.0,0.0,1.0]));
+        assert_eq!(t.sample_clamp(-f32::MAX,f32::MAX,Linear),Ok(pixels[2]));
+        assert_eq!(t.sample_clamp(1.0,1.0,Point),Ok(pixels[3]));
+        assert_eq!(t.sample_clamp(f32::NAN,0.0,Point),Err(Error::Unsupported));
+        assert_eq!(t.sample_clamp(0.0,f32::INFINITY,Linear),Err(Error::Unsupported));
+    }
+    #[test]fn filtering_unorm_non_square_and_degenerate_images(){
+        use TextureFilter::{Point,Linear};
+        let bytes=[0,0,0,255,255,0,0,255,0,255,0,255,255,255,255,255,0,0,255,255,255,0,255,255];
+        let t=TextureView::rgba8(2,3,&bytes).unwrap();
+        assert_eq!(t.sample_clamp(0.75,5.0/6.0,Point),Ok([1.0,0.0,1.0,1.0]));
+        assert_eq!(t.sample_clamp(0.5,0.5,Linear),Ok([0.5,1.0,0.5,1.0]));
+        assert_eq!(t.sample_clamp(0.5,1.0,Linear),Ok([0.5,0.0,1.0,1.0]));
+        assert!(TextureView::rgba8(2,3,&bytes[..23]).is_err());
+        let one=TextureView::rgba8(1,1,&[64,128,255,0]).unwrap();
+        for filter in [Point,Linear]{
+            assert_eq!(one.sample_clamp(0.3,0.9,filter),Ok([64.0/255.0,128.0/255.0,1.0,0.0]));
+        }
+        let row=[[0.0;4],[1.0;4]];
+        assert_eq!(TextureView::new(1,2,&row).unwrap().sample_clamp(0.8,0.5,Linear),Ok([0.5;4]));
+    }
+    #[test]fn filtering_rejects_only_participating_nonfinite_values(){
+        use TextureFilter::{Point,Linear};
+        let texels=[[1.0;4],[f32::NAN;4]];
+        let t=TextureView::new(2,1,&texels).unwrap();
+        assert_eq!(t.sample_clamp(0.25,0.5,Linear),Ok([1.0;4]));
+        assert_eq!(t.sample_clamp(0.5,0.5,Linear),Err(Error::Unsupported));
+        assert_eq!(t.sample_clamp(0.75,0.5,Point),Err(Error::Unsupported));
+        let extremes=[[f32::MAX;4],[-f32::MAX;4]];
+        let t=TextureView::new(2,1,&extremes).unwrap();
+        assert_eq!(t.sample_clamp(0.5,0.5,Linear),Ok([0.0;4]));
     }
     #[test]fn cbv_values_are_explicit_bounded_and_finite(){
         let mut ops=[FloatOp::Constant(0);32];
