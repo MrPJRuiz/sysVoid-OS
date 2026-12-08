@@ -405,3 +405,8 @@ Added a separate opt-in virtio-3d-capset-self-test feature. It parses the modern
 ### Static addressing and format draw qualification
 
 The opt-in SRV view now accepts the already supported underlying RGBA8, BGRA8, RG8 and R8 resource formats with exact byte lengths, and transitions to PIXEL_SHADER_RESOURCE enforce supported texture formats. The transactional draw path selects the corresponding zero-copy format decoder. The genuine DXC hosted gate additionally compiles immutable point WRAP/MIRROR/BORDER signatures and draws every pixel; the existing unsampled T.Load fixture runs against all four formats, checking channel swizzle and default missing channel values. Native PE variants and mixed static border color rendering still need independent tests. New changes remain unverified.
+
+
+### Explicit DXIL SampleLevel mip-chain evaluator
+
+The separate offline compiler mode now resolves a scalar float LOD operand (including a shader input) into a bounded SampleMip operation. The explicit mip chain chooses or interpolates levels using the caller's point/all-linear sampler; a mip-enabled program cannot run against the old single-level resource path. Native PSO creation deliberately still rejects nonzero/dynamic LOD until resource allocation and subresource copy/state semantics are implemented. Genuine DXC tests compare point and trilinear results on a two-level texture and require the previous native-compatible path to refuse dynamic LOD. Not yet verified.
