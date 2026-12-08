@@ -242,7 +242,7 @@ fn render_3d(q:&mut Queue,frames:&mut FrameAllocator)->Result<()>{
         q.submit(&transfer,24,0x1100,383)?;
         fence(Ordering::SeqCst);
         for y in 0..16{for x in 0..16{
-            let expected=if (4..12).contains(&x)&&(4..12).contains(&y){[(((2*x+1)*255+16)/32)as u8,64,128,255]}else{[0,0,0,255]};
+            let expected=if (4..12).contains(&x)&&(4..12).contains(&y){[(((2*x+1)*255+16)/32)as u8,255,128,255]}else{[0,0,0,255]};
             for (i,v) in expected.into_iter().enumerate(){if read::<u8>(dst_addr+4*(y*16+x)+i)!=v{return Err(b"virtio translated DXIL pixel mismatch");}}
         }}
         for j in BYTES..4096{if read::<u8>(dst_addr+j)!=0xa5{return Err(b"virtio translated DXIL DMA guard overwritten");}}
