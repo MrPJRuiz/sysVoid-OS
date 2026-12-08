@@ -345,6 +345,15 @@ fn kernel_main(
             serial::write(b"sysVoid: DXIL CBV draw qualification failed\r\n");halt();
         }
         serial::write(b"sysVoid: DXIL CBV rendering and transaction rollback verified\r\n");
+        #[cfg(feature="dxil-pe-self-test")]
+        {
+            let srv=include_bytes!(env!("SYSVOID_DXIL_SRV11_FIXTURE"));
+            let pixel=include_bytes!(env!("SYSVOID_DXIL_SRV_PIXEL_FIXTURE"));
+            if !win32_d3d12_objects::dxil_srv_draw_qualification(vs,pixel,srv)||!kernel_stack::verify(){
+                serial::write(b"sysVoid: DXIL SRV draw qualification failed\r\n");halt();
+            }
+            serial::write(b"sysVoid: DXIL SRV rendering and transaction rollback verified\r\n");
+        }
         if !win32_d3d12_objects::dxil_cbv_qualification(cbv10,cbv11)||!kernel_stack::verify(){
             serial::write(b"sysVoid: serialized DXIL root CBV qualification failed\r\n");halt();
         }
