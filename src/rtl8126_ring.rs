@@ -1,6 +1,6 @@
 //! Offline RTL8126-family legacy descriptor planning.
 //! These are ordinary bytes, not live DMA mappings. No registers are accessed.
-#[path="net_dma.rs"] mod dma;
+#[path="net_dma.rs"] pub mod dma;
 use dma::{Access,Domain,State};
 const OWN:u32=1<<31;
 const END:u32=1<<30;
@@ -40,6 +40,7 @@ impl Layout{
             domain.covers(self.tx_buffers.base,self.tx_buffers.size,Access::Read)&&
             domain.covers(self.rx_buffers.base,self.rx_buffers.size,Access::Write)
     }
+    pub fn ring_bases(&self)->(u64,u64){(self.tx.base,self.rx.base)}
     fn address(&self,rx:bool,index:usize)->Result<u64,Error>{
         if index>=COUNT{return Err(Error::Index)}
         let region=if rx{self.rx_buffers}else{self.tx_buffers};
