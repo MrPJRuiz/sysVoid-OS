@@ -182,3 +182,12 @@ using independently validated SYN/SYN-ACK/ACK, a fixed test peer and fixed
 sequence numbers. This is not a production TCP transport or TLS service.
 The TCP exchange requires a new CI pass. Native Realtek activation and
 physical machine tests remain mandatory before claiming working networking.
+
+The next fixture extends TCP active-open with one bounded outstanding data
+segment, a validated reply and final ACK. It has no general TCP stream,
+retransmission, graceful close or TLS and uses fixed test-only parameters.
+Realtek silicon detection now distinguishes XID 0x649 and 0x64a using the
+0x7cf mask documented by Linux r8169, reports the corresponding firmware
+asset name and refuses unknown revisions. Firmware is not bundled or loaded;
+PHY initialization and verified DMA/MMIO admission remain outstanding.
+Reference: https://linux.googlesource.com/linux/kernel/git/torvalds/linux.git/%2B/f35e3b5784221654f9cdbd6222275a7fa203f6c3/drivers/net/ethernet/realtek/r8169_main.c
