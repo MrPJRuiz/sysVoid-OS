@@ -81,8 +81,9 @@ fn run()->Result<(),String>{
     let binding=first=="--dxil-binding";
     let io=first=="--dxil-io";
     let eval_cbv=first=="--dxil-eval-cbv";
+    let mip_mode=if first=="--dxil-eval-mip-point"{Some(shader_module_values::TextureFilter::Point)}else if first=="--dxil-eval-mip-linear"{Some(shader_module_values::TextureFilter::Linear)}else{None};
     let sampled=if first=="--dxil-eval-point"{Some(shader_module_values::TextureFilter::Point)}else if first=="--dxil-eval-linear"{Some(shader_module_values::TextureFilter::Linear)}else{None};
-    let eval_texture=first=="--dxil-eval-texture"||sampled.is_some();
+    let eval_texture=first=="--dxil-eval-texture"||sampled.is_some()||mip_mode.is_some();
     let eval_io=first=="--dxil-eval-io"||eval_cbv||eval_texture;
     let raw=first=="--bitcode";
     let records=first=="--records";
@@ -173,6 +174,18 @@ fn run()->Result<(),String>{
             let sig=shader_signature::StageSignatures::inspect(&container).map_err(|e|format!("signature: {e:?}"))?;
             sig.simple_float4().map_err(|e|format!("restricted signature: {e:?}"))?;
             if sig.input.elements().len()!=1||sig.input.elements()[0].register!=0{return Err("one register-zero float4 input required".into());}
+            if let Some(filter)=mip_mode{
+                // Fixed two-level 2x3 / 1x1 RGBA8 chain, explicit bytes.
+                if raw_inputs.len()!=32{return Err("four float32 inputs and 28 mip texture bytes required".into());}
+                let mut input=[0.0f32;4];let mut texels=[0u8;28];
+                for (out,arg) in input.iter_mut().zip(&raw_inputs[..4]){*out=arg.to_str().ok_or("non-UTF8 mip input")?.parse().map_err(|_|"invalid mip f32")?;}
+                for (out,arg) in texels.iter_mut().zip(&raw_inputs[4..]){*out=arg.to_str().ok_or("non-UTF8 mip byte")?.parse().map_err(|_|"invalid mip byte")?;}
+                let p=shader_module_values::compile_stage_mipped(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("DXIL mip body: {e:?}"))?;
+                let chain=shader_module_values::TextureMipChain::new(2,3,2,shader_module_values::TextureFormat::Rgba8,&texels).map_err(|e|format!("DXIL mip chain: {e:?}"))?;
+                let [a,b,c,d]=p.run_with_mip_sampler(input,chain,shader_module_values::TextureSampler::clamp(filter)).map_err(|e|format!("DXIL mip evaluation: {e:?}"))?;
+                println!("result={a},{b},{c},{d}");
+                return Ok(());
+            }
             if eval_texture{
                 // Fixed 2x3 explicit test image, no implicit file or resource access.
                 if raw_inputs.len()!=28{return Err("28 float32 input and texture components required".into());}
