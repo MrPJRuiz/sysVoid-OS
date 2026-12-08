@@ -14,11 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Offline diagnostic bridge tests
-        run: python3 scripts/check_sysvoid_chat.py
+        run: |
+          python3 scripts/check_sysvoid_chat.py
+          python3 scripts/check_sysvoid_lab.py
       - name: Host prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl pkg-config mtools xorriso
+          sudo apt-get install -y build-essential curl pkg-config mtools xorriso qemu-system-x86 ovmf
           if ! command -v uv >/dev/null; then
             python3 -m pip install --user uv
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -36,14 +38,19 @@ jobs:
         shell: bash
         run: |
           source .test-tools/env.sh
-          SYSVOID_DEBUG_REPORT="$PWD/target/diagnostics.json" uv run --no-project python scripts/smoke_boot.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU" --iso target/sysVoid-OS-preview-x86_64.iso --iso-usb
+          # The extracted Debian QEMU lacks a compatible libjpeg on Ubuntu.
+          # Explicitly qualify with distro QEMU/OVMF instead, and record versions.
+          /usr/bin/qemu-system-x86_64 --version | tee target/qemu-version.txt
+          dpkg-query -W ovmf >> target/qemu-version.txt
+          SYSVOID_DEBUG_REPORT="$PWD/target/diagnostics.json" uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --iso target/sysVoid-OS-preview-x86_64.iso --iso-usb
       - name: Publish tested ISO
         shell: bash
         run: |
           mkdir -p usb-preview
           cp target/sysVoid-OS-preview-x86_64.iso usb-preview/
           cp docs/physical-usb-preview.md usb-preview/README.md
-          cp scripts/sysvoid_chat.py usb-preview/
+          cp scripts/sysvoid_chat.py scripts/sysvoid_lab.py usb-preview/
+          cp target/qemu-version.txt usb-preview/
           cp target/diagnostics.json usb-preview/qemu-diagnostics.json
           git rev-parse HEAD > usb-preview/SOURCE.txt
           cd usb-preview
