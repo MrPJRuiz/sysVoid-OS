@@ -156,21 +156,21 @@ mod win32_gdi32;
 mod win32_dxgi;
 #[cfg(all(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"),not(feature="exception-self-test")))]
 mod win32_d3d12_objects;
-#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_container;
-#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_signature;
-#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_bitstream;
-#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"))]
+#[cfg(any(feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_types;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_arithmetic;
 #[cfg(feature="win32-d3d12-object-self-test")]
 mod shader_stage;
-#[cfg(feature="dxil-stage-self-test")]
+#[cfg(any(feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_metadata;
-#[cfg(feature="dxil-stage-self-test")]
+#[cfg(any(feature="dxil-stage-self-test",feature="virtio-dxil-draw-self-test"))]
 mod shader_module_values;
 #[cfg(all(any(feature = "win32-render-self-test",feature="win32-d3d12-object-self-test",feature="dxil-stage-self-test"), not(feature = "exception-self-test")))]
 mod software_gpu;
