@@ -208,6 +208,13 @@ use uefi::{Status, SystemTable};
 #[unsafe(no_mangle)]
 extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> Status {
     serial::init();
+    serial::write(b"SVDBG1 boot=begin\r\n");
+    serial::write(concat!("SVDBG1 version=", env!("CARGO_PKG_VERSION"), "\r\n").as_bytes());
+    if let Some(build) = option_env!("SYSVOID_BUILD_SHA") {
+        if build.len() == 40 && build.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            serial::write(b"SVDBG1 build="); serial::write(build.as_bytes()); serial::write(b"\r\n");
+        }
+    }
     serial::write(b"sysVoid: x86-64 UEFI loader\r\n");
 
     // UEFI provides a valid system table and image handle at entry.
@@ -239,6 +246,7 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
         }
         Err(error) => {
             serial::write(b"sysVoid: firmware handoff failed\r\n");
+    serial::write(b"SVDBG1 boot=handoff-failed\r\n");
             error
         }
     }
@@ -292,6 +300,7 @@ fn kernel_main(
     // External interrupts stay disabled during bootstrap.
     unsafe { asm!("cli", options(nomem, nostack)) };
     serial::write(b"sysVoid: kernel entered after ExitBootServices\r\n");
+    serial::write(b"SVDBG1 kernel=entered\r\n");
     exceptions::install();
     serial::write(b"sysVoid: CPU exception table installed\r\n");
     let reserved_display = framebuffer
@@ -307,13 +316,16 @@ fn kernel_main(
         halt();
     }
     serial::write(b"sysVoid: verified 4096-byte physical frame\r\n");
+    serial::write(b"SVDBG1 memory=verified\r\n");
     #[cfg(feature = "pe-self-test")]
     pe_boot::verify();
     if let Some(ref framebuffer) = framebuffer {
         framebuffer.paint();
         serial::write(b"sysVoid: painted GOP framebuffer\r\n");
+    serial::write(b"SVDBG1 display=gop\r\n");
     } else {
         serial::write(b"sysVoid: no supported GOP framebuffer at 1920x1080 or higher\r\n");
+    serial::write(b"SVDBG1 display=unavailable\r\n");
     }
     #[cfg(all(
         feature = "nvme-self-test",
@@ -328,6 +340,7 @@ fn kernel_main(
         halt();
     }
     serial::write(b"sysVoid: owned kernel stack and boundary canary verified\r\n");
+    serial::write(b"SVDBG1 stack=verified\r\n");
     #[cfg(all(feature="dxil-stage-self-test",not(feature="exception-self-test")))]
     {
         let vs=include_bytes!(env!("SYSVOID_DXIL_VERTEX_FIXTURE"));
@@ -345,8 +358,10 @@ fn kernel_main(
     let timer_verified = timer::verify_interrupts();
     if timer_verified {
         serial::write(b"sysVoid: verified three local APIC timer interrupts\r\n");
+    serial::write(b"SVDBG1 timer=verified\r\n");
     } else {
         serial::write(b"sysVoid: local APIC timer probe unavailable\r\n");
+    serial::write(b"SVDBG1 timer=unavailable\r\n");
     }
     #[cfg(all(feature="virtio-texture-self-test",not(feature="exception-self-test")))]
     let mut texture_frame=[[0u32;1024];3];
@@ -444,6 +459,7 @@ fn kernel_main(
     #[cfg(not(feature = "exception-self-test"))]
     match executable {
         Ok(image) => {
+            serial::write(b"SVDBG1 userspace=launch\r\n");
             #[cfg(feature = "file-syscall-self-test")]
             {
                 #[cfg(feature = "usb-input-self-test")]
@@ -480,6 +496,7 @@ fn kernel_main(
         }
         Err(error) => {
             use boot_file::ReadError;
+            serial::write(b"SVDBG1 userspace=unavailable\r\n");
             serial::write(b"sysVoid: could not read boot executable");
             match error {
                 ReadError::NoBootVolume => serial::write(b" (boot volume unavailable)"),
@@ -499,6 +516,7 @@ fn kernel_main(
 #[panic_handler]
 fn panic(_: &PanicInfo<'_>) -> ! {
     serial::write(b"sysVoid: panic\r\n");
+    serial::write(b"SVDBG1 panic=observed\r\n");
     halt()
 }
 
