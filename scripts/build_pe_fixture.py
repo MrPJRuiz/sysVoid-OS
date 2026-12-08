@@ -157,7 +157,7 @@ def main():
                    "SYSVOID_DXIL_CBV11_FIXTURE", "SYSVOID_DXIL_SRV_PIXEL_FIXTURE",
                    "SYSVOID_DXIL_SRV10_FIXTURE", "SYSVOID_DXIL_SRV11_FIXTURE",
                    "SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE", "SYSVOID_DXIL_POINT10_FIXTURE",
-                   "SYSVOID_DXIL_LINEAR11_FIXTURE", "SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE")
+                   "SYSVOID_DXIL_LINEAR11_FIXTURE", "SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE", "SYSVOID_DXIL_MIP_PIXEL_FIXTURE")
     shader_paths = [os.environ.get(key) for key in shader_keys]
     if any(shader_paths):
         if not all(shader_paths):
@@ -166,9 +166,9 @@ def main():
             path = Path(shader)
             if not path.is_absolute() or not path.is_file() or not 1 <= path.stat().st_size <= 8192:
                 raise ValueError("absolute bounded DXIL fixture path required")
-        # Compile the same original source in five modes. Each executable contains
+        # Compile the same original source in six modes. Each executable contains
         # only its own shader/root blobs, preserving the native image limit.
-        for name, mode in (("d3ddxil", "0"), ("d3dcbv", "1"), ("d3dsrv", "2"), ("d3dsampled", "3"), ("d3ddynamic", "4")):
+        for name, mode in (("d3ddxil", "0"), ("d3dcbv", "1"), ("d3dsrv", "2"), ("d3dsampled", "3"), ("d3ddynamic", "4"), ("d3dmip", "5")):
             env = dict(os.environ, SYSVOID_DXIL_CBV_MODE=mode)
             if mode == "1":
                 env.update(SYSVOID_DXIL_PIXEL_FIXTURE=env["SYSVOID_DXIL_CBV_PIXEL_FIXTURE"],
@@ -182,8 +182,8 @@ def main():
                 env.update(SYSVOID_DXIL_PIXEL_FIXTURE=env["SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE"],
                            SYSVOID_DXIL_ROOT10_FIXTURE=env["SYSVOID_DXIL_POINT10_FIXTURE"],
                            SYSVOID_DXIL_ROOT11_FIXTURE=env["SYSVOID_DXIL_LINEAR11_FIXTURE"])
-            if mode == "4":
-                env.update(SYSVOID_DXIL_PIXEL_FIXTURE=env["SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE"],
+            if mode in ("4", "5"):
+                env.update(SYSVOID_DXIL_PIXEL_FIXTURE=env["SYSVOID_DXIL_MIP_PIXEL_FIXTURE" if mode == "5" else "SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE"],
                            SYSVOID_DXIL_ROOT10_FIXTURE=env["SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE"],
                            SYSVOID_DXIL_ROOT11_FIXTURE=env["SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE"])
             obj=win32/f'{name}.obj'
