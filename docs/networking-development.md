@@ -153,3 +153,12 @@ a Realtek driver. The feature is never included in the offline USB artifact.
 The CI command uses isolated QEMU user networking with restrict=on; test
 results remain unverified until the new gate succeeds. No physical DMA, PHY,
 firewall, socket or TLS implementation is claimed.
+
+Run 48073828250 completed a native TX descriptor but did not receive an RA.
+The QEMU e1000 model defers receive queue delivery after RCTL writes (see
+https://git.zx2c4.com/qemu/commit/hw/net/e1000.c?id=157628d067072118b15569661f0adf9141c34383).
+The next fixture uses a localhost-only socket backend and an independently
+checked RS/RA peer with a documentation prefix, rather than SLIRP. It also
+extends bounded RX polling to accommodate device emulation. The host validates
+the solicitation checksum and headers before replying; no internet or host LAN
+connection is made. Native test remains pending until CI passes both sides.
