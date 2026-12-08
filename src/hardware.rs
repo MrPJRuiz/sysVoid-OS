@@ -21,6 +21,8 @@ struct PciIo {
     after_config: [usize; 6],
     get_location:
         extern "efiapi" fn(*mut Self, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
+    attributes: usize,
+    get_bar_attributes: extern "efiapi" fn(*mut Self,u8,*mut u64,*mut *mut c_void)->Status,
 }
 
 #[derive(Default)]
@@ -54,14 +56,14 @@ pub unsafe fn report(services: *const BootServices) -> Inventory {
     for index in 0..count {
         let handle = unsafe { handles.add(index).read() };
         if let Some(interface) = unsafe { uefi::protocol_on_handle(services, handle, &PCI_IO) } {
-            unsafe { report_controller(interface.cast(), &mut inventory) };
+            unsafe { report_controller(services,interface.cast(), &mut inventory) };
         }else{inventory.graphics.mark_incomplete();}
     }
     unsafe { ((*services).free_pool)(handles.cast()) };
     inventory
 }
 
-unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
+unsafe fn report_controller(services:*const BootServices,pci: *mut PciIo, _inventory: &mut Inventory) {
     // Three 32-bit reads cover vendor/device IDs and the PCI class fields.
     let mut config = [0_u32; 3];
     let status =
@@ -80,7 +82,10 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
                 if matches!(adapter.family(),Family::Nvidia|Family::Amd|Family::Intel){
                     let mut raw=[0u8;256];
                     let readable=unsafe{((*pci).read_config)(pci,0,0,raw.len(),raw.as_mut_ptr().cast())}==0;
-                    if let Some(a)=readable.then(||adapter.with_resources(&raw)).flatten(){_inventory.graphics.record(a);}
+                    if let Some(mut a)=readable.then(||adapter.with_resources(&raw)).flatten(){
+                        if let Some(r)=a.resources.as_mut(){unsafe{capture_apertures(services,pci,r)};}
+                        _inventory.graphics.record(a);
+                    }
                     else{_inventory.graphics.record(adapter);_inventory.graphics.mark_incomplete();}
                 }else{_inventory.graphics.record(adapter);}
             }else{_inventory.graphics.mark_incomplete();}
@@ -148,6 +153,25 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
     serial::write(b"\r\n");
 }
 
+// Firmware owns the returned allocation; free it on every successful
+// call. No config writes or hardware mapping are performed here.
+unsafe fn capture_apertures(services:*const BootServices,pci:*mut PciIo,r:&mut crate::graphics_inventory::Resources){
+    use crate::graphics_inventory::Bar;
+    for index in 0..6{
+        if !matches!(r.bars[index],Bar::Memory{base,..} if base!=0){continue;}
+        let mut ptr:*mut c_void=null_mut();
+        let status=unsafe{((*pci).get_bar_attributes)(pci,index as u8,null_mut(),&mut ptr)};
+        if status!=0||ptr.is_null(){continue;}
+        // UEFI guarantees a complete ACPI resource list on success.
+        // Only read the fixed-size QWORD descriptor and following End Tag.
+        let head=unsafe{core::slice::from_raw_parts(ptr.cast::<u8>(),3)};
+        if head==[0x8a,43,0]{
+            let descriptor=unsafe{core::slice::from_raw_parts(ptr.cast::<u8>(),48)};
+            let _=r.record_aperture(index,descriptor);
+        }
+        unsafe{((*services).free_pool)(ptr)};
+    }
+}
 #[cfg(feature = "nvme-self-test")]
 unsafe fn prepare_qemu_nvme(pci: *mut PciIo, command: u16) -> Option<usize> {
     let mut bars = [0_u32; 2];
