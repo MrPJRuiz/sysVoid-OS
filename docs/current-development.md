@@ -370,3 +370,8 @@ Filtered Windows executable qualification passed all 12 real DXC/native steps an
 ## Dynamic sampler draw capture (development branch)
 
 Public sampler API qualification passed 12/12 DXC and 66/66 PE steps. New code enables the two-table root for opt-in PSO creation and binds parameter 1 to a shader-visible sampler descriptor. Draw commands capture the immutable descriptor revision; preflight refuses missing, overwritten or released samplers, and rendering resolves the captured filter on a copy of the PSO rather than mutating shared state. Real DXC hosted tests exercise both point and bilinear filtering, all pixels and rollback, missing sampler binding, descriptor rewrite and heap release. Root changes and command reset clear table binding. Native PE dynamic sampler draw qualification and new hosted verification remain pending; no hardware acceleration or general D3D12 conformance claim. Main unchanged.
+
+
+## Native dynamic sampler Windows clients (development branch)
+
+The previous dynamic root table parser passed full hosted PE and real DXC qualification. The dynamic sampler draw branch is now staging. This batch adds a fifth original Windows executable mode using the same real DXC shader and dynamic root signature for two isolated processes. Both allocate an independent sampler heap, query the increment, write and bind the second descriptor via public COM, bind both heaps, and verify every pixel and padding for distinct point/linear filters. The additional heap is released after synchronous draw/reset. Native supervisor tests also require sampler lifetime/rollback qualification. New tests are not yet run; no hardware acceleration or general application compatibility claim. Main unchanged.
