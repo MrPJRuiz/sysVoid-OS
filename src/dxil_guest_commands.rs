@@ -102,11 +102,13 @@ impl SamplerDesc{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct SamplerEntry{desc:SamplerDesc,revision:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-struct SamplerCapture{heap:u64,slot:usize,entry:SamplerEntry}
-pub(super) struct SamplerHeap{generation:u64,count:usize,revision:u64,entries:[Option<SamplerEntry>;8],bound:bool}
+pub(super) struct SamplerCapture{heap:u64,slot:usize,entry:SamplerEntry}
+impl SamplerCapture{pub(super) fn filter(self)->TextureFilter{self.entry.desc.filter}}
+pub(super) struct SamplerHeap{generation:u64,count:usize,revision:u64,entries:[Option<SamplerEntry>;8],bound:bool,table:Option<SamplerCapture>}
 impl SamplerHeap{
-    pub(super) const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8],bound:false};
-    pub(super) fn clear_binding(&mut self){self.bound=false;}
+    pub(super) const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8],bound:false,table:None};
+    pub(super) fn clear_binding(&mut self){self.bound=false;self.clear_table();}
+    pub(super) fn clear_table(&mut self){self.table=None;}
     fn create(&mut self,count:usize)->bool{
         if self.count!=0||!(1..=8).contains(&count){return false;}
         let Some(generation)=self.generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return false;};
@@ -223,9 +225,14 @@ impl Objects{
         self.srv_heap.bound=srv;self.sampler_heap.bound=sampler;OK
     }
     pub(super) fn bind_srv_table(&mut self,index:u64,handle:u64)->u64{
+        if index==1{
+            if !self.recordable()||!self.sampler_heap.bound||self.refs[8]==0||self.binding.generation!=self.root_generation||self.root.is_none_or(|r|r.count!=2||r.kinds!=[3,6,0,0]){return self.bind_error();}
+            let Some(capture)=self.sampler_heap.capture(handle)else{return self.bind_error();};
+            self.sampler_heap.table=Some(capture);return OK;
+        }
         if !self.recordable()||index!=0||!self.srv_heap.bound||self.refs[8]==0||
             self.binding.generation!=self.root_generation||
-            self.root.is_none_or(|r|r.count!=1||!matches!(r.kinds,[3,0,0,0]|[4,0,0,0]|[5,0,0,0])){return self.bind_error();}
+            self.root.is_none_or(|r|!((r.count==1&&matches!(r.kinds,[3,0,0,0]|[4,0,0,0]|[5,0,0,0]))||(r.count==2&&r.kinds==[3,6,0,0]))){return self.bind_error();}
         let Some(slot)=self.srv_heap.slot(handle,true)else{return self.bind_error();};
         let Some(entry)=self.srv_heap.entries[slot]else{return self.bind_error();};
         if !self.srv_texture_valid(entry.resource){return self.bind_error();}
@@ -245,7 +252,7 @@ impl Objects{
     }
     fn capture_srv(&self,handle:u64,target:Resource)->Option<SrvCapture>{
         if self.removed||!self.current(target)||self.refs[8]==0||
-            self.root.is_none_or(|r|r.count!=1||!matches!(r.kinds,[3,0,0,0]|[4,0,0,0]|[5,0,0,0])){return None;}
+            self.root.is_none_or(|r|!((r.count==1&&matches!(r.kinds,[3,0,0,0]|[4,0,0,0]|[5,0,0,0]))||(r.count==2&&r.kinds==[3,6,0,0]))){return None;}
         let slot=self.srv_heap.slot(handle,true)?;
         let entry=self.srv_heap.entries[slot]?;
         if entry.resource.slot==target.slot||!self.srv_texture_valid(entry.resource){return None;}
@@ -269,7 +276,8 @@ impl Objects{
             else if crate::shader_container::single_srv_root_table(bytes).is_some(){RootLayout{count:1,kinds:[3,0,0,0]}}
             else if let Some((_,filter))=crate::shader_container::single_srv_static_sampler(bytes){
                 RootLayout{count:1,kinds:[match filter{crate::shader_container::StaticFilter::Point=>4,crate::shader_container::StaticFilter::Linear=>5},0,0,0]}
-            }else{return NOT_IMPL;};
+            }else if crate::shader_container::srv_dynamic_sampler_tables(bytes).is_some(){RootLayout{count:2,kinds:[3,6,0,0]}}
+            else{return NOT_IMPL;};
         let Some(g)=self.root_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,8,iid,out);
         if status==OK{self.root=Some(layout);self.root_generation=g;}
@@ -292,6 +300,10 @@ impl Objects{
         let Some(p)=self.dxil_pipeline.as_ref()else{return false;};
         p.needs_texture()==srv.is_some()&&srv.is_none_or(|s|self.srv_capture_valid(s,target))
     }
+    pub(super) fn dxil_sampler_valid(&self,sampler:Option<SamplerCapture>)->bool{
+        let Some(p)=self.dxil_pipeline.as_ref()else{return false;};
+        p.needs_dynamic_sampler()==sampler.is_some()&&sampler.is_none_or(|s|self.sampler_heap.valid(s))
+    }
     pub(super) fn record_dxil_bound_draw(&mut self,args:[u64;4])->u64{
         let (Some(target),Some(view))=(self.target,self.dxil_vertex_view)else{return self.bind_error();};
         if !self.recordable()||self.topology!=4||args!=[3,1,0,0]||self.depth_bound.is_some()||
@@ -308,11 +320,16 @@ impl Objects{
             if !self.srv_heap.bound{return self.bind_error();}self.srv_heap.table
         }else{None};
         if !self.dxil_srv_valid(srv,target){return self.bind_error();}
-        self.record(Work::DxilBuffer{target,pipeline:self.pipeline_bound,view,cbv,srv,viewport:self.viewport,scissor:self.scissor})
+        let sampler=if self.dxil_pipeline.as_ref().is_some_and(|p|p.needs_dynamic_sampler()){
+            if !self.sampler_heap.bound{return self.bind_error();}self.sampler_heap.table
+        }else{None};
+        if !self.dxil_sampler_valid(sampler){return self.bind_error();}
+        self.record(Work::DxilBuffer{target,pipeline:self.pipeline_bound,view,cbv,srv,sampler,viewport:self.viewport,scissor:self.scissor})
     }
     pub(super) fn dxil_draw_valid(&self,target:Resource,pipeline:u64)->bool{
         if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.dxil_pipeline.is_none()||!self.current(target){return false;}
         if self.pipeline_root!=0&&(self.refs[8]==0||self.root_generation!=self.pipeline_root||self.root.is_none_or(|r|if self.dxil_pipeline.as_ref().is_some_and(|p|p.needs_cbv()){r.count!=1||r.kinds!=[1,0,0,0]}else if let Some(p)=self.dxil_pipeline.as_ref().filter(|p|p.needs_texture()){
+            if p.needs_dynamic_sampler(){return r.count!=2||r.kinds!=[3,6,0,0];}
             let kind=match p.sampler_filter(){None=>3,Some(crate::shader_module_values::TextureFilter::Point)=>4,Some(crate::shader_module_values::TextureFilter::Linear)=>5};
             r.count!=1||r.kinds!=[kind,0,0,0]
         }else{r.count!=0})){return false;}
@@ -342,7 +359,7 @@ impl Objects{
         if !mem.copy_in(descriptor,&mut raw){return POINTER;}
         let w=|i:usize|u32::from_le_bytes(raw[i..i+4].try_into().unwrap());
         let q=|i:usize|u64::from_le_bytes(raw[i..i+8].try_into().unwrap());
-        if self.live(q(0))!=Some(8)||self.root.is_none_or(|r|!(r.count==0||r.count==1&&matches!(r.kinds,[1,0,0,0]|[3,0,0,0]|[4,0,0,0]|[5,0,0,0]))){return INVALID;}
+        if self.live(q(0))!=Some(8)||self.root.is_none_or(|r|!(r.count==0||r.count==1&&matches!(r.kinds,[1,0,0,0]|[3,0,0,0]|[4,0,0,0]|[5,0,0,0])||r.count==2&&r.kinds==[3,6,0,0])){return INVALID;}
         if [40,48,56,64,72,80,88,104,632,640].into_iter().any(|i|q(i)!=0)||
             [96,112,116,120,124,128,132,464,468,472,480,484,488,492,496,508,568,612,620,624,648].into_iter().any(|i|w(i)!=0)||
             w(448)!=u32::MAX||w(452)!=3||w(456)!=1||w(460)>1||w(476)!=1||
@@ -371,8 +388,8 @@ impl Objects{
             if !input.name.eq_ignore_ascii_case("POSITION")||input.index!=0||input.system!=0||
                 input.component!=3||input.mask!=15||input.register!=0{return INVALID;}
         }
-        let resource=if root!=0{self.root.map_or(0,|r|r.kinds[0])}else{0};
-        let Ok(program)=(match resource{1=>Pipeline::compile_cbv(v,p),3=>Pipeline::compile_texture(v,p),4=>Pipeline::compile_sampled(v,p,crate::shader_module_values::TextureFilter::Point),5=>Pipeline::compile_sampled(v,p,crate::shader_module_values::TextureFilter::Linear),_=>Pipeline::compile(v,p)})else{return INVALID;};
+        let resource=if root!=0{self.root.map_or(0,|r|if r.count==2&&r.kinds==[3,6,0,0]{6}else{r.kinds[0]})}else{0};
+        let Ok(program)=(match resource{1=>Pipeline::compile_cbv(v,p),3=>Pipeline::compile_texture(v,p),4=>Pipeline::compile_sampled(v,p,crate::shader_module_values::TextureFilter::Point),5=>Pipeline::compile_sampled(v,p,crate::shader_module_values::TextureFilter::Linear),6=>Pipeline::compile_dynamic_sampled(v,p),_=>Pipeline::compile(v,p)})else{return INVALID;};
         let Some(g)=self.pipeline_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,9,iid,out);
         if status==OK{self.dxil_pipeline=Some(program);self.pipeline_generation=g;self.pipeline_root=root;}
@@ -496,14 +513,14 @@ fn failure_case(vs:&[u8],ps:&[u8])->bool{
 }
 fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8],root:&[u8])->bool{
     if !m.descriptor(vs,ps){return false;}
-    if empty_root(root).is_none()&&single_cbv_root(root).is_none()&&crate::shader_container::single_srv_root_table(root).is_none()&&crate::shader_container::single_srv_static_sampler(root).is_none(){return false;}
+    if empty_root(root).is_none()&&single_cbv_root(root).is_none()&&crate::shader_container::single_srv_root_table(root).is_none()&&crate::shader_container::single_srv_static_sampler(root).is_none()&&crate::shader_container::srv_dynamic_sampler_tables(root).is_none(){return false;}
     m.0[16..32].copy_from_slice(&ROOT);
     let device=d.address(0);
     m.0[ROOT_BLOB..ROOT_BLOB+root.len()].copy_from_slice(root);
     let args=[device,ROOT_BLOB as u64,root.len() as u64,16,104];
     // All meaningful header fields: reject an unknown version, nonempty
     // parameter/sampler declarations, bad offsets and incompatible flags.
-    for (at,value) in [(44usize,99u32),(48,2),(52,25),(56,2),(60,25),(64,0)]{
+    for (at,value) in [(44usize,99u32),(48,99),(52,25),(56,2),(60,25),(64,0)]{
         let prior:[u8;4]=m.0[ROOT_BLOB+at..ROOT_BLOB+at+4].try_into().unwrap();
         m.0[ROOT_BLOB+at..ROOT_BLOB+at+4].copy_from_slice(&value.to_le_bytes());
         let status=d.call(m,176,args);
@@ -634,7 +651,7 @@ fn srv_heap_case()->bool{
     m.0[ROOT_BLOB..ROOT_BLOB+root.len()].copy_from_slice(&root);
     let device=d.address(0);
     if d.call(&mut m,176,[device,ROOT_BLOB as u64,112,16,OUT as u64])!=OK||
-        d.root.is_none_or(|r|r.count!=1||!matches!(r.kinds,[3,0,0,0]|[4,0,0,0]|[5,0,0,0])){return false;}
+        d.root.is_none_or(|r|!((r.count==1&&matches!(r.kinds,[3,0,0,0]|[4,0,0,0]|[5,0,0,0]))||(r.count==2&&r.kinds==[3,6,0,0]))){return false;}
     // Existing RTV heap coexists with the independent shader heap.
     d.refs[6]=1;d.refs[0]+=1;d.heap_kind=2;d.heap_generation=1;d.descriptors=1;
     let rtv=d.heap_base();
@@ -831,13 +848,18 @@ pub(super) fn cbv_draw_qualification(vs:&[u8],ps:&[u8],root10:&[u8],root11:&[u8]
 // Actual DXC pixel shader plus upload-copy/barrier/draw transaction. The
 // same three resource slots carry RTV, upload vertices/texels and SRV.
 pub(super) fn srv_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{
-    let filter=crate::shader_container::single_srv_static_sampler(root).map(|(_,f)|f);
-    for mode in 0..if filter.is_some(){3}else{4}{
+    if crate::shader_container::srv_dynamic_sampler_tables(root).is_some(){
+        return srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Point),true)&&srv_draw_case(vs,ps,root,Some(crate::shader_container::StaticFilter::Linear),true);
+    }
+    srv_draw_case(vs,ps,root,crate::shader_container::single_srv_static_sampler(root).map(|(_,f)|f),false)
+}
+fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_container::StaticFilter>,dynamic:bool)->bool{
+    for mode in 0..if dynamic{6}else if filter.is_some(){3}else{4}{
         let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
         if !public_create(&mut d,&mut m,vs,ps,root){return false;}
         d.refs[6]=1;d.refs[7]=1;d.refs[12]=1;d.refs[0]+=3;
         d.buffers[1]=Buffer{size:1536,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
-        let width=if mode==3{1}else{2};
+        let width=if mode==3&&!dynamic{1}else{2};
         d.buffers[2]=Buffer{size:usize::from(width)*12,generation:1,texture:true,width,height:3,format:28,rt_allowed:false,..Buffer::EMPTY};
         for slot in 1..3{let Some(span)=d.storage.plan(slot,d.buffers[slot].size)else{return false;};d.storage.install(slot,span);}
         d.heap_kind=2;d.heap_generation=1;d.descriptors=1;
@@ -865,8 +887,25 @@ pub(super) fn srv_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{
         let shader_heap=d.address(13);let cpu=d.srv_heap.base(false).unwrap();let gpu=d.srv_heap.base(true).unwrap();
         if d.call(&mut m,179,[device,d.address(12),0,cpu,0])!=OK{return false;}
         m.put(LIST,shader_heap);
-        if d.call(&mut m,180,[list,1,LIST as u64,0,0])!=OK||d.call(&mut m,181,[list,0,gpu,0,0])!=OK||
-            d.call(&mut m,152,[list,3,1,0,0])!=OK||!unchanged(&d){return false;}
+        let mut sampler_cpu=0;
+        if dynamic{
+            m.0[32..36].copy_from_slice(&1u32.to_le_bytes());
+            if d.call(&mut m,130,[device,32,16,OUT as u64,0])!=OK{return false;}
+            sampler_cpu=d.sampler_heap.base(false).unwrap();let sampler_gpu=d.sampler_heap.base(true).unwrap();
+            let f=if filter==Some(crate::shader_container::StaticFilter::Linear){0x15}else{0};
+            for (i,v) in [f,3u32,3,3,0,1,8,0,0,0,0,0,0].into_iter().enumerate(){m.0[VA+4*i..VA+4*i+4].copy_from_slice(&v.to_le_bytes());}
+            if d.call(&mut m,182,[device,VA as u64,sampler_cpu,0,0])!=OK{return false;}
+            m.put(LIST+8,d.address(14));
+            if d.call(&mut m,180,[list,2,LIST as u64,0,0])!=OK||d.call(&mut m,181,[list,0,gpu,0,0])!=OK{return false;}
+            if mode==5{
+                if d.call(&mut m,152,[list,3,1,0,0])!=INVALID||!unchanged(&d){return false;}
+                continue;
+            }
+            if d.call(&mut m,181,[list,1,sampler_gpu,0,0])!=OK{return false;}
+        }else if d.call(&mut m,180,[list,1,LIST as u64,0,0])!=OK||d.call(&mut m,181,[list,0,gpu,0,0])!=OK{return false;}
+        if d.call(&mut m,152,[list,3,1,0,0])!=OK||!unchanged(&d){return false;}
+        if dynamic&&mode==3&&d.call(&mut m,182,[device,VA as u64,sampler_cpu,0,0])!=OK{return false;}
+        if dynamic&&mode==4&&d.call(&mut m,110,[d.address(14),0,0,0,0])!=0{return false;}
         if mode==2&&d.call(&mut m,179,[device,d.address(12),0,cpu,0])!=OK{return false;}
         if mode!=0{
             if execute(&mut d,&mut m)!=REMOVED||d.submitted!=0||!unchanged(&d)||d.buffers[2].state!=COMMON||
