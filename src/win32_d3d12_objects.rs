@@ -2249,6 +2249,47 @@ mod tests{
         for (i,v) in [28,width,height,1,pitch].into_iter().enumerate(){m.0[at+24+4*i..at+28+4*i].copy_from_slice(&v.to_le_bytes());}
     }
     fn footprint_color(x:usize,y:usize)->[u8;4]{[(3*x+1)as u8,(5*y+2)as u8,(x+7*y)as u8,127]}
+    #[cfg(dxil_stage_host)]
+    #[test]fn mip_footprint_arrays_use_independent_aligned_offsets(){
+        let (mut d,mut m)=texture_copy_fixture();query_description(&mut m,4,5);
+        m.0[286..288].copy_from_slice(&3u16.to_le_bytes());m.0[304..308].fill(0);
+        for (i,v) in [512u64,128,224,368,400].into_iter().enumerate(){m.0[320+8*i..328+8*i].copy_from_slice(&v.to_le_bytes());}
+        assert_eq!(d.call(&mut m,167,[48,256,3u64<<32,320,0]),OK);
+        for (i,(offset,width,height)) in [(512u64,4u32,5u32),(2048,2,2),(2560,1,1)].into_iter().enumerate(){
+            let at=128+i*32;
+            assert_eq!(u64::from_le_bytes(m.0[at..at+8].try_into().unwrap()),offset);
+            assert_eq!(u32::from_le_bytes(m.0[at+12..at+16].try_into().unwrap()),width);
+            assert_eq!(u32::from_le_bytes(m.0[224+i*4..228+i*4].try_into().unwrap()),height);
+            assert_eq!(u64::from_le_bytes(m.0[368+i*8..376+i*8].try_into().unwrap()),u64::from(width*4));
+        }
+        // Final row has four data bytes; total excludes base and tail padding.
+        assert_eq!(u64::from_le_bytes(m.0[400..408].try_into().unwrap()),2052);
+        let prior=m.0[128..224].to_vec();
+        assert_eq!(d.call(&mut m,167,[48,256,(2u64<<32)|2,320,0]),INVALID);
+        assert_eq!(&m.0[128..224],&prior[..]);assert_eq!(&m.0[400..408],&u64::MAX.to_le_bytes());
+    }
+    #[test]fn mip_subresource_transitions_and_copy_rollback(){
+        let (mut d,mut m)=texture_copy_fixture();
+        for slot in 0..2{
+            d.buffers[slot].width=4;d.buffers[slot].height=5;d.buffers[slot].size=100;d.buffers[slot].rt_allowed=false;
+            d.mip_levels[slot]=3;d.mip_states[slot]=[COMMON;8];
+        }
+        d.storage[0][80..96].fill(0x7b);d.storage[1][..100].fill(0x31);
+        let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();
+        assert_eq!(d.record(Work::MipBarrier{resource:src,index:1,before:COMMON,after:COPY_SOURCE}),OK);
+        assert_eq!(d.record(Work::MipBarrier{resource:dst,index:1,before:COMMON,after:COPY_DEST}),OK);
+        m.0[144..148].copy_from_slice(&1u32.to_le_bytes());m.0[192..196].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(d.call(&mut m,166,[80,128,0,176,0]),OK);
+        assert!(d.execute_work());
+        assert_eq!(&d.storage[1][80..96],&[0x7b;16]);assert_eq!(&d.storage[1][..80],&[0x31;80]);assert_eq!(&d.storage[1][96..100],&[0x31;4]);
+        assert_eq!(&d.mip_states[0][..3],&[COMMON,COPY_SOURCE,COMMON]);assert_eq!(&d.mip_states[1][..3],&[COMMON,COPY_DEST,COMMON]);
+        d.reset_work();
+        assert_eq!(d.record(Work::MipBarrier{resource:dst,index:2,before:COMMON,after:COPY_DEST}),OK);
+        assert_eq!(d.record(Work::Barrier{resource:dst,before:COPY_DEST,after:PIXEL_SHADER_RESOURCE}),OK);
+        assert!(!d.execute_work());
+        assert_eq!(&d.mip_states[1][..3],&[COMMON,COPY_DEST,COMMON]);
+        assert_eq!(&d.storage[1][80..96],&[0x7b;16]);
+    }
     #[test]fn packed_mip_layout_is_bounded_and_disjoint(){
         assert_eq!(mip_layout(4,5,28,3,0),Some((0,4,5,100)));
         assert_eq!(mip_layout(4,5,28,3,1),Some((80,2,2,100)));
