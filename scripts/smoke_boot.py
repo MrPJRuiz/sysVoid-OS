@@ -913,6 +913,7 @@ def smoke(
     qemu: str, code: Path, variables: Path, image: Path, program: Path, mode: str,
     iso: Path | None = None, iso_usb: bool = False, ext4_damage: str = "superblock",
     interrupt_image: Path | None = None, recovery_image: Path | None = None,
+    firmware_net: bool = False,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
@@ -982,7 +983,7 @@ def smoke(
             "-serial", "file:serial.log",
             *(["-chardev","socket,id=svack,path=svack.sock,server=on,wait=off","-serial","chardev:svack"] if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-monitor", "none", "-qmp", "stdio",
-            "-nic", "none", "-no-reboot",
+            *(["-netdev","user,id=svnet,restrict=on,ipv6=on","-device","e1000,netdev=svnet"] if firmware_net else ["-nic","none"]), "-no-reboot",
         ]
         if mode == "ext4-journal-write":
             assert expected_disk_digest is not None
@@ -1235,6 +1236,14 @@ def smoke(
                             verify_ext4_write(work, JOURNAL_PAYLOAD)
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
+                        if firmware_net:
+                            from sysvoid_chat import parse_log
+                            events = set(parse_log(output)["observed_events"])
+                            if not events.intersection({"firmware_dhcp6_ok","firmware_dhcp4_ok"}):
+                                raise SystemExit("No successful firmware DHCP transaction. Serial output:\n"+output.decode(errors="replace"))
+                            if "firmware_pxe_stop_failed" in events:
+                                raise SystemExit("Firmware network cleanup failed")
+                            print("PASS: isolated firmware DHCP and normal post-handoff boot (not native networking)")
                         report_path = os.environ.get("SYSVOID_DEBUG_REPORT")
                         if report_path and mode == "normal" and iso_usb:
                             from sysvoid_chat import parse_log
@@ -1278,6 +1287,7 @@ def main() -> None:
     )
     parser.add_argument("--iso", type=Path, help="Boot a packaged ISO instead of staging files")
     parser.add_argument("--iso-usb", action="store_true", help="Attach the ISO as a USB disk")
+    parser.add_argument("--firmware-net", action="store_true", help="Opt-in isolated QEMU firmware DHCP qualification")
     expectation = parser.add_mutually_exclusive_group()
     expectation.add_argument("--expect-fault", dest="mode", action="store_const", const="exception",
                              help="Verify the exception-self-test build")
@@ -1404,6 +1414,8 @@ def main() -> None:
                              const="nvme-gpt-bounds", help="Verify rejection of out-of-bounds GPT partitions")
     parser.set_defaults(mode="normal")
     args = parser.parse_args()
+    if args.firmware_net and (args.mode != "normal" or args.iso is not None):
+        parser.error("--firmware-net requires a staged firmware-probe EFI and normal boot mode")
     if args.iso_usb and args.iso is None:
         parser.error("--iso-usb requires --iso")
     if args.mode == "ext4-journal-retire" and (args.interrupt_image is None or args.iso is not None):
@@ -1418,7 +1430,7 @@ def main() -> None:
     executable = shutil.which(args.qemu)
     if executable is None:
         parser.error(f"QEMU executable not found: {args.qemu}")
-    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage, args.interrupt_image, args.recovery_image)
+    smoke(str(Path(executable).resolve()), args.code, args.vars, args.image, args.program, args.mode, args.iso, args.iso_usb, args.ext4_damage, args.interrupt_image, args.recovery_image, args.firmware_net)
 
 
 if __name__ == "__main__":
