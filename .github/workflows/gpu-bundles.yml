@@ -6,6 +6,7 @@ on:
       - 'drivers/gpu/**'
       - 'src/gpu_driver_catalog.rs'
       - 'src/gpu_mmio_contract.rs'
+      - 'src/gpu_dma_ledger.rs'
       - 'src/uefi.rs'
       - 'src/graphics_inventory.rs'
       - 'src/main.rs'
