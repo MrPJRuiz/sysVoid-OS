@@ -6,12 +6,26 @@ use std::{fs::{self,File},io::Read,path::Path};
 const LIMIT:u64=512*1024*1024;
 
 fn inspect(data:&[u8],dll:bool)->Result<(),String>{
-    let image=if dll{pe::Image::inspect_dll(data)}else{pe::Image::parse(data)}
-        .map_err(|e|format!("current PE image admission rejected: {e:?}"))?;
+    let strict=if dll{pe::Image::inspect_dll(data)}else{pe::Image::parse(data)};
+    let image=match strict{
+        Ok(image)=>image,
+        Err(e)=>{
+            println!("Runtime image admission rejected: {e:?}; inspecting metadata only");
+            pe::Image::inspect_large_host(data,dll).map_err(|e|format!("Hosted metadata admission rejected: {e:?}"))?
+        }
+    };
     println!("image bytes={} sections={} library={}",image.image_size(),image.sections().count(),image.is_library());
     for (index,name) in [(1,"imports"),(3,"exception/unwind"),(5,"relocations"),(9,"TLS"),(10,"load config"),(11,"bound imports"),(12,"IAT"),(13,"delay imports")]{
         if let Some(d)=image.directory(index).filter(|d|d.size!=0){println!("directory {name}: {} bytes",d.size);}
     }
+    match pe_imports::delayed_modules(&image){
+        Ok((names,n))=>{
+            println!("Delay-load dependency names: {n}");
+            for name in names.iter().flatten(){println!("  {}",String::from_utf8_lossy(name));}
+        },
+        Err(e)=>println!("Delay metadata inspection rejected: {e:?}"),
+    }
+    if image.image_size()>pe::MAX_IMAGE_SIZE{return Err("Runtime mapping remains capped at 64 MiB".into())}
     let plan=pe_imports::Plan::parse(&image).map_err(|e|format!("current PE import admission rejected: {e:?}"))?;
     println!("{} import modules; {} import symbols",plan.modules().count(),plan.imports().count());
     for m in plan.modules(){
