@@ -13,11 +13,11 @@ import os
 from pathlib import Path
 import re
 import stat
-import struct
 import subprocess
 import tempfile
 
 from build_install_disk import build, layout, MIB, SECTOR
+from sysvoid_lab import regular, expected_sha
 
 BLKGETSIZE64 = 0x80081272
 BLKSSZGET = 0x1268
@@ -113,7 +113,36 @@ def copy_and_verify(source,fd,size):
             raise OSError("Target readback mismatch; installation incomplete")
 
 
-def deploy(by_id,serial,efi,program,apply):
+def stage_components(bundle, commit, work):
+    """Verify the exact published boot payload; never consume arbitrary executables."""
+    expected_sha(commit)
+    if bundle.is_symlink() or not bundle.is_dir():
+        raise ValueError("Select the extracted authenticated installation bundle")
+    with regular(bundle/"SOURCE.txt",4096) as f:
+        if f.read(4097).decode("ascii").strip()!=commit:
+            raise ValueError("Installation bundle source mismatch")
+    with regular(bundle/"BOOT-SHA256SUMS",4096) as f:
+        lines=f.read(4097).decode("ascii").splitlines()
+    names=("SYSVOID.EFI","BOOTCHK.ELF")
+    hashes={}
+    for line in lines:
+        match=re.fullmatch(r"([0-9a-f]{64})  (SYSVOID\.EFI|BOOTCHK\.ELF)",line)
+        if not match or match[2] in hashes:
+            raise ValueError("Invalid boot component checksum manifest")
+        hashes[match[2]]=match[1]
+    if set(hashes)!=set(names):
+        raise ValueError("Missing boot component")
+    for name in names:
+        cap=16*MIB if name=="SYSVOID.EFI" else 64*1024
+        with regular(bundle/name,cap) as src,(work/name).open("xb") as dst:
+            data=src.read(cap+1)
+            if not data or len(data)>cap or hashlib.sha256(data).hexdigest()!=hashes[name]:
+                raise ValueError("Boot component checksum mismatch: "+name)
+            dst.write(data)
+    return work/names[0],work/names[1]
+
+
+def deploy(by_id,serial,bundle,commit,apply):
     target,identity,d=inspect(by_id)
     if serial!=d["serial"]:
         raise ValueError("Exact target serial does not match")
@@ -121,7 +150,9 @@ def deploy(by_id,serial,efi,program,apply):
                       "bytes":d["size"],"scope":"diagnostic preview only",
                       "windows_protection":"other internal disks must be disconnected"},indent=2))
     if not apply:
-        print("Plan only; no disk writes.")
+        with tempfile.TemporaryDirectory(prefix="sysvoid-verify-") as tmp:
+            stage_components(bundle,commit,Path(tmp))
+        print("Plan and boot component verification passed; no disk writes.")
         return
     if os.geteuid()!=0 or not os.isatty(0):
         raise ValueError("Apply requires a local interactive Linux root session")
@@ -129,8 +160,11 @@ def deploy(by_id,serial,efi,program,apply):
         raise ValueError("Installation cancelled")
     # Construct the exact-sized sparse image off-device first.
     with tempfile.TemporaryDirectory(prefix="sysvoid-deploy-") as tmp:
-        image=Path(tmp)/"install.img"
+        work=Path(tmp)
+        efi,program=stage_components(bundle,commit,work)
+        image=work/"install.img"
         report=build(image,d["size"],efi,program)
+        report["source_commit"]=commit
         latest,latest_id,latest_d=inspect(by_id)
         if (latest,latest_id,latest_d)!=(target,identity,d):
             raise ValueError("Disk inventory changed; refusing to write")
@@ -157,11 +191,11 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--target",type=Path,required=True)
     p.add_argument("--serial",required=True)
-    p.add_argument("--efi",type=Path,required=True)
-    p.add_argument("--program",type=Path,required=True)
+    p.add_argument("--bundle",type=Path,required=True)
+    p.add_argument("--commit",required=True)
     p.add_argument("--apply",action="store_true",help="Experimental destructive preview installation on a blank dedicated NVMe")
     a=p.parse_args()
-    try:deploy(a.target,a.serial,a.efi,a.program,a.apply)
+    try:deploy(a.target,a.serial,a.bundle,a.commit,a.apply)
     except (ValueError,OSError,subprocess.CalledProcessError) as e:p.exit(1,str(e)+"\n")
 
 if __name__=="__main__":main()
