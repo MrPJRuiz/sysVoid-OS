@@ -213,6 +213,56 @@ root_create:
     xor r8d,r8d
     mov rax,[rbx]
     call qword ptr [rax+160]
+.if cbv_mode == 2
+    // Allocate the third resource slot as a 2x3 single-mip shader texture.
+    mov rcx,rbx
+    lea rdx,[rip+properties]
+    xor r8d,r8d
+    lea r9,[rip+srv_texture_desc]
+    mov qword ptr [rsp+32],0
+    mov qword ptr [rsp+40],0
+    lea rax,[rip+resource_iid]
+    mov [rsp+48],rax
+    lea rax,[rsp+448]
+    mov [rsp+56],rax
+    mov rax,[rbx]
+    call qword ptr [rax+216]
+    test eax,eax
+    jnz fail
+    mov rcx,rbx
+    lea rdx,[rip+srv_heap_desc]
+    lea r8,[rip+heap_iid]
+    lea r9,[rsp+456]
+    mov rax,[rbx]
+    call qword ptr [rax+112]
+    test eax,eax
+    jnz fail
+    mov rcx,[rsp+456]
+    lea rdx,[rsp+464]
+    mov rax,[rcx]
+    call qword ptr [rax+72]
+    lea rdx,[rsp+464]
+    cmp rax,rdx
+    jne fail
+    mov rcx,[rsp+456]
+    lea rdx,[rsp+472]
+    mov rax,[rcx]
+    call qword ptr [rax+80]
+    lea rdx,[rsp+472]
+    cmp rax,rdx
+    jne fail
+    mov rax,[rsp+464]
+    cmp rax,[rsp+472]
+    je fail
+    cmp rax,[rsp+384]
+    je fail
+    mov rcx,rbx
+    mov rdx,[rsp+448]
+    xor r8d,r8d
+    mov r9,[rsp+464]
+    mov rax,[rbx]
+    call qword ptr [rax+144]
+.endif
     // Transition COMMON -> RENDER_TARGET.
     mov qword ptr [rsp+320],0
     mov [rsp+328],r14
@@ -252,6 +302,11 @@ record:
     lea rsi,[rsp+240]
     mov ecx,48
     rep movsb
+.if cbv_mode == 2
+    // Last texel of row 2 in a placed 256-byte-pitch footprint.
+    mov rax,[rsp+392]
+    mov dword ptr [rax+1028],0x00808040
+.endif
     mov rcx,[rsp+368]
     xor edx,edx
     xor r8d,r8d
@@ -273,7 +328,69 @@ record:
     mov rdx,[rsp+184]
     mov rax,[r13]
     call qword ptr [rax+240]
-.if cbv_mode
+.if cbv_mode == 2
+    // Preserve target barrier at rsp+320; use a separate texture barrier.
+    mov qword ptr [rsp+480],0
+    mov rax,[rsp+448]
+    mov [rsp+488],rax
+    mov dword ptr [rsp+496],-1
+    mov dword ptr [rsp+500],0
+    mov dword ptr [rsp+504],1024
+    mov dword ptr [rsp+508],0
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+480]
+    mov rax,[r13]
+    call qword ptr [rax+208]
+    // Two 48-byte D3D12_TEXTURE_COPY_LOCATION snapshots.
+    lea rdi,[rsp+640]
+    xor eax,eax
+    mov ecx,12
+    rep stosq
+    mov rax,[rsp+448]
+    mov [rsp+640],rax
+    mov rax,[rsp+368]
+    mov [rsp+688],rax
+    mov dword ptr [rsp+696],1
+    mov qword ptr [rsp+704],512
+    mov dword ptr [rsp+712],28
+    mov dword ptr [rsp+716],2
+    mov dword ptr [rsp+720],3
+    mov dword ptr [rsp+724],1
+    mov dword ptr [rsp+728],256
+    mov rcx,r13
+    lea rdx,[rsp+640]
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    lea rax,[rsp+688]
+    mov [rsp+40],rax
+    mov qword ptr [rsp+48],0
+    mov rax,[r13]
+    call qword ptr [rax+128]
+    mov dword ptr [rsp+500],1024
+    mov dword ptr [rsp+504],128
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+480]
+    mov rax,[r13]
+    call qword ptr [rax+208]
+    mov rcx,r13
+    mov edx,1
+    lea r8,[rsp+456]
+    mov rax,[r13]
+    call qword ptr [rax+224]
+    mov rcx,r13
+    xor edx,edx
+    mov r8,[rsp+472]
+    mov rax,[r13]
+    call qword ptr [rax+256]
+    // Destroy the caller's copy-location and barrier descriptors.
+    mov qword ptr [rsp+640],0
+    mov qword ptr [rsp+688],0
+    mov qword ptr [rsp+488],0
+.endif
+.if cbv_mode == 1
     // Bind the second 256-byte window of the same upload allocation.
     mov rcx,r13
     xor edx,edx
@@ -314,7 +431,7 @@ record:
     mov qword ptr [rsp+32],0
     mov rax,[r13]
     call qword ptr [rax+96]
-.if cbv_mode
+.if cbv_mode == 1
     // Rebind after DrawInstanced. The recorded draw must retain offset 256,
     // not the new offset zero (which contains vertex data).
     mov rcx,r13
@@ -345,6 +462,48 @@ cbv_updated:
     // The vertex-buffer descriptor must be captured by value.
     mov qword ptr [rsp+400],-1
     mov qword ptr [rsp+408],-1
+.if cbv_mode == 2
+    // All three resource slots are occupied. Submit the draw, reset the
+    // synchronous list, and release the SRV before allocating readback.
+    mov rcx,r13
+    mov rax,[r13]
+    call qword ptr [rax+72]
+    test eax,eax
+    jnz fail
+    mov rsi,[rsp+72]
+    mov rcx,rsi
+    mov edx,1
+    lea r8,[rsp+88]
+    mov rax,[rsi]
+    call qword ptr [rax+80]
+    mov rcx,rbx
+    mov rax,[rbx]
+    call qword ptr [rax+296]
+    test eax,eax
+    jnz fail
+    mov rcx,r12
+    mov rax,[r12]
+    call qword ptr [rax+64]
+    test eax,eax
+    jnz fail
+    mov rcx,r13
+    mov rdx,r12
+    xor r8d,r8d
+    mov rax,[r13]
+    call qword ptr [rax+80]
+    test eax,eax
+    jnz fail
+    mov rcx,[rsp+448]
+    mov rax,[rcx]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+    mov rcx,[rsp+456]
+    mov rax,[rcx]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+.endif
     // Query the actual row pitch and placed footprint at base offset zero.
     mov rcx,rbx
     lea rdx,[rip+target_desc]
@@ -471,7 +630,7 @@ pixel:
     lea edx,[rdi+rcx]
     cmp edx,15
     jae check
-.if cbv_mode
+.if cbv_mode == 1
     // Independent integer oracle: p * (.25,.5,2,.5 or .25).
     // Round pixel centers to RGBA8 without using shader arithmetic.
     lea eax,[rcx*2+1]
@@ -496,6 +655,16 @@ pixel:
 cbv_odd:
     or eax,0x40ff0000
     jmp check
+.elseif cbv_mode == 2
+    // Independent RGBA8 oracle: T.Load(1,2,0) + SV_Position.
+    mov eax,0xffc0ffff
+    test ecx,ecx
+    jne srv_blue
+    mov al,192
+srv_blue:
+    cmp dword ptr [rsp+180],0
+    je check
+    or eax,0x00ff0000
 .else
     mov eax,0xff40ffff
     test edi,edi
@@ -535,7 +704,7 @@ padding:
     lea r8,[rip+empty_range]
     mov rax,[rcx]
     call qword ptr [rax+72]
-.if cbv_mode
+.if cbv_mode == 1
     mov rcx,[rsp+368]
     xor edx,edx
     xor r8d,r8d
@@ -547,6 +716,14 @@ padding:
     call qword ptr [rax+16]
     test eax,eax
     jnz fail
+.if cbv_mode == 2
+    // The closed copy list must reject a released render target.
+    mov rcx,r14
+    mov rax,[r14]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+.endif
     mov rcx,rsi
     mov edx,1
     lea r8,[rsp+88]
@@ -586,7 +763,11 @@ readback_desc:
 .p2align 3
 description:
     .long 1,0
+.if cbv_mode == 2
+    .quad 0,1536
+.else
     .quad 0,512
+.endif
     .long 1
     .short 1,1
     .long 0,1,0,1,0,0
@@ -594,6 +775,17 @@ heap_desc:
     .long 0,4,0,0
 rtv_heap_desc:
     .long 2,1,0,0
+.if cbv_mode == 2
+srv_heap_desc:
+    .long 0,1,1,0
+.p2align 3
+srv_texture_desc:
+    .long 3,0
+    .quad 0,2
+    .long 3
+    .short 1,1
+    .long 28,1,0,0,0,0
+.endif
 heap_iid:
     .byte 0x1d,0x47,0xfb,0x8e,0x6c,0x61,0x49,0x4f,0x90,0xf7,0x12,0x7b,0xb7,0x63,0xfa,0x51
 position_name:
