@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import uuid
 import zlib
+from uefi_install_option import load_option
 
 SECTOR=512
 MIB=1024*1024
@@ -119,7 +120,7 @@ def build(output,size,efi,program):
             f.flush();os.fsync(f.fileno())
         os.link(raw,output) # fails if the destination exists; no block-device writes
     return {"bytes":size,"disk_guid":str(ids[0]),"esp_guid":str(ids[1]),"root_guid":str(ids[2]),
-            "esp_lba":esp,"root_lba":root,"root":"32 MiB formatted ext4 development root; not mounted by kernel","scope":"read-only boot fixture; not physical installer"}
+            "esp_lba":esp,"root_lba":root,"efi_load_option_hex":load_option(ids[1],esp[0],esp[1]-esp[0]+1).hex(),"root":"32 MiB formatted ext4 development root; not mounted by kernel","scope":"read-only boot fixture; not physical installer"}
 
 
 def main():
