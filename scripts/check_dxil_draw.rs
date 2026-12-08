@@ -20,7 +20,7 @@ fn read(path:&std::ffi::OsStr)->Result<Vec<u8>,String>{
 }
 fn run()->Result<(),String>{
     let args:Vec<_>=std::env::args_os().skip(1).collect();
-    let [vs,ps,overflow,root10,root11,cbv10,cbv11,cbv_pixel,srv_root,srv_pixel,point_root,linear_root,sampled_pixel,dynamic_root,wrap_root,mirror_root,border_root]=args.as_slice()else{return Err("usage: check-dxil-draw VS PS OVERFLOW_PS ROOT10 ROOT11 CBV10 CBV11 CBV_PIXEL SRV_ROOT SRV_PIXEL POINT_ROOT LINEAR_ROOT SAMPLED_PIXEL DYNAMIC_ROOT WRAP_ROOT MIRROR_ROOT BORDER_ROOT".into());};
+    let [vs,ps,overflow,root10,root11,cbv10,cbv11,cbv_pixel,srv_root,srv_pixel,point_root,linear_root,sampled_pixel,dynamic_root,wrap_root,mirror_root,border_root,mip_pixel]=args.as_slice()else{return Err("usage: check-dxil-draw VS PS OVERFLOW_PS ROOT10 ROOT11 CBV10 CBV11 CBV_PIXEL SRV_ROOT SRV_PIXEL POINT_ROOT LINEAR_ROOT SAMPLED_PIXEL DYNAMIC_ROOT WRAP_ROOT MIRROR_ROOT BORDER_ROOT MIP_PIXEL".into());};
     let vs=read(vs)?;let ps=read(ps)?;let overflow=read(overflow)?;
     software_gpu::dxil_draw::qualification(&vs,&ps,&overflow).map_err(|e|format!("DXIL draw: {e:?}"))?;
     let root10=read(root10)?;let root11=read(root11)?;
@@ -32,6 +32,8 @@ fn run()->Result<(),String>{
     }
     if !win32_d3d12_objects::dxil_srv_draw_qualification(&vs,&read(sampled_pixel)?,&read(dynamic_root)?){return Err("DXIL dynamic sampler rendering qualification failed".into());}
     for root in [wrap_root,mirror_root,border_root]{if !win32_d3d12_objects::dxil_srv_draw_qualification(&vs,&read(sampled_pixel)?,&read(root)?){return Err("DXIL addressed static sampler draw failed".into());}}
+    if !win32_d3d12_objects::dxil_mip_draw_qualification(&vs,&read(mip_pixel)?,&read(dynamic_root)?){return Err("DXIL native mip qualification failed".into());}
+    println!("PASS: DXIL explicit LOD, subresource upload, MaxLOD and rollback");
     println!("PASS: DXIL static addressed draws and multi-format SRV readback");
     println!("PASS: DXIL dynamic sampler binding, point/linear rendering and rollback");
     println!("PASS: DXIL static point/linear sampler rendering, all pixels and rollback");
