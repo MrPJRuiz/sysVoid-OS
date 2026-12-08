@@ -139,3 +139,17 @@ It rejects truncation, unsupported responses and direct CNAME redirection.
 It is not a complete resolver: endpoint matching, unpredictable transaction
 IDs and ports, retries, TCP fallback, CNAME handling, caching and DNSSEC are
 not implemented. No actual query is transmitted.
+
+## Native emulated NIC qualification (experimental)
+
+The qemu-net-self-test feature adds a deliberately fixture-only post-handoff
+Intel 82540EM (QEMU e1000) packet exchange. It requires TCG CPUID, exact PCI
+identity/subsystem, fixed BDF, firmware aperture and fixed fixture MAC. It
+quiesces inherited bus mastering, initializes separately owned RX/TX pages,
+publishes one IPv6 router solicitation, checks TX completion and validates a
+received router advertisement. It then stops RX/TX, disables PCI bus mastering
+and resets the device before returning. This is not a general Intel driver or
+a Realtek driver. The feature is never included in the offline USB artifact.
+The CI command uses isolated QEMU user networking with restrict=on; test
+results remain unverified until the new gate succeeds. No physical DMA, PHY,
+firewall, socket or TLS implementation is claimed.
