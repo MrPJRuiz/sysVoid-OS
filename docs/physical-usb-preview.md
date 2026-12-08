@@ -175,3 +175,37 @@ independent firmware boot entry, and boot repeatedly on the actual PC.
 No VM deployment is requested; QEMU is used solely for automated tests.
 No firmware boot-order changes or physical disk writes have occurred.
 Reference: https://uefi.org/specs/UEFI/2.11/05_GUID_Partition_Table_Format.html
+
+### Experimental physical deployment and dual-boot preparation
+
+Run 48091942637 passed the independent GPT disk fixture boot and writable
+second-disk preservation test. Its unrelated optional firmware DHCP gate
+failed. The image builder now initializes a 32 MiB ext4 development root
+and accepts exact 512-byte-aligned NVMe capacities, including non-MiB-aligned
+1 TB sizes. Root growth and kernel mounting are not implemented by this
+preview. The install_physical_preview.py utility is an experimental Linux
+live-USB deployment path, not an installer running inside sysVoid. It plans
+by default and requires the Windows drive and all other internal drives to
+be physically disconnected, exact NVMe identity, blank partition boundaries,
+no mounted filesystems, no partitions or holders, an exclusive device open,
+and explicit local confirmation before any write. It stages the image on
+separate media, copies bounded GPT/ESP/root ranges and verifies readback.
+It does not erase all old data, write user files, or modify EFI variables.
+Do not use on physical hardware until separately qualified; no real disk
+has been written. Recovery from interrupted installation remains manual.
+
+The optional register_sysvoid_boot.py tool uses efibootmgr create-only and
+then appends the new option to the existing BootOrder, checks the sysVoid
+ESP partition GUID and loader path, refuses an existing sysVoid option,
+and verifies all old entries and BootNext remain unchanged. It plans by
+default. Its firmware modification path is not yet qualified; no physical
+firmware variables have been changed. The EFI load option encoder and
+firmware verification logic have separate unit tests. The existing Windows
+Boot Manager remains first if it was first originally. Actual Windows boot
+and motherboard F11 behavior require physical qualification.
+
+Chromium preparation: scripts/audit_chromium.rs compiles the same PE image
+and import parser used by sysVoid into a hosted read-only inspection tool.
+It does not download, install or run Chromium. It reports actual structural
+admission failures for locally supplied official x64 Chromium EXE/DLL files.
+See docs/chromium-port.md. Networking remains deferred as requested.
