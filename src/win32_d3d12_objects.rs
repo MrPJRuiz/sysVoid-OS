@@ -655,7 +655,7 @@ impl Objects{
                 if before==DEPTH_WRITE||after==DEPTH_WRITE||!self.current(r)||states[r.slot]!=before||((!self.buffers[r.slot].texture||!self.buffers[r.slot].rt_allowed)&&(before==RENDER_TARGET||after==RENDER_TARGET)){return false;}
                 if self.buffers[r.slot].heap!=1&&before!=after{return false;}
                 if self.buffers[r.slot].texture&&(before==GENERIC_READ||after==GENERIC_READ){return false;}
-                if (before==PIXEL_SHADER_RESOURCE||after==PIXEL_SHADER_RESOURCE)&&(!self.buffers[r.slot].texture||self.buffers[r.slot].format!=28){return false;}
+                if (before==PIXEL_SHADER_RESOURCE||after==PIXEL_SHADER_RESOURCE)&&(!self.buffers[r.slot].texture||texel_bytes(self.buffers[r.slot].format).is_none()){return false;}
                 states[r.slot]=after;
             }
             Work::Copy{dst,src,dst_offset,src_offset,len}=>{
@@ -687,7 +687,8 @@ impl Objects{
                 let mut pixels=[0u32;1024];
                 for (p,raw) in pixels.iter_mut().zip(staged[target.slot][..4096].chunks_exact(4)){*p=u32::from_le_bytes(raw.try_into().unwrap());}
                 let texture=if let Some(s)=srv{let slot=s.resource().slot;let b=self.buffers[slot];
-                    let Ok(t)=crate::shader_module_values::TextureView::rgba8(b.width.into(),b.height.into(),&staged[slot][..b.size])else{return false;};Some(t)
+                    let Some(format)=crate::shader_module_values::TextureFormat::dxgi(b.format)else{return false;};
+                    let Ok(t)=crate::shader_module_values::TextureView::unorm(b.width.into(),b.height.into(),&staged[slot][..b.size],format)else{return false;};Some(t)
                 }else{None};
                 let Ok(resolved)=p.resolve_sampler(sampler.map(|s|s.sampler()))else{return false;};
                 if crate::software_gpu::dxil_draw::raster_rgba_resources(&mut pixels,&resolved,positions,dxil_guest_commands::draw_state(viewport,scissor),constants,texture).is_err(){return false;}
