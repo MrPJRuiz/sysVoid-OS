@@ -1066,7 +1066,11 @@ def smoke(
         with subprocess.Popen(
             command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as process:
+            evidence = None
             try:
+                if qualification_mode in ("virtio-3d", "virtio-dxil") and os.environ.get("SYSVOID_REQUIRE_HOST_GPU_ACTIVITY") == "1":
+                    from gpu_engine_evidence import Evidence
+                    evidence = Evidence(process.pid)
                 deadline = time.monotonic() + (300 if "accounts" in mode or mode=="win32-desktop" else 60)
                 output = b""
                 desktop_stage=0
@@ -1078,6 +1082,8 @@ def smoke(
                 scanout_verified=0
                 scanout_count=4 if mode=="virtio-d3frames" else 3 if mode=="virtio-d3present" else 1
                 while time.monotonic() < deadline:
+                    if evidence:
+                        evidence.poll()
                     if log.exists():
                         output = log.read_bytes()
                     if mode in ("win32-input", "win32-mouse", "win32-compositor") and not key_sent and b"sysVoid: GUI keyboard input ready after first presentation" in output:
@@ -1208,6 +1214,10 @@ def smoke(
                                     b"sysVoid: two isolated PE programmed shader clients verified bytecode ownership distinct RGBA pixels and stale pipeline rejection")
                         markers += tuple(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() for pid in (0x6901,0x6902))
                     if outcome and all(marker in output for marker in markers):
+                        if evidence:
+                            if not evidence.finish():
+                                raise SystemExit("Virtual GPU oracle passed, but no process-attributed physical host graphics activity was measured")
+                            print("PASS: virtual GPU oracle plus process-attributed physical host render-engine activity (not native driver qualification)")
                         if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames"):
                             if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") and scanout_verified!=scanout_count:
                                 raise SystemExit("virtio scanout screenshot was not independently verified")
@@ -1291,6 +1301,8 @@ def smoke(
                     time.sleep(0.1)
                 raise SystemExit("Boot smoke test failed. Serial output:\n" + output.decode(errors="replace"))
             finally:
+                if evidence:
+                    evidence.close()
                 if process.poll() is None:
                     process.terminate()
                     try:
