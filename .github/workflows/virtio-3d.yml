@@ -9,6 +9,8 @@ on:
       - 'scripts/check_dxc_signatures.py'
       - 'src/main.rs'
       - 'src/hardware.rs'
+      - 'src/kernel_stack.rs'
+      - 'scripts/gpu_engine_evidence.py'
       - 'scripts/smoke_boot.py'
       - 'Cargo.toml'
       - '.github/workflows/virtio-3d.yml'
@@ -35,6 +37,7 @@ jobs:
           mkdir -p target/virtio-3d
           rustc --edition=2024 --test --target x86_64-unknown-linux-gnu src/virtio_gpu_pci.rs -o target/virtio-3d/transport-tests
           target/virtio-3d/transport-tests
+          python3 scripts/gpu_engine_evidence.py
       - name: Build bounded translator and genuine DXC fixtures
         shell: bash
         run: |
