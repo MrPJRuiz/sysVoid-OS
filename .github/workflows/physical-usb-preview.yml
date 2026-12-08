@@ -27,6 +27,15 @@ jobs:
           fi
       - name: Pinned development tools
         run: python3 scripts/bootstrap_tests.py --boot-only
+      - name: Network wire and device classification unit tests
+        shell: bash
+        run: |
+          source .test-tools/env.sh
+          mkdir -p target/network-tests
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/network_inventory.rs -o target/network-tests/inventory
+          target/network-tests/inventory
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_wire.rs -o target/network-tests/wire
+          target/network-tests/wire
       - name: Build read-only image
         shell: bash
         run: |
@@ -43,6 +52,11 @@ jobs:
           /usr/bin/qemu-system-x86_64 --version | tee target/qemu-version.txt
           dpkg-query -W ovmf >> target/qemu-version.txt
           SYSVOID_DEBUG_REPORT="$PWD/target/diagnostics.json" uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --iso target/sysVoid-OS-preview-x86_64.iso --iso-usb
+      - name: Compile optional firmware networking preview
+        shell: bash
+        run: |
+          source .test-tools/env.sh
+          cargo build --release --locked --offline --no-default-features --features firmware-network-probe --target-dir target/firmware-network
       - name: Publish tested ISO
         shell: bash
         run: |
