@@ -119,3 +119,23 @@ normal kernel boot. This step runs after the separately qualified offline ISO
 artifact is uploaded. A failed experimental test does not establish physical
 NIC failure, and a pass would not establish post-handoff connectivity.
 Native RTL8126 TX/RX, DMA isolation, PHY and firmware support remain blockers.
+
+## Dual-stack firmware handle selection and DNS wire codec
+
+Run 48072318310 passed the offline USB and network unit gates but the
+isolated firmware DHCP test refused two PXE child handles. UEFI 2.11 permits
+separate IPv4 and IPv6 PXE handles per NIC. The corrected probe matches a
+bounded MAC/IP device path, accepts at most one handle of each family with
+identical parent paths, rejects other or malformed paths, and prefers IPv6.
+IPv4 fallback is allowed only after a known-safe result and cleanup. The
+isolated QEMU test allows up to 300 seconds for firmware negotiation; the
+firmware may still fail, and this is not a kernel network driver.
+References: UEFI 2.11 sections 10 and 24, EDK II UefiPxeBcDxe.
+
+The standalone net_dns.rs module encodes A and AAAA queries and decodes
+bounded direct answers, matching the transaction ID, question name/type and
+class, validating compression pointer traversal and record boundaries.
+It rejects truncation, unsupported responses and direct CNAME redirection.
+It is not a complete resolver: endpoint matching, unpredictable transaction
+IDs and ports, retries, TCP fallback, CNAME handling, caching and DNSSEC are
+not implemented. No actual query is transmitted.
