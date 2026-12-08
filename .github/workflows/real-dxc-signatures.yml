@@ -128,8 +128,10 @@ jobs:
               sed "s/TEXTURE_ADDRESS_CLAMP/TEXTURE_ADDRESS_$address/g" "$fixtures/sample-POINT.hlsl" > "$fixtures/static-$address.hlsl"
               "$work/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/static-$address.bin" "$fixtures/static-$address.hlsl"
           done
+          printf '%s\n' 'Texture2D<float4> T : register(t0); SamplerState S : register(s0); float4 main(float4 p : SV_Position) : SV_Target { return T.SampleLevel(S,p.xy,1) + p; }' > "$fixtures/mip.hlsl"
+          "$work/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/mip.dxil" "$fixtures/mip.hlsl"
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o target/dxc-host/check-dxil-draw
-          target/dxc-host/check-dxil-draw "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin" "$fixtures/cbv_pixel.dxil" "$fixtures/srv.bin" "$fixtures/srv_pixel.dxil" "$fixtures/sample-POINT.bin" "$fixtures/sample-LINEAR.bin" "$fixtures/sampled.dxil" "$fixtures/dynamic.bin" "$fixtures/static-WRAP.bin" "$fixtures/static-MIRROR.bin" "$fixtures/static-BORDER.bin"
+          target/dxc-host/check-dxil-draw "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin" "$fixtures/cbv_pixel.dxil" "$fixtures/srv.bin" "$fixtures/srv_pixel.dxil" "$fixtures/sample-POINT.bin" "$fixtures/sample-LINEAR.bin" "$fixtures/sampled.dxil" "$fixtures/dynamic.bin" "$fixtures/static-WRAP.bin" "$fixtures/static-MIRROR.bin" "$fixtures/static-BORDER.bin" "$fixtures/mip.dxil"
       - name: Build opt-in native DXIL EFI and boot-check images
         shell: bash
         run: |
@@ -142,6 +144,7 @@ jobs:
           export SYSVOID_DXIL_POINT10_FIXTURE="$fixtures/sample-POINT10.bin"
           export SYSVOID_DXIL_LINEAR11_FIXTURE="$fixtures/sample-LINEAR.bin"
           export SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE="$fixtures/dynamic.bin"
+          export SYSVOID_DXIL_MIP_PIXEL_FIXTURE="$fixtures/mip.dxil"
           export SYSVOID_DXIL_CBV_PIXEL_FIXTURE="$fixtures/cbv_pixel.dxil"
           export SYSVOID_DXIL_CBV10_FIXTURE="$fixtures/cbv10.bin"
           export SYSVOID_DXIL_CBV11_FIXTURE="$fixtures/cbv11.bin"
