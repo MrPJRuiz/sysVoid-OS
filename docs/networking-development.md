@@ -274,3 +274,20 @@ qualify basic HTTPS from the running kernel against an independent host
 and then a real network, with certificate rejection and IPv4 fallback
 checks. The project remains offline-first, opt-in networking by default.
 See https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/linux/build_instructions.md
+
+## Controller setup and physical link snapshot
+
+Run 48084122766 passed native virtual neighbor resolution, UDP/DNS and TCP
+payload exchange, offline USB boot and validation of both pinned upstream
+Realtek firmware files (no execution). The PXE experiment is independent.
+The RTL8126 setup module adds a bounded reset of an already-quiesced,
+exclusively owned controller and high/low ring base programming with
+readback, requester matching and DMA layout coverage. It refuses active
+engines, reset in progress or enabled bus mastering. It is host-tested
+against a mock backend only. No physical register writes are wired in.
+Device-specific power/PHY/MAC preparation, actual IOMMU mapping and live
+transmission still require implementation and physical qualification.
+The normal USB loader may read PHYstatus (0x6c) via firmware PCI I/O on a
+recognized silicon revision, without modifying any register. The result
+is a firmware-time link snapshot, not a native Ethernet connection.
+Reference: https://linux.googlesource.com/linux/kernel/git/torvalds/linux.git/+/c83e3d2912432107148cc5e288ddd153a84c0f43/drivers/net/ethernet/realtek/r8169_main.c
