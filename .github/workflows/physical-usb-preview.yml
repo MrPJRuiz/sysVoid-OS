@@ -40,6 +40,8 @@ jobs:
           mkdir -p target/network-tests
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/network_inventory.rs -o target/network-tests/inventory
           target/network-tests/inventory
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test scripts/audit_chromium.rs -o target/network-tests/chromium-audit
+          target/network-tests/chromium-audit
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_wire.rs -o target/network-tests/wire
           target/network-tests/wire
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_ipv6.rs -o target/network-tests/ipv6
