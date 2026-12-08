@@ -65,7 +65,8 @@ fn run()->Result<(),String>{
     let binding=first=="--dxil-binding";
     let io=first=="--dxil-io";
     let eval_cbv=first=="--dxil-eval-cbv";
-    let eval_texture=first=="--dxil-eval-texture";
+    let sampled=if first=="--dxil-eval-point"{Some(shader_module_values::TextureFilter::Point)}else if first=="--dxil-eval-linear"{Some(shader_module_values::TextureFilter::Linear)}else{None};
+    let eval_texture=first=="--dxil-eval-texture"||sampled.is_some();
     let eval_io=first=="--dxil-eval-io"||eval_cbv||eval_texture;
     let raw=first=="--bitcode";
     let records=first=="--records";
@@ -163,9 +164,9 @@ fn run()->Result<(),String>{
                 for (out,arg) in input.iter_mut().chain(texels.iter_mut().flatten()).zip(&raw_inputs){
                     *out=arg.to_str().ok_or("non-UTF8 texture input")?.parse().map_err(|_|"invalid texture f32")?;
                 }
-                let p=shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,&sig).map_err(|e|format!("DXIL texture body: {e:?}"))?;
+                let p=if sampled.is_some(){shader_module_values::compile_stage_sampled(program.payload,&m,program.major,program.minor,&sig)}else{shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,&sig)}.map_err(|e|format!("DXIL texture body: {e:?}"))?;
                 let image=shader_module_values::TextureView::new(2,3,&texels).map_err(|e|format!("DXIL texture view: {e:?}"))?;
-                let [a,b,c,d]=p.run_with_texture(input,image).map_err(|e|format!("DXIL texture evaluation: {e:?}"))?;
+                let [a,b,c,d]=if let Some(filter)=sampled{p.run_with_sampler(input,image,filter)}else{p.run_with_texture(input,image)}.map_err(|e|format!("DXIL texture evaluation: {e:?}"))?;
                 println!("result={a},{b},{c},{d}");
                 println!("Restricted offline texture load only; GPU execution remains unverified.");
                 return Ok(());
