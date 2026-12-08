@@ -72,6 +72,7 @@ mod framebuffer;
 mod gpt;
 mod hardware;
 mod network_inventory;
+mod net_pci;
 #[cfg(feature = "firmware-network-probe")]
 mod firmware_network;
 #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
