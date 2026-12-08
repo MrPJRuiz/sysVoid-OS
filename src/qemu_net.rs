@@ -109,18 +109,36 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
         crate::net_ipv6::parse(&b[14..]).is_ok_and(|p|p.src==ROUTER_IP&&crate::net_ipv6::advertisement(&p).is_ok())
     })?;
     serial::write(b"sysVoid: native QEMU NIC IPv6 router advertisement received\r\n");
-    // Static fixture addresses, known neighbor MAC and fixed DNS tuple:
+    // Discover the peer's link-layer address through an actual NS/NA exchange.
+    // The fixture uses static addresses and a bounded polling window, not SLAAC.
+    let ns=crate::net_nd::resolve(GUEST_IP,ROUTER_IP,MAC)
+        .map_err(|_|&b"NIC fixture: neighbor solicitation failed\r\n"[..])?;
+    let mut neighbor=[0u8;86];
+    let dest=crate::net_ipv6::multicast_mac(crate::net_ipv6::solicited_node(ROUTER_IP))
+        .ok_or(&b"NIC fixture: multicast mapping failed\r\n"[..])?;
+    neighbor[..6].copy_from_slice(&dest);neighbor[6..12].copy_from_slice(&MAC);neighbor[12..14].copy_from_slice(&[0x86,0xdd]);neighbor[14..].copy_from_slice(&ns);
+    transmit(base,tx,&mut txbuf,1,&neighbor)?;
+    let mut resolved=None;
+    receive(base,rx,buffers,&mut cursor,|b|{
+        if b[..6]!=MAC||b[12..14]!=[0x86,0xdd]{return false}
+        let Ok(p)=crate::net_ipv6::parse(&b[14..])else{return false};
+        let pending=crate::net_nd::Pending{local:GUEST_IP,target:ROUTER_IP,expires:1};
+        resolved=pending.accept(&p,b[6..12].try_into().unwrap(),0).ok();resolved.is_some()
+    })?;
+    let resolved=resolved.ok_or(&b"NIC fixture: neighbor missing\r\n"[..])?;
+    serial::write(b"sysVoid: native QEMU NIC IPv6 neighbor resolution verified\r\n");
+    // Static fixture addresses and fixed DNS tuple:
     // isolated peer only. Do not use these as production address or entropy policy.
     let mut dns=[0u8;512];
     let n=crate::net_dns::query("jarvis.example",0x5356,crate::net_dns::Family::V6,&mut dns)
         .map_err(|_|&b"NIC fixture: DNS encode failed\r\n"[..])?;
     let mut datagram=[0u8;574];
-    datagram[..6].copy_from_slice(&ROUTER);datagram[6..12].copy_from_slice(&MAC);datagram[12..14].copy_from_slice(&[0x86,0xdd]);
+    datagram[..6].copy_from_slice(&resolved);datagram[6..12].copy_from_slice(&MAC);datagram[12..14].copy_from_slice(&[0x86,0xdd]);
     let size=crate::net_ipv6::encode_udp(GUEST_IP,ROUTER_IP,53056,53,&dns[..n],&mut datagram[14..])
         .map_err(|_|&b"NIC fixture: UDP encode failed\r\n"[..])?;
-    transmit(base,tx,&mut txbuf,1,&datagram[..14+size])?;
+    transmit(base,tx,&mut txbuf,2,&datagram[..14+size])?;
     receive(base,rx,buffers,&mut cursor,|b|{
-        if b[..6]!=MAC||b[6..12]!=ROUTER||b[12..14]!=[0x86,0xdd]{return false}
+        if b[..6]!=MAC||b[6..12]!=resolved||b[12..14]!=[0x86,0xdd]{return false}
         let Ok(p)=crate::net_ipv6::parse(&b[14..])else{return false};
         if p.src!=ROUTER_IP||p.dst!=GUEST_IP||p.payload.len()<8||p.payload[..4]!=[0,53,0xcf,0x40]{return false}
         let Ok(d)=crate::net_ipv6::udp_payload(&p)else{return false};
@@ -134,13 +152,13 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
         .map_err(|_|&b"NIC fixture: TCP open failed\r\n"[..])?;
     let syn=open.syn().map_err(|_|&b"NIC fixture: TCP SYN failed\r\n"[..])?;
     let mut tcp=[0u8;128];
-    tcp[..6].copy_from_slice(&ROUTER);tcp[6..12].copy_from_slice(&MAC);tcp[12..14].copy_from_slice(&[0x86,0xdd]);
+    tcp[..6].copy_from_slice(&resolved);tcp[6..12].copy_from_slice(&MAC);tcp[12..14].copy_from_slice(&[0x86,0xdd]);
     let n=crate::net_tcp::encode(GUEST_IP,ROUTER_IP,&syn,&mut tcp[14..])
         .map_err(|_|&b"NIC fixture: TCP encode failed\r\n"[..])?;
-    transmit(base,tx,&mut txbuf,2,&tcp[..14+n])?;
+    transmit(base,tx,&mut txbuf,3,&tcp[..14+n])?;
     let mut ack=None;
     receive(base,rx,buffers,&mut cursor,|b|{
-        if b[..6]!=MAC||b[6..12]!=ROUTER||b[12..14]!=[0x86,0xdd]{return false}
+        if b[..6]!=MAC||b[6..12]!=resolved||b[12..14]!=[0x86,0xdd]{return false}
         let Ok(p)=crate::net_ipv6::parse(&b[14..])else{return false};
         if p.src!=ROUTER_IP||p.dst!=GUEST_IP{return false}
         let Ok(s)=crate::net_tcp::decode(&p)else{return false};
@@ -150,15 +168,15 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
     let ack=ack.ok_or(&b"NIC fixture: TCP SYN ACK missing\r\n"[..])?;
     let n=crate::net_tcp::encode(GUEST_IP,ROUTER_IP,&ack,&mut tcp[14..])
         .map_err(|_|&b"NIC fixture: TCP ACK encode failed\r\n"[..])?;
-    transmit(base,tx,&mut txbuf,3,&tcp[..14+n])?;
+    transmit(base,tx,&mut txbuf,4,&tcp[..14+n])?;
     serial::write(b"sysVoid: native QEMU NIC IPv6 TCP active-open handshake sent\r\n");
     let request=open.send(b"SYSVOID-PING").map_err(|_|&b"NIC fixture: TCP send failed\r\n"[..])?;
     let n=crate::net_tcp::encode(GUEST_IP,ROUTER_IP,&request,&mut tcp[14..])
         .map_err(|_|&b"NIC fixture: TCP data encode failed\r\n"[..])?;
-    transmit(base,tx,&mut txbuf,4,&tcp[..14+n])?;
+    transmit(base,tx,&mut txbuf,5,&tcp[..14+n])?;
     let mut data_ack=None;
     receive(base,rx,buffers,&mut cursor,|b|{
-        if b[..6]!=MAC||b[6..12]!=ROUTER||b[12..14]!=[0x86,0xdd]{return false}
+        if b[..6]!=MAC||b[6..12]!=resolved||b[12..14]!=[0x86,0xdd]{return false}
         let Ok(p)=crate::net_ipv6::parse(&b[14..])else{return false};
         if p.src!=ROUTER_IP||p.dst!=GUEST_IP{return false}
         let Ok(s)=crate::net_tcp::decode(&p)else{return false};
@@ -168,7 +186,7 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
     let ack=data_ack.ok_or(&b"NIC fixture: TCP response missing\r\n"[..])?;
     let n=crate::net_tcp::encode(GUEST_IP,ROUTER_IP,&ack,&mut tcp[14..])
         .map_err(|_|&b"NIC fixture: TCP response ACK encode failed\r\n"[..])?;
-    transmit(base,tx,&mut txbuf,5,&tcp[..14+n])?;
+    transmit(base,tx,&mut txbuf,6,&tcp[..14+n])?;
     serial::write(b"sysVoid: native QEMU NIC IPv6 TCP payload roundtrip verified\r\n");
     Ok(())
 }
