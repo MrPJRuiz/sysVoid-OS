@@ -420,3 +420,8 @@ The previous 66-step PE gate passed and the 20-commit graphics batch was advance
 ### Native explicit LOD draw integration
 
 The prior graphics batch passed all twelve DXC/native QEMU steps (47984218448); hosted PE is still running. A dynamic sampler PSO now first attempts the prior mip-zero compiler and, when needed, compiles explicit LOD operations. The immutable captured sampler carries a finite nonnegative MaxLOD; MinLOD remains zero. The transaction constructs the exact resource mip-chain view and selects the mip shader path only for an explicit-LOD program, while old programs read level zero. No mutable global sampler state is introduced. The new implementation is unverified and still needs native real-DXC mip draw/copy qualification. Static samplers remain mip-zero restricted.
+
+
+### Native explicit mip qualification
+
+Added a genuine DXC SampleLevel(...,1) fixture and shared supervisor hosted/native draw oracle. A second mip is populated through the public CopyTextureRegion method, and the same shader tests point/linear level-one output and MaxLOD=0 clamping with rollback failures. The texture allocation in this test is a supervisor fixture; public committed-resource creation/footprint and independent multi-mip PE tests still require qualification. Changes are not yet tested.
