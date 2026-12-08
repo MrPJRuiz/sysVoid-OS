@@ -340,6 +340,17 @@ def main():
                     invoke([inspector, "--srv-static-sampler", str(broken)], expected_error="restricted static sampler: unsupported layout")
                 else:
                     invoke(cmd, expected_error="restricted static sampler: unsupported layout")
+        # Resource-free DXIL lowering: genuine DXC shaders, not handcrafted IR.
+        for name, profile, source, marker in (
+            ("tgsi-vs", "vs_6_0", "float4 main(float4 p : POSITION) : SV_Position { return p; }", "DCL OUT[0], POSITION"),
+            ("tgsi-ps", "ps_6_0", "float4 main(float4 p : SV_Position) : SV_Target { return float4(p.x * 0.0625,0.25,0.5,1); }", "MUL TEMP["),
+        ):
+            hlsl = root / f"{name}.hlsl"
+            binary = hlsl.with_suffix(".dxil")
+            hlsl.write_text(source, encoding="ascii")
+            invoke([dxc, "-Gis", "-T", profile, "-E", "main", "-Fo", str(binary), str(hlsl)])
+            output = invoke([inspector, "--dxil-tgsi", str(binary)], marker=marker)
+            assert output.rstrip().endswith("END")
         # Genuine DXC dynamic LOD uses the explicit offline mip-chain path.
         mip_hlsl = root / "mipped-pixel.hlsl"
         mip_binary = mip_hlsl.with_suffix(".dxil")
