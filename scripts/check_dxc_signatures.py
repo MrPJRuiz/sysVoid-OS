@@ -252,6 +252,32 @@ def main():
                 else:
                     invoke(cmd, expected_error=texture_errors)
             invoke([inspector, "--dxil-texture", binaries["pixel"]], expected_error=texture_errors)
+        # Actual serialized root tables, not hand-encoded substitutes.
+        for version, profile, flags in (
+            (1, "rootsig_1_0", ""),
+            (2, "rootsig_1_1", ", flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE"),
+        ):
+            for label, register, visibility, accepted in (
+                ("single", "t0", "SHADER_VISIBILITY_PIXEL", True),
+                ("all", "t0", "SHADER_VISIBILITY_ALL", True),
+                ("wrong-register", "t1", "SHADER_VISIBILITY_PIXEL", False),
+                ("vertex-only", "t0", "SHADER_VISIBILITY_VERTEX", False),
+            ):
+                hlsl = root / f"root-srv-{version}-{label}.hlsl"
+                binary = hlsl.with_suffix(".bin")
+                signature = f"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV({register}{flags}), visibility={visibility})"
+                hlsl.write_text(f'#define ROOT_SIGNATURE "{signature}"\n', encoding="ascii")
+                invoke([dxc, "-T", profile, "-E", "ROOT_SIGNATURE", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--srv-root-table", str(binary)]
+                if accepted:
+                    marker = f"single_srv_root_table=true version={version} pixel_only={str(label == 'single').lower()}"
+                    print(invoke(cmd, marker=marker).strip())
+                    broken = root / "truncated-root.bin"
+                    broken.write_bytes(binary.read_bytes()[:-1])
+                    invoke([inspector, "--srv-root-table", str(broken)], expected_error="restricted SRV root table: unsupported layout")
+                else:
+                    invoke(cmd, expected_error="restricted SRV root table: unsupported layout")
+        invoke([inspector, "--srv-root-table", binaries["pixel"]], expected_error="restricted SRV root table: unsupported layout")
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
