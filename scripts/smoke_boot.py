@@ -1257,6 +1257,10 @@ def smoke(
                             verify_ext4_write(work, JOURNAL_PAYLOAD)
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
+                        if os.environ.get("SYSVOID_TEST_WIDE_USER")=="1":
+                            if b"sysVoid: sparse 512 MiB user aperture cross-leaf isolation verified" not in output:
+                                raise SystemExit("Wide user address-space oracle missing")
+                            print("PASS: sparse multi-leaf mapping, cross-leaf copy and permission guards")
                         if installed:
                             if b"SVDBG1 userspace=launch" not in output:
                                 raise SystemExit("Installed disk did not reach userspace launch")
