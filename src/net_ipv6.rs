@@ -101,6 +101,19 @@ pub fn tentative_address(prefix:Ip6,iid:[u8;8])->Result<Ip6,Error>{
     if prefix[8..]!=[0;8]||prefix[0]==0xff||iid==[0;8]||prefix==[0;16]{return Err(Error::Invalid)}
     let mut out=prefix;out[8..].copy_from_slice(&iid);Ok(out)
 }
+/// Encode one IPv6 UDP datagram, including mandatory pseudo-header checksum.
+pub fn encode_udp(src:Ip6,dst:Ip6,sport:u16,dport:u16,data:&[u8],out:&mut[u8])->Result<usize,Error>{
+    if src==[0;16]||src[0]==0xff||dst==[0;16]||sport==0||dport==0||data.len()>1232{return Err(Error::Invalid)}
+    let n=48+data.len();
+    if out.len()<n{return Err(Error::Truncated)}
+    let b=&mut out[..n];b.fill(0);b[0]=0x60;b[4..6].copy_from_slice(&((n-40)as u16).to_be_bytes());
+    b[6]=17;b[7]=64;b[8..24].copy_from_slice(&src);b[24..40].copy_from_slice(&dst);
+    b[40..42].copy_from_slice(&sport.to_be_bytes());b[42..44].copy_from_slice(&dport.to_be_bytes());
+    b[44..46].copy_from_slice(&((n-40)as u16).to_be_bytes());b[48..].copy_from_slice(data);
+    let c=transport_checksum(src,dst,17,&b[40..])?;
+    b[46..48].copy_from_slice(&if c==0{65535u16}else{c}.to_be_bytes());
+    Ok(n)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -124,6 +137,12 @@ mod tests{
         assert_eq!(advertisement(&Packet{hop:64,..p}),Err(Error::Invalid));
         b[17]=0;b[2..4].fill(0);let c=transport_checksum(s,d,58,&b).unwrap();b[2..4].copy_from_slice(&c.to_be_bytes());
         assert_eq!(advertisement(&Packet{src:s,dst:d,next:58,hop:255,payload:&b}),Err(Error::Invalid));
+    }
+    #[test]fn udp_encode(){
+        let (s,d)=addresses();let mut b=[0u8;1280];let n=encode_udp(s,d,53056,53,b"test",&mut b).unwrap();
+        let p=parse(&b[..n]).unwrap();assert_eq!(udp_payload(&p).unwrap(),b"test");
+        assert_eq!(encode_udp([0;16],d,1,53,b"x",&mut b),Err(Error::Invalid));
+        assert_eq!(encode_udp(s,d,1,53,b"x",&mut b[..48]),Err(Error::Truncated));
     }
     #[test]fn udp(){
         let (s,d)=addresses();let mut b=[0u8;49];b[0]=0x60;b[5]=9;b[6]=17;b[7]=64;b[8..24].copy_from_slice(&s);b[24..40].copy_from_slice(&d);b[40..].copy_from_slice(&[0,1,0,2,0,9,0,0,42]);
