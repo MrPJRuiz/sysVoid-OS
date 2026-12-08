@@ -310,6 +310,9 @@ record:
     // Match the last texel in the middle row: the first column is zero.
     mov dword ptr [rax+772],0x00808040
 .endif
+.if cbv_mode == 5
+    mov dword ptr [rax+1536],0x00ff0000
+.endif
 .endif
     mov rcx,[rsp+368]
     xor edx,edx
@@ -372,6 +375,23 @@ record:
     mov qword ptr [rsp+48],0
     mov rax,[r13]
     call qword ptr [rax+128]
+.if cbv_mode == 5
+    // Separate placed footprint for mip level 1, with disjoint upload bytes.
+    mov dword ptr [rsp+656],1
+    mov qword ptr [rsp+704],1536
+    mov dword ptr [rsp+716],1
+    mov dword ptr [rsp+720],1
+    mov rcx,r13
+    lea rdx,[rsp+640]
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword ptr [rsp+32],0
+    lea rax,[rsp+688]
+    mov [rsp+40],rax
+    mov qword ptr [rsp+48],0
+    mov rax,[r13]
+    call qword ptr [rax+128]
+.endif
     mov dword ptr [rsp+500],1024
     mov dword ptr [rsp+504],128
     mov rcx,r13
@@ -379,7 +399,7 @@ record:
     lea r8,[rsp+480]
     mov rax,[r13]
     call qword ptr [rax+208]
-.if cbv_mode == 4
+.if cbv_mode >= 4
     // Separate shader-visible sampler heap, using its second descriptor.
     mov rcx,rbx
     lea rdx,[rip+sampler_heap_desc]
@@ -566,7 +586,7 @@ cbv_updated:
     call qword ptr [rax+16]
     test eax,eax
     jnz fail
-.if cbv_mode == 4
+.if cbv_mode >= 4
     mov rcx,[rsp+736]
     mov rax,[rcx]
     call qword ptr [rax+16]
@@ -725,6 +745,25 @@ pixel:
 cbv_odd:
     or eax,0x40ff0000
     jmp check
+.elseif cbv_mode == 5
+    // Odd PID uses MaxLOD zero, even PID reads the uploaded blue mip.
+    cmp dword ptr [rsp+180],0
+    jne mip_base_pixel
+    mov eax,0xffffffff
+    test ecx,ecx
+    jne mip_green
+    mov al,128
+mip_green:
+    test edi,edi
+    jne check
+    mov ah,128
+    jmp check
+mip_base_pixel:
+    mov eax,0xffffffff
+    test ecx,ecx
+    jne check
+    mov al,192
+    jmp check
 .elseif cbv_mode >= 3
     // Odd PID: point sampler (root 1.0), z=.5.
     // Even PID: linear sampler (root 1.1), z=.25.
@@ -853,7 +892,9 @@ readback_desc:
 .p2align 3
 description:
     .long 1,0
-.if cbv_mode >= 2
+.if cbv_mode == 5
+    .quad 0,2048
+.elseif cbv_mode >= 2
     .quad 0,1536
 .else
     .quad 0,512
@@ -868,20 +909,28 @@ rtv_heap_desc:
 .if cbv_mode >= 2
 srv_heap_desc:
     .long 0,1,1,0
-.if cbv_mode == 4
+.if cbv_mode >= 4
 sampler_heap_desc:
     .long 1,2,1,0
 point_sampler_desc:
     .long 0,3,3,3,0,1,8,0,0,0,0,0,0
 linear_sampler_desc:
+.if cbv_mode == 5
+    .long 0x15,3,3,3,0,1,8,0,0,0,0,0,0x3f800000
+.else
     .long 0x15,3,3,3,0,1,8,0,0,0,0,0,0
+.endif
 .endif
 .p2align 3
 srv_texture_desc:
     .long 3,0
     .quad 0,2
     .long 3
+.if cbv_mode == 5
+    .short 1,2
+.else
     .short 1,1
+.endif
     .long 28,1,0,0,0,0
 .endif
 heap_iid:
