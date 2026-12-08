@@ -340,6 +340,14 @@ fn kernel_main(
                     serial::write(b"sysVoid: GPU firmware aperture index=");serial::write_hex(i as u64);serial::write(b" base=");serial::write_hex(bar.base());serial::write(b" length=");serial::write_hex(bar.len());serial::write(b"\r\n");
                 }}
                 if !resources.apertures_complete(){serial::write(b"sysVoid: GPU firmware aperture inventory incomplete; no MMIO mapping\r\n");}
+                if let Some(msi)=resources.interrupt.msi{
+                    serial::write(b"sysVoid: GPU MSI vector capacity=");serial::write_hex(u64::from(msi.vectors));serial::write(b"; route not owned\r\n");
+                }
+                if let Some(msix)=resources.interrupt.msix{
+                    serial::write(b"sysVoid: GPU MSI-X vector capacity=");serial::write_hex(u64::from(msix.vectors));
+                    if msix.locations(&resources).is_some(){serial::write(b"; table ranges valid, route not owned\r\n");}
+                    else{serial::write(b"; table ranges refused, route not owned\r\n");}
+                }
             }
             else{serial::write(b" resource snapshot unavailable; driver unbound\r\n");}
         }
