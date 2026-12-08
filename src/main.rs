@@ -176,8 +176,8 @@ mod shader_module_values;
 mod software_gpu;
 #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
 mod software_gpu_calls;
-#[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
 mod graphics_inventory;
+mod gpu_driver_catalog;
 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
 mod virtio_gpu_pci;
 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
@@ -224,7 +224,6 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
             let mut context = KernelContext {
                 memory_map,
                 framebuffer,
-                #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
                 graphics: _inventory.graphics,
                 #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
                 virtio_gpu: _inventory.virtio_gpu,
@@ -247,7 +246,6 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
 struct KernelContext {
     memory_map: uefi::MemoryMap,
     framebuffer: Option<framebuffer::Framebuffer>,
-    #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     graphics: graphics_inventory::Catalog,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
     virtio_gpu:Option<virtio_gpu_pci::Endpoint>,
@@ -264,7 +262,6 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
     kernel_main(
         context.memory_map,
         context.framebuffer,
-        #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
         context.graphics,
         #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
         context.virtio_gpu,
@@ -280,7 +277,6 @@ unsafe extern "sysv64" fn kernel_entry(context: *mut c_void) -> ! {
 fn kernel_main(
     memory_map: uefi::MemoryMap,
     #[allow(unused_mut)] mut framebuffer: Option<framebuffer::Framebuffer>,
-    #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     graphics: graphics_inventory::Catalog,
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
     virtio_gpu:Option<virtio_gpu_pci::Endpoint>,
@@ -315,6 +311,14 @@ fn kernel_main(
     } else {
         serial::write(b"sysVoid: no supported GOP framebuffer at 1920x1080 or higher\r\n");
     }
+    let plan=gpu_driver_catalog::InstallPlan::from_inventory(&graphics,framebuffer.is_some());
+    for profile in plan.bundled(){
+        serial::write(b"sysVoid: offline GPU development profile ");serial::write(profile.id().as_bytes());
+        if plan.detected(profile){serial::write(b" detected; native driver unavailable\r\n");}
+        else{serial::write(b" bundled; activation disabled\r\n");}
+    }
+    if !plan.inventory_complete{serial::write(b"sysVoid: GPU inventory incomplete; driver activation disabled\r\n");}
+    serial::write(b"sysVoid: GPU installer catalog ready; physical acceleration not available\r\n");
     #[cfg(all(
         feature = "nvme-self-test",
         any(
