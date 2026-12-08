@@ -287,6 +287,29 @@ def main():
                 else:
                     invoke(cmd, expected_error="restricted SRV root table: unsupported layout")
         invoke([inspector, "--srv-root-table", binaries["pixel"]], expected_error="restricted SRV root table: unsupported layout")
+        # Dynamic sampler table layout: separate heaps and no static sampler.
+        for version, profile, flags, sampler_flags in (
+            (1, "rootsig_1_0", "", ""),
+            (2, "rootsig_1_1", ", flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE", ", flags=DESCRIPTORS_VOLATILE"),
+        ):
+            for label, register, accepted in (("valid", "s0", True), ("wrong-register", "s1", False)):
+                hlsl = root / f"dynamic-sampler-{version}-{label}.hlsl"
+                binary = hlsl.with_suffix(".bin")
+                signature = (
+                    f"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0{flags}), visibility=SHADER_VISIBILITY_PIXEL), "
+                    f"DescriptorTable(Sampler({register}{sampler_flags}), visibility=SHADER_VISIBILITY_PIXEL)"
+                )
+                hlsl.write_text(f'#define ROOT_SIGNATURE "{signature}"\n', encoding="ascii")
+                invoke([dxc, "-T", profile, "-E", "ROOT_SIGNATURE", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--srv-dynamic-sampler", str(binary)]
+                if accepted:
+                    print(invoke(cmd, marker=f"srv_dynamic_sampler_tables=true version={version}").strip())
+                    invoke([inspector, "--srv-root-table", str(binary)], expected_error="restricted SRV root table: unsupported layout")
+                    broken = root / "truncated-dynamic-sampler.bin"
+                    broken.write_bytes(binary.read_bytes()[:-1])
+                    invoke([inspector, "--srv-dynamic-sampler", str(broken)], expected_error="restricted dynamic sampler: unsupported layout")
+                else:
+                    invoke(cmd, expected_error="restricted dynamic sampler: unsupported layout")
         # Genuine DXC immutable sampler signatures: exact mip-zero clamp policy.
         for version, profile, flags in (
             (1, "rootsig_1_0", ""),
