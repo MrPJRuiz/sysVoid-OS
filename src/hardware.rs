@@ -17,11 +17,8 @@ const PCI_IO: Guid = Guid(
 struct PciIo {
     before_pci_access: [usize; 6],
     read_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *mut c_void) -> Status,
-    #[cfg(feature = "nvme-self-test")]
     write_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *const c_void) -> Status,
-    #[cfg(all(any(feature = "usb-input-self-test",feature = "win32-render-self-test"), not(feature = "exception-self-test")))]
     after_config: [usize; 6],
-    #[cfg(all(any(feature = "usb-input-self-test",feature = "win32-render-self-test"), not(feature = "exception-self-test")))]
     get_location:
         extern "efiapi" fn(*mut Self, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
 }
@@ -30,7 +27,7 @@ struct PciIo {
 pub struct Inventory {
     #[cfg(all(feature = "virtio-gpu-self-test",not(feature = "exception-self-test")))]
     pub virtio_gpu:Option<crate::virtio_gpu_pci::Endpoint>,
-    #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+
     pub graphics:crate::graphics_inventory::Catalog,
     #[cfg(feature = "nvme-self-test")]
     pub qemu_nvme_bar: Option<usize>,
@@ -48,7 +45,7 @@ pub unsafe fn report(services: *const BootServices) -> Inventory {
         ((*services).locate_handle_buffer)(2, &PCI_IO, null_mut(), &mut count, &mut handles)
     };
     if status != 0 || handles.is_null() {
-        #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+
         inventory.graphics.mark_incomplete();
         serial::write(b"sysVoid: firmware PCI inventory unavailable\r\n");
         return inventory;
@@ -58,7 +55,7 @@ pub unsafe fn report(services: *const BootServices) -> Inventory {
         let handle = unsafe { handles.add(index).read() };
         if let Some(interface) = unsafe { uefi::protocol_on_handle(services, handle, &PCI_IO) } {
             unsafe { report_controller(interface.cast(), &mut inventory) };
-        }
+        }else{inventory.graphics.mark_incomplete();}
     }
     unsafe { ((*services).free_pool)(handles.cast()) };
     inventory
@@ -70,10 +67,10 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
     let status =
         unsafe { ((*pci).read_config)(pci, 2, 0, config.len(), config.as_mut_ptr().cast()) };
     if status != 0 || config[0] as u16 == 0xffff {
-        return;
+        _inventory.graphics.mark_incomplete();return;
     }
     let class = config[2] >> 16;
-    #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
+
     if (0x0300..=0x03ff).contains(&class){
         let (mut segment,mut bus,mut device,mut function)=(0,0,0,0);
         if unsafe{((*pci).get_location)(pci,&mut segment,&mut bus,&mut device,&mut function)}==0{
