@@ -77,6 +77,8 @@ mod net_pci;
 mod qemu_net;
 #[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
 mod net_ipv6;
+#[cfg(all(feature="qemu-net-self-test",not(feature="exception-self-test")))]
+mod net_dns;
 #[cfg(feature = "firmware-network-probe")]
 mod firmware_network;
 #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
