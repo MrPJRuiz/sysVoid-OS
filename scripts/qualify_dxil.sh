@@ -56,9 +56,13 @@ printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAY
 "$compiler/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/cbv11.bin" "$fixtures/cbv11.hlsl"
 printf '%s\n' 'cbuffer C : register(b0) { float4 tint; }; float4 main(float4 p : SV_Position) : SV_Target { return p * tint; }' > "$fixtures/cbv_pixel.hlsl"
 "$compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/cbv_pixel.dxil" "$fixtures/cbv_pixel.hlsl"
+printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE), visibility=SHADER_VISIBILITY_PIXEL)"' > "$fixtures/srv.hlsl"
+"$compiler/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/srv.bin" "$fixtures/srv.hlsl"
+printf '%s\n' 'Texture2D<float4> T : register(t0); float4 main(float4 p : SV_Position) : SV_Target { return T.Load(int3(1,2,0)) + p; }' > "$fixtures/srv_pixel.hlsl"
+"$compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/srv_pixel.dxil" "$fixtures/srv_pixel.hlsl"
 phase=hosted-draw
 rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o "$work/check-dxil-draw"
-"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin" "$fixtures/cbv_pixel.dxil"
+"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin" "$fixtures/cbv_pixel.dxil" "$fixtures/srv.bin" "$fixtures/srv_pixel.dxil"
 echo 'PASS: hosted DXIL qualification'
 if [[ $host_only == --host-only ]]; then exit 0; fi
 export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
