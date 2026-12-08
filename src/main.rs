@@ -423,7 +423,8 @@ fn kernel_main(
     #[cfg(all(feature = "win32-render-self-test", not(feature = "exception-self-test")))]
     {
         use graphics_inventory::{Driver,Family};
-        if !graphics.complete()||!graphics.iter().any(|a|a.family()==Family::QemuDisplay)
+        let required_family=if cfg!(feature="virtio-3d-capset-self-test"){Family::Virtio}else{Family::QemuDisplay};
+        if !graphics.complete()||!graphics.iter().any(|a|a.family()==required_family)
             ||graphics.iter().any(|a|a.driver()!=Driver::Unbound)
             ||graphics.software_driver()!=Driver::SoftwareReference{
             serial::write(b"sysVoid: graphics hardware inventory qualification refused\r\n");halt();
