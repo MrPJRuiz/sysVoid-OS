@@ -415,3 +415,8 @@ The separate offline compiler mode now resolves a scalar float LOD operand (incl
 ## Native mip resource layout and copy foundation
 
 The previous 66-step PE gate passed and the 20-commit graphics batch was advanced to staging. This new branch adds packed mip layout with bounded allocation and per-resource level count, subresource-indexed buffer/texture copies and one-subresource footprint queries. Mip textures require whole-resource transitions (ALL_SUBRESOURCES); mixed subresource states, multi-subresource footprint arrays and mip texture-to-texture copies are intentionally refused. The single-level behavior remains unchanged outside opt-in DXIL. Native mip draw binding and public rendering qualification follow separately. Changes unverified.
+
+
+### Native explicit LOD draw integration
+
+The prior graphics batch passed all twelve DXC/native QEMU steps (47984218448); hosted PE is still running. A dynamic sampler PSO now first attempts the prior mip-zero compiler and, when needed, compiles explicit LOD operations. The immutable captured sampler carries a finite nonnegative MaxLOD; MinLOD remains zero. The transaction constructs the exact resource mip-chain view and selects the mip shader path only for an explicit-LOD program, while old programs read level zero. No mutable global sampler state is introduced. The new implementation is unverified and still needs native real-DXC mip draw/copy qualification. Static samplers remain mip-zero restricted.
