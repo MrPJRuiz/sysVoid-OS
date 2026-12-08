@@ -59,6 +59,8 @@ jobs:
           target/network-tests/dns
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_tcp.rs -o target/network-tests/tcp
           target/network-tests/tcp
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_nd.rs -o target/network-tests/nd
+          target/network-tests/nd
       - name: Build read-only image
         shell: bash
         run: |
