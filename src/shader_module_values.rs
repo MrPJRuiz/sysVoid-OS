@@ -289,18 +289,25 @@ pub struct IoProgram{outputs:[u8;4],ops:[FloatOp;32],count:usize}
 enum FloatOp{Texture{ x:u16,y:u16,lane:u8 },CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
 /// Explicit CPU-only, single-mip RGBA32F image, row-major and bounded.
 #[derive(Clone,Copy)]
-pub struct TextureView<'a>{width:usize,height:usize,texels:&'a [[f32;4]]}
+pub struct TextureView<'a>{width:usize,height:usize,texels:TexturePixels<'a>}
+#[derive(Clone,Copy)]
+enum TexturePixels<'a>{Float(&'a [[f32;4]]),Rgba8(&'a [u8])}
 impl<'a> TextureView<'a>{
     pub fn new(width:usize,height:usize,texels:&'a [[f32;4]])->Result<Self,Error>{
         if !(1..=64).contains(&width)||!(1..=64).contains(&height)||width.checked_mul(height)!=Some(texels.len()){return Err(Error::Limit);}
-        Ok(Self{width,height,texels})
+        Ok(Self{width,height,texels:TexturePixels::Float(texels)})
+    }
+    pub fn rgba8(width:usize,height:usize,bytes:&'a [u8])->Result<Self,Error>{
+        if !(1..=64).contains(&width)||!(1..=64).contains(&height)||width.checked_mul(height).and_then(|n|n.checked_mul(4))!=Some(bytes.len()){return Err(Error::Limit);}
+        Ok(Self{width,height,texels:TexturePixels::Rgba8(bytes)})
     }
     fn load(&self,x:u16,y:u16,lane:u8)->Result<f32,Error>{
         let (x,y)=(usize::from(x),usize::from(y));
         if lane>=4{return Err(Error::Reference);}
         // Deliberately refuse out-of-range coordinates in this restricted evaluator.
         if x>=self.width||y>=self.height{return Err(Error::Reference);}
-        Ok(self.texels[y*self.width+x][lane as usize])
+        let index=y*self.width+x;
+        Ok(match self.texels{TexturePixels::Float(texels)=>texels[index][lane as usize],TexturePixels::Rgba8(bytes)=>f32::from(bytes[index*4+lane as usize])/255.0})
     }
 }
 impl IoProgram{
