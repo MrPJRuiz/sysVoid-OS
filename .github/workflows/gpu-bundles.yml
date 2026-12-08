@@ -1,10 +1,12 @@
 name: Native GPU installer catalog qualification
 on:
   push:
-    branches: [dev/native-gpu-driver-bundles, dev/win32-d3d12-real-dxc-staging, main]
+    branches: [dev/native-gpu-resource-contract, dev/native-gpu-driver-bundles, dev/win32-d3d12-real-dxc-staging, main]
     paths:
       - 'drivers/gpu/**'
       - 'src/gpu_driver_catalog.rs'
+      - 'src/gpu_mmio_contract.rs'
+      - 'src/uefi.rs'
       - 'src/graphics_inventory.rs'
       - 'src/main.rs'
       - 'src/hardware.rs'
