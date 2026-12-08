@@ -94,3 +94,28 @@ are constructed from caller-provided opaque interface IDs. A live DAD state
 machine, multicast membership, interface ID generation, router lifetimes and
 socket service remain future work. See RFC 4861/4862. These routines are
 host-tested separately and not active in the boot preview.
+
+## NIC resource and SLAAC qualification (staging)
+
+The read-only PCI inventory now decodes 32-/64-bit BARs and queries firmware
+GetBarAttributes for memory ranges. It validates identity translation, length,
+alignment and range overflow. On a Realtek 5GbE candidate with already-enabled
+memory decoding, it may read TxConfig at offset 0x40 via UEFI PCI I/O to report
+the silicon XID. It never enables decoding, writes registers, resets the device,
+or starts DMA. This is firmware inventory, not kernel MMIO ownership.
+Register reference: https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/realtek/r8169_main.c
+
+The standalone net_slaac.rs model handles one interface, one router and one
+/64 autonomous prefix. It requires explicit observation of a successful DAD
+interval before promoting addresses, tracks duplicates and monotonic lifetime
+expiry, and conservatively handles unauthenticated lifetime reductions. It is
+not bound to a live NIC or complete SLAAC implementation. No real address or
+route is configured. Multiple prefix/router selection, privacy IID generation,
+ND receive and timers remain outstanding.
+
+An experimental CI step now boots the firmware-probe EFI on an isolated QEMU
+user network (restrict=on). It requires a successful firmware DHCP marker and
+normal kernel boot. This step runs after the separately qualified offline ISO
+artifact is uploaded. A failed experimental test does not establish physical
+NIC failure, and a pass would not establish post-handoff connectivity.
+Native RTL8126 TX/RX, DMA isolation, PHY and firmware support remain blockers.
