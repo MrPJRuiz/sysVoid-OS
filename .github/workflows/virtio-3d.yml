@@ -1,7 +1,7 @@
 name: Virtio 3D rendering qualification
 on:
   push:
-    branches: [dev/dxil-mip-subresource-state, dev/dxil-mip-lod-range, dev/virtio-3d-region-copy, dev/win32-d3d12-real-dxc-staging]
+    branches: [dev/dxil-mip-subresource-state, dev/dxil-mip-lod-range, dev/virtio-3d-region-copy, dev/virtio-programmable-draw, dev/win32-d3d12-real-dxc-staging]
     paths:
       - 'src/virtio_gpu*.rs'
       - 'src/main.rs'
