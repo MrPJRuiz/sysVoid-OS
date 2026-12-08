@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import socket
@@ -1234,6 +1235,15 @@ def smoke(
                             verify_ext4_write(work, JOURNAL_PAYLOAD)
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
+                        report_path = os.environ.get("SYSVOID_DEBUG_REPORT")
+                        if report_path and mode == "normal" and iso_usb:
+                            from sysvoid_chat import parse_log
+                            report = parse_log(output)
+                            required = {"boot_started","kernel_entered","memory_verified","firmware_display","stack_verified","timer_verified","userspace_launch_attempted"}
+                            if not required.issubset(report["observed_events"]) or report["build"] != os.environ.get("SYSVOID_BUILD_SHA") or "kernel_panic" in report["observed_events"]:
+                                raise SystemExit("Structured debugging report did not match the boot oracle")
+                            Path(report_path).write_text(json.dumps(report, indent=2)+"\n")
+                            print("PASS: structured diagnostic bridge observed the tested USB boot")
                         print(f"PASS: {outcome}")
                         return
                     if process.poll() is not None:
