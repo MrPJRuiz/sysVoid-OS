@@ -30,6 +30,17 @@ EVENTS = {
     b"userspace=unavailable": "boot_executable_unavailable",
     b"boot=handoff-failed": "firmware_handoff_failed",
     b"panic=observed": "kernel_panic",
+    b"net=realtek5g-candidate": "realtek5g_candidate",
+    b"net=intel-wifi7-candidate": "intel_wifi7_candidate",
+    b"net=other-ethernet": "other_ethernet",
+    b"net=other-network": "other_network",
+    b"net=firmware-pxe-unavailable": "firmware_pxe_unavailable",
+    b"net=firmware-pxe-ambiguous": "firmware_pxe_ambiguous",
+    b"net=firmware-pxe-starting": "firmware_pxe_starting",
+    b"net=firmware-pxe-start-failed": "firmware_pxe_start_failed",
+    b"net=firmware-pxe-stop-failed": "firmware_pxe_stop_failed",
+    b"net=firmware-dhcp4-ok": "firmware_dhcp4_ok",
+    b"net=firmware-dhcp4-failed": "firmware_dhcp4_failed",
 }
 BEGIN = PREFIX + b"boot=begin"
 VERSION = re.compile(rb"SVDBG1 version=([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})")
