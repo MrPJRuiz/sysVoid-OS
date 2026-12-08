@@ -76,7 +76,13 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
         if unsafe{((*pci).get_location)(pci,&mut segment,&mut bus,&mut device,&mut function)}==0{
             if let Some(adapter)=crate::graphics_inventory::Address::checked(segment,bus,device,function)
                 .and_then(|address|crate::graphics_inventory::Adapter::from_config(address,config)){
-                _inventory.graphics.record(adapter);
+                use crate::graphics_inventory::Family;
+                if matches!(adapter.family(),Family::Nvidia|Family::Amd|Family::Intel){
+                    let mut raw=[0u8;256];
+                    let readable=unsafe{((*pci).read_config)(pci,0,0,raw.len(),raw.as_mut_ptr().cast())}==0;
+                    if let Some(a)=readable.then(||adapter.with_resources(&raw)).flatten(){_inventory.graphics.record(a);}
+                    else{_inventory.graphics.record(adapter);_inventory.graphics.mark_incomplete();}
+                }else{_inventory.graphics.record(adapter);}
             }else{_inventory.graphics.mark_incomplete();}
         }else{_inventory.graphics.mark_incomplete();}
     }
