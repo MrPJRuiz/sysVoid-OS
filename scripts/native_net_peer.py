@@ -114,7 +114,51 @@ def reply(frame):
     return bytes.fromhex("333300000001") + ROUTER + b"\x86\xdd" + ip + body
 
 
+def dhcp_reply(frame, expected_kind):
+    if len(frame)<342 or frame[:14]!=b"\xff"*6+GUEST+b"\x08\x00":
+        return None
+    h=frame[14:34]
+    if h[0]!=0x45 or h[9]!=17 or h[12:20]!=b"\x00"*4+b"\xff"*4 or checksum(h)!=0:
+        return None
+    n=int.from_bytes(h[2:4],"big")
+    if n!=328 or len(frame)<14+n:
+        return None
+    udp=frame[34:14+n]
+    sport,dport,size,check=struct.unpack("!HHHH",udp[:8])
+    if (sport,dport,size)!=(68,67,len(udp)) or not check or checksum(h[12:20]+struct.pack("!BBH",0,17,size)+udp)!=0:
+        return None
+    b=udp[8:]
+    if b[:4]!=bytes([1,1,6,0]) or b[4:8]!=bytes.fromhex("53560042") or b[10:12]!=bytes([128,0]) or b[28:34]!=GUEST or b[236:240]!=bytes([99,130,83,99]):
+        return None
+    opts={};i=240
+    while i<len(b):
+        k=b[i];i+=1
+        if k==0:continue
+        if k==255:break
+        if i>=len(b):return None
+        size=b[i];i+=1
+        if i+size>len(b) or k in opts:return None
+        opts[k]=b[i:i+size];i+=size
+    else:return None
+    server=bytes([192,0,2,1]);address=bytes([192,0,2,20])
+    if opts.get(53)!=bytes([expected_kind]) or opts.get(61)!=b"\x01"+GUEST:return None
+    if expected_kind==3 and (opts.get(50)!=address or opts.get(54)!=server):return None
+    if expected_kind==1 and (50 in opts or 54 in opts):return None
+    payload=bytearray(300);payload[:4]=bytes([2,1,6,0]);payload[4:8]=b[4:8];payload[16:20]=address;payload[28:34]=GUEST;payload[236:240]=b[236:240]
+    o=bytes([53,1,2 if expected_kind==1 else 5,54,4])+server+bytes([1,4,255,255,255,0,3,4])+server+bytes([6,4,192,0,2,53,51,4,0,0,14,16,255])
+    payload[240:240+len(o)]=o
+    dest=b"\xff"*4
+    u=bytearray(struct.pack("!HHHH",67,68,308,0)+payload)
+    u[6:8]=struct.pack("!H",checksum(server+dest+struct.pack("!BBH",0,17,len(u))+u) or 65535)
+    ip=bytearray(struct.pack("!BBHHHBBH",0x45,0,328,0,0x4000,64,17,0)+server+dest)
+    ip[10:12]=struct.pack("!H",checksum(ip))
+    return b"\xff"*6+ROUTER+b"\x08\x00"+ip+u
+
+
 class Peer:
+    def __init__(self, ipv4_only=False):
+        self.ipv4_only=ipv4_only
+
     def __enter__(self):
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1",0))
@@ -122,6 +166,9 @@ class Peer:
         self.listener.settimeout(0.2)
         self.stop = threading.Event()
         self.exchanged = threading.Event()
+        self.rs_seen = threading.Event()
+        self.dhcp_offer = threading.Event()
+        self.dhcp_ack = threading.Event()
         self.dns_exchanged = threading.Event()
         self.neighbor_exchanged = threading.Event()
         self.tcp_exchanged = threading.Event()
@@ -168,6 +215,18 @@ class Peer:
                         frame = bytes(buf[4:4+length])
                         del buf[:4+length]
                         answer = reply(frame)
+                        if self.ipv4_only:
+                            if answer is not None:
+                                self.rs_seen.set()
+                                continue # Simulate an IPv4-only LAN.
+                            if not self.rs_seen.is_set():
+                                continue
+                            kind=3 if self.dhcp_offer.is_set() else 1
+                            answer=dhcp_reply(frame,kind)
+                            if answer:
+                                conn.sendall(struct.pack("!I",len(answer))+answer)
+                                (self.dhcp_ack if kind==3 else self.dhcp_offer).set()
+                            continue
                         event = self.exchanged
                         if answer is None:
                             answer = neighbor_reply(frame)
