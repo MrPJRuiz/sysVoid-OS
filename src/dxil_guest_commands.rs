@@ -270,7 +270,7 @@ impl Objects{
         let Some(format)=crate::shader_module_values::TextureFormat::dxgi(b.format)else{return false;};
         b.texture&&b.heap==1&&b.mapped==0&&b.maps==0&&
             (1..=64).contains(&b.width)&&(1..=64).contains(&b.height)&&
-            b.size==usize::from(b.width)*usize::from(b.height)*format.bytes()
+            crate::shader_module_values::TextureMipChain::new(b.width.into(),b.height.into(),self.mip_levels[resource.slot].into(),format,&self.storage[resource.slot][..b.size]).is_ok()
     }
     fn write_srv(&mut self,handle:u64,resource:Resource)->bool{
         if self.removed||!self.srv_texture_valid(resource){return false;}
