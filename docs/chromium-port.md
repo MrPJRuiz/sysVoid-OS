@@ -61,3 +61,19 @@ unchanged. No browser execution, larger runtime mapping or delayed binding
 is claimed. See https://learn.microsoft.com/en-us/windows/win32/debug/pe-format
 for the delay directory layout. The actual snapshot is recorded with hashes
 in the audit artifact; no upstream binary is redistributed in this change.
+
+## Address space prerequisite
+
+Run 48097147715 measured chrome.dll at 357,572,608 mapped bytes and found
+11 delayed module names in chrome.exe. Delay module inspection on the DLL
+still rejected its metadata (Name); ordinary runtime admission remains
+unchanged. The current kernel also uses a single 2 MiB user leaf table,
+which is a stricter runtime constraint than the PE image size limit.
+The new opt-in wide-user-self-test uses sparse 4 KiB leaf tables within a
+512 MiB aperture, and replaces per-page stack bitmaps with page-rounded
+interval checks. A boot oracle tests cross-leaf copy, a mapping at 400 MiB,
+read-only protection and guard holes, then runs the ordinary two ring-3
+ELF tasks with their stacks in the last leaf. Legacy Win32 memory fixture
+combinations are refused in this feature. This is not yet a Chromium
+loader or a general virtual memory allocator. Runtime PE image admission,
+TLS, delay binding, unwind, sandbox and browser execution remain open.
