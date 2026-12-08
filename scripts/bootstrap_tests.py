@@ -1,4 +1,5 @@
 """Install pinned development test tools locally, without changing system packages."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -93,6 +94,9 @@ def python() -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--boot-only", action="store_true", help="Skip storage-only tools for read-only boot checks")
+    args = parser.parse_args()
     if os.uname().sysname != "Linux" or os.uname().machine != "x86_64":
         raise SystemExit("This bootstrap currently supports x86-64 Linux hosts")
     DEST.mkdir(exist_ok=True)
@@ -100,10 +104,12 @@ def main() -> None:
     if stamp.is_file() and json.loads(stamp.read_text()) != VERSIONS:
         raise SystemExit("Tool pins changed; select a fresh .test-tools directory before bootstrapping")
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = [pool.submit(job) for job in (rust, ext4, qemu, python)]
+        jobs = (rust, qemu, python) if args.boot_only else (rust, ext4, qemu, python)
+        results = [pool.submit(job) for job in jobs]
         for result in results:
             result.result()
-    stamp.write_text(json.dumps(VERSIONS, indent=2) + "\n")
+    if not args.boot_only:
+        stamp.write_text(json.dumps(VERSIONS, indent=2) + "\n")
     environment = DEST / "env.sh"
     environment.write_text("\n".join([
         "export SYSVOID_TEST_TOOLS=" + shlex.quote(str(DEST)),
@@ -117,7 +123,10 @@ def main() -> None:
     ]) + "\n")
     # Populate Cargo caches while online; all verification commands stay offline.
     cargo_environment = os.environ | {"RUSTUP_HOME": str(DEST / "rustup"), "CARGO_HOME": str(DEST / "cargo")}
-    for manifest in (ROOT / "Cargo.toml", ROOT / "tools/storage-check/Cargo.toml"):
+    manifests = [ROOT / "Cargo.toml"]
+    if not args.boot_only:
+        manifests.append(ROOT / "tools/storage-check/Cargo.toml")
+    for manifest in manifests:
         run(str(DEST / "cargo/bin/cargo"), "fetch", "--locked", "--manifest-path", str(manifest), env=cargo_environment)
     print(f"Ready. Load {environment} before running storage checks.")
 
