@@ -86,6 +86,111 @@ impl Inventory{
         Ok(out)
     }
 }
+
+/// A firmware-rooted PCI path, not an unverified flat bus/device/function.
+/// The caller must independently discover and validate every bridge hop.
+/// This is a read-only routing candidate, NEVER permission to activate DMA.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Hop{pub device:u8,pub function:u8}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum RouteError{Invalid(Error),Unsupported,Ambiguous,ReservedMemory,Unrouted}
+impl From<Error> for RouteError{fn from(e:Error)->Self{Self::Invalid(e)}}
+
+/// Match endpoint scopes exactly and subhierarchy scopes by a strict path
+/// prefix. IOAPIC/HPET scopes are not PCI endpoint scopes. Unknown scope
+/// types are refused rather than treated as an unclaimed requester.
+fn scope_matches(bytes:&[u8],root:u8,path:&[Hop])->Result<bool,RouteError>{
+    let mut matched=false;
+    let mut at=0;
+    while at<bytes.len(){
+        let h=bytes.get(at..at+6).ok_or(Error::Length)?;
+        let len=usize::from(h[1]);
+        if len<8||len%2!=0{return Err(Error::Length.into());}
+        let row=bytes.get(at..at+len).ok_or(Error::Length)?;
+        let hops=&row[6..];
+        if hops.len()/2>16||hops.chunks_exact(2).any(|p|p[0]>31||p[1]>7){
+            return Err(Error::Header.into());
+        }
+        match h[0]{
+            1|2=>{
+                let count=hops.len()/2;
+                let size_ok=if h[0]==1{count==path.len()}else{count<path.len()};
+                if h[5]==root&&size_ok&&hops.chunks_exact(2).zip(path.iter()).all(|(a,b)|a[0]==b.device&&a[1]==b.function){
+                    if matched{return Err(RouteError::Ambiguous);}
+                    matched=true;
+                }
+            }
+            3|4=>{},
+            _=>return Err(RouteError::Unsupported),
+        }
+        at+=len;
+    }
+    Ok(matched)
+}
+
+/// Resolve a candidate Intel DRHD for one independently verified PCI path.
+/// Explicit scope has priority over INCLUDE_PCI_ALL. Matching RMRRs are
+/// refused until reserved-memory mapping is implemented. Other DMAR record
+/// types are deliberately refused in this restricted resolver; inventory
+/// remains available independently. No live IOMMU or PCI access occurs.
+/// Spec: Intel VT-d 4.1, sections 8.3–8.4.
+pub fn intel_route_candidate(b:&[u8],segment:u16,root:u8,path:&[Hop])->Result<Unit,RouteError>{
+    if path.is_empty()||path.len()>16||path.iter().any(|p|p.device>31||p.function>7){
+        return Err(Error::Header.into());
+    }
+    let b=table(b)?;
+    if b.get(..4)!=Some(b"DMAR"){return Err(RouteError::Unsupported);}
+    let _inventory=Inventory::parse(b)?;
+    let mut explicit=None;
+    let mut fallback=None;
+    let mut reserved=false;
+    let mut at=48;
+    while at<b.len(){
+        let len=usize::from(u16at(b,at+2).ok_or(Error::Length)?);
+        if len<4{return Err(Error::Length.into());}
+        let row=b.get(at..at+len).ok_or(Error::Length)?;
+        match u16at(row,0).ok_or(Error::Length)?{
+            0=>{
+                if len<16||row[4]&!1!=0{return Err(RouteError::Unsupported);}
+                let seg=u16at(row,6).ok_or(Error::Length)?;
+                if seg==segment{
+                    let all=row[4]&1!=0;
+                    let hit=scope_matches(&row[16..],root,path)?;
+                    let unit=Unit{kind:Kind::Intel,segment:seg,register_base:u64at(row,8).ok_or(Error::Length)?,requester:None,include_all:all};
+                    if all{
+                        // A catch-all may only have non-PCI device scopes.
+                        if len>16{
+                            let mut s=16;
+                            while s<len{
+                                if matches!(row[s],1|2){return Err(RouteError::Unsupported);}
+                                s+=usize::from(row[s+1]);
+                            }
+                        }
+                        if fallback.replace(unit).is_some(){return Err(RouteError::Ambiguous);}
+                    }else{
+                        if fallback.is_some(){return Err(RouteError::Unsupported);}
+                        if hit&&explicit.replace(unit).is_some(){return Err(RouteError::Ambiguous);}
+                    }
+                }
+            }
+            1=>{
+                if len<32{return Err(Error::Length.into());}
+                let seg=u16at(row,6).ok_or(Error::Length)?;
+                let base=u64at(row,8).ok_or(Error::Length)?;
+                let limit=u64at(row,16).ok_or(Error::Length)?;
+                if base%4096!=0||limit%4096!=4095||limit<base||limit.checked_add(1).is_none(){
+                    return Err(Error::Header.into());
+                }
+                if seg==segment&&scope_matches(&row[24..],root,path)?{reserved=true;}
+            }
+            _=>return Err(RouteError::Unsupported),
+        }
+        at+=len;
+    }
+    if reserved{return Err(RouteError::ReservedMemory);}
+    explicit.or(fallback).ok_or(RouteError::Unrouted)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -121,5 +226,66 @@ mod tests{
         assert_eq!(rsdp_xsdt(&r),Ok(0x1000));r[32]^=1;assert_eq!(rsdp_xsdt(&r),Err(Error::Checksum));
         let mut x=[0u8;44];x[..4].copy_from_slice(b"XSDT");x[36..44].copy_from_slice(&0x2000u64.to_le_bytes());seal(&mut x);
         assert_eq!(xsdt(&x).unwrap().collect::<Vec<_>>(),vec![0x2000]);
+    }
+
+    fn route_table(records:&[Vec<u8>])->Vec<u8>{
+        let mut b=vec![0u8;48];b[..4].copy_from_slice(b"DMAR");
+        for row in records{b.extend_from_slice(row);}
+        seal(&mut b);b
+    }
+    fn scope(kind:u8,root:u8,path:&[Hop])->Vec<u8>{
+        let mut b=vec![kind,(6+2*path.len())as u8,0,0,0,root];
+        for p in path{b.extend_from_slice(&[p.device,p.function]);}
+        b
+    }
+    fn drhd(base:u64,segment:u16,all:bool,scopes:&[u8])->Vec<u8>{
+        let mut b=vec![0;16];b[4]=u8::from(all);
+        b[2..4].copy_from_slice(&((16+scopes.len())as u16).to_le_bytes());
+        b[6..8].copy_from_slice(&segment.to_le_bytes());
+        b[8..16].copy_from_slice(&base.to_le_bytes());
+        b.extend_from_slice(scopes);b
+    }
+    fn rmrr(segment:u16,scopes:&[u8])->Vec<u8>{
+        let mut b=vec![0;24];b[0]=1;
+        b[2..4].copy_from_slice(&((24+scopes.len())as u16).to_le_bytes());
+        b[6..8].copy_from_slice(&segment.to_le_bytes());
+        b[8..16].copy_from_slice(&0x100000u64.to_le_bytes());
+        b[16..24].copy_from_slice(&0x100fffu64.to_le_bytes());
+        b.extend_from_slice(scopes);b
+    }
+    #[test]fn explicit_routes_precede_segment_fallback(){
+        let p=[Hop{device:2,function:0}];
+        let q=[Hop{device:3,function:0}];
+        let a=drhd(0xfed90000,0,false,&scope(1,0,&p));
+        let b=drhd(0xfed91000,0,true,&[]);
+        let t=route_table(&[a.clone(),b.clone()]);
+        assert_eq!(intel_route_candidate(&t,0,0,&p).unwrap().register_base,0xfed90000);
+        assert_eq!(intel_route_candidate(&t,0,0,&q).unwrap().register_base,0xfed91000);
+        assert_eq!(intel_route_candidate(&t,1,0,&p),Err(RouteError::Unrouted));
+        assert_eq!(intel_route_candidate(&t,0,0,&[]),Err(RouteError::Invalid(Error::Header)));
+        assert_eq!(intel_route_candidate(&route_table(&[b,a]),0,0,&p),Err(RouteError::Unsupported));
+    }
+    #[test]fn bridge_prefix_and_reserved_memory_are_fail_closed(){
+        let bridge=[Hop{device:1,function:0}];
+        let p=[bridge[0],Hop{device:0,function:1}];
+        let q=[bridge[0],Hop{device:0,function:2}];
+        let a=drhd(0xfed90000,0,false,&scope(2,0,&bridge));
+        let fallback=drhd(0xfed91000,0,true,&[]);
+        let r=rmrr(0,&scope(1,0,&p));
+        let t=route_table(&[a.clone(),fallback.clone(),r]);
+        assert_eq!(intel_route_candidate(&t,0,0,&p),Err(RouteError::ReservedMemory));
+        assert_eq!(intel_route_candidate(&t,0,0,&q).unwrap().register_base,0xfed90000);
+        assert_eq!(intel_route_candidate(&t,0,1,&q).unwrap().register_base,0xfed91000);
+        let duplicate=drhd(0xfed92000,0,false,&scope(1,0,&q));
+        let t=route_table(&[a,duplicate,fallback]);
+        assert_eq!(intel_route_candidate(&t,0,0,&q),Err(RouteError::Ambiguous));
+        for n in 0..t.len(){assert!(intel_route_candidate(&t[..n],0,0,&q).is_err());}
+    }
+    #[test]fn unknown_records_and_scope_types_refuse_routing(){
+        let p=[Hop{device:2,function:0}];
+        let a=drhd(0xfed90000,0,false,&scope(5,0,&p));
+        let b=drhd(0xfed91000,0,true,&[]);
+        assert_eq!(intel_route_candidate(&route_table(&[a,b.clone()]),0,0,&p),Err(RouteError::Unsupported));
+        assert_eq!(intel_route_candidate(&route_table(&[b,vec![2,0,4,0]]),0,0,&p),Err(RouteError::Unsupported));
     }
 }
