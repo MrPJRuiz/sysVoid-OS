@@ -89,6 +89,12 @@ jobs:
           path: usb-preview/
           if-no-files-found: error
           retention-days: 30
+      - name: Compile and exercise native emulated NIC (isolated test only)
+        shell: bash
+        run: |
+          source .test-tools/env.sh
+          cargo build --release --locked --offline --no-default-features --features qemu-net-self-test --target-dir target/qemu-net
+          uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --image target/qemu-net/x86_64-unknown-uefi/release/sysvoid.efi --native-net
       - name: Isolated firmware DHCP qualification (experimental, not native networking)
         shell: bash
         run: |
