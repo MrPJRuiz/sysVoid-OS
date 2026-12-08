@@ -23,7 +23,27 @@ pub struct SystemTable {
     error_out: *mut c_void,
     runtime_services: *mut c_void,
     pub boot_services: *const BootServices,
+    configuration_count:usize,
+    configuration:*const ConfigurationTable,
 }
+#[repr(C)]
+struct ConfigurationTable{guid:Guid,table:*const c_void}
+const ACPI20:Guid=Guid(0x8868e871,0xe4f1,0x11d3,[0xbc,0x22,0x00,0x80,0xc7,0x3c,0x88,0x81]);
+/// Copy the pointer value before ExitBootServices; no ACPI dereference here.
+pub unsafe fn acpi_root(table:*const SystemTable)->Option<u64>{
+    let count=unsafe{(*table).configuration_count};let entries=unsafe{(*table).configuration};
+    if count>1024||entries.is_null(){return None;}
+    let mut found=None;
+    for i in 0..count{
+        let e=unsafe{&*entries.add(i)};
+        if e.guid.0==ACPI20.0&&e.guid.1==ACPI20.1&&e.guid.2==ACPI20.2&&e.guid.3==ACPI20.3{
+            if e.table.is_null()||found.is_some(){return None;}
+            found=Some(e.table as u64);
+        }
+    }
+    found
+}
+
 
 type Protocol = extern "efiapi" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Status;
 type LocateProtocol = extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status;
@@ -54,6 +74,8 @@ pub struct BootServices {
 
 const _: () = {
     assert!(core::mem::offset_of!(SystemTable, boot_services) == 96);
+    assert!(core::mem::offset_of!(SystemTable, configuration_count) == 104);
+    assert!(core::mem::offset_of!(SystemTable, configuration) == 112);
     assert!(core::mem::offset_of!(BootServices, get_memory_map) == 56);
     assert!(core::mem::offset_of!(BootServices, free_pool) == 72);
     assert!(core::mem::offset_of!(BootServices, handle_protocol) == 152);
@@ -99,6 +121,7 @@ pub struct MemoryMap {
 }
 
 impl MemoryMap {
+    pub fn descriptors(&self)->core::slice::ChunksExact<'static,u8>{self.bytes.chunks_exact(self.stride)}
     pub fn into_descriptors(self) -> core::slice::ChunksExact<'static, u8> {
         self.bytes.chunks_exact(self.stride)
     }
