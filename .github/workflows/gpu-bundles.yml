@@ -46,5 +46,7 @@ jobs:
           python3 scripts/build_iso.py --output target/gpu-bundles/sysvoid.iso
           python3 scripts/check_gpu_bundles.py --iso target/gpu-bundles/sysvoid.iso
       - name: Boot ordinary preview and require offline GPU inventory
+        env:
+          SYSVOID_REQUIRE_GPU_CATALOG: '1'
         run: |
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
