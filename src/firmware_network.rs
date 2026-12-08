@@ -55,7 +55,7 @@ pub unsafe fn probe(services: *const BootServices) {
     serial::write(b"SVDBG1 net=firmware-pxe-starting\r\n");
     let fallback=if v6.is_null(){
         serial::write(b"SVDBG1 net=firmware-ipv6-unsupported\r\n");true
-    }else{unsafe{attempt(v6,true)}==Outcome::Fallback};
+    }else{(unsafe{attempt(v6,true)})==Outcome::Fallback};
     if fallback&&!v4.is_null(){unsafe{attempt(v4,false)};}
 }
 
