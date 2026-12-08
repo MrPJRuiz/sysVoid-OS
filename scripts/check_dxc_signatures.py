@@ -250,6 +250,11 @@ def main():
                         invoke([inspector, mode, str(binary)] + values,
                                expected_error=("DXIL stage I/O body: Entry", "DXIL stage I/O body: Unsupported"))
                 else:
+                    # Inventory genuine SampleLevel declarations for the next compiler slice.
+                    # Sampling is still rejected by the current single-SRV gate.
+                    if name == "texture-sampler":
+                        print("SampleLevel metadata inventory (not executable):")
+                        print(invoke([inspector, "--dxil-metadata", str(binary)]).strip())
                     invoke(cmd, expected_error=texture_errors)
             invoke([inspector, "--dxil-texture", binaries["pixel"]], expected_error=texture_errors)
         # Actual serialized root tables, not hand-encoded substitutes.
