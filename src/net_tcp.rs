@@ -33,11 +33,11 @@ pub fn encode(src:Ip6,dst:Ip6,s:&Segment<'_>,out:&mut[u8])->Result<usize,Error>{
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum State{SynSent,Established,Failed}
-pub struct Open{pub state:State,local:u16,remote:u16,next:u32,pub recv_next:u32}
+pub struct Open{pub state:State,local:u16,remote:u16,next:u32,unacked:u32,peer_window:u16,pub recv_next:u32}
 impl Open{
     pub fn start(local:u16,remote:u16,isn:u32)->Result<Self,Error>{
         if local==0||remote==0{return Err(Error::Invalid)}
-        Ok(Self{state:State::SynSent,local,remote,next:isn.wrapping_add(1),recv_next:0})
+        Ok(Self{state:State::SynSent,local,remote,next:isn.wrapping_add(1),unacked:isn,peer_window:0,recv_next:0})
     }
     pub fn syn(&self)->Result<Segment<'static>,Error>{
         if self.state!=State::SynSent{return Err(Error::State)}
@@ -48,7 +48,23 @@ impl Open{
         if s.src!=self.remote||s.dst!=self.local||s.ack!=self.next{return Err(Error::Rejected)}
         if s.flags==(RST|ACK){self.state=State::Failed;return Err(Error::Rejected)}
         if s.flags!=(SYN|ACK)||!s.data.is_empty(){return Err(Error::Rejected)}
-        self.recv_next=s.seq.wrapping_add(1);self.state=State::Established;
+        self.recv_next=s.seq.wrapping_add(1);self.unacked=s.ack;self.peer_window=s.window;self.state=State::Established;
+        Ok(Segment{src:self.local,dst:self.remote,seq:self.next,ack:self.recv_next,flags:ACK,window:4096,data:&[]})
+    }
+    /// Single outstanding test payload. Refuse a second segment until acknowledged.
+    pub fn send<'a>(&mut self,data:&'a[u8])->Result<Segment<'a>,Error>{
+        if self.state!=State::Established||self.unacked!=self.next{return Err(Error::State)}
+        if data.is_empty()||data.len()>1220||data.len()>usize::from(self.peer_window){return Err(Error::Invalid)}
+        let seq=self.next;self.next=self.next.wrapping_add(data.len() as u32);
+        Ok(Segment{src:self.local,dst:self.remote,seq,ack:self.recv_next,flags:ACK|8,window:4096,data})
+    }
+    /// Accept only the exact next peer data and complete acknowledgment.
+    /// No buffering/reordering; caller validates addresses and consumes data.
+    pub fn receive_data(&mut self,s:&Segment<'_>)->Result<Segment<'static>,Error>{
+        if self.state!=State::Established{return Err(Error::State)}
+        if s.src!=self.remote||s.dst!=self.local||s.seq!=self.recv_next||s.ack!=self.next||
+            !matches!(s.flags,16|24)||s.data.is_empty()||s.data.len()>4096{return Err(Error::Rejected)}
+        self.unacked=s.ack;self.peer_window=s.window;self.recv_next=self.recv_next.wrapping_add(s.data.len() as u32);
         Ok(Segment{src:self.local,dst:self.remote,seq:self.next,ack:self.recv_next,flags:ACK,window:4096,data:&[]})
     }
 }
@@ -61,6 +77,17 @@ mod tests{
         assert_eq!(o.accept(&r),Err(Error::Rejected));r.ack=0;
         let a=o.accept(&r).unwrap();assert_eq!((a.seq,a.ack,a.flags),(0,78,ACK));assert_eq!(o.state,State::Established);
         assert_eq!(o.accept(&r),Err(Error::State));
+    }
+    #[test]fn one_payload(){
+        let mut o=Open::start(1000,443,100).unwrap();
+        o.accept(&Segment{src:443,dst:1000,seq:500,ack:101,flags:SYN|ACK,window:4,data:&[]}).unwrap();
+        assert_eq!(o.send(b"12345"),Err(Error::Invalid));
+        let s=o.send(b"ping").unwrap();assert_eq!((s.seq,s.ack),(101,501));
+        assert_eq!(o.send(b"x"),Err(Error::State));
+        let mut r=Segment{src:443,dst:1000,seq:501,ack:104,flags:ACK|8,window:4,data:b"pong"};
+        assert_eq!(o.receive_data(&r),Err(Error::Rejected));r.ack=105;
+        let a=o.receive_data(&r).unwrap();assert_eq!((a.seq,a.ack),(105,505));
+        assert_eq!(o.receive_data(&r),Err(Error::Rejected));assert!(o.send(b"x").is_ok());
     }
     #[test]fn wire(){
         let mut s=[0u8;16];s[0]=0xfe;s[1]=0x80;s[15]=1;let mut d=s;d[15]=2;
