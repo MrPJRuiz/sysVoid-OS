@@ -340,6 +340,15 @@ def main():
                     invoke([inspector, "--srv-static-sampler", str(broken)], expected_error="restricted static sampler: unsupported layout")
                 else:
                     invoke(cmd, expected_error="restricted static sampler: unsupported layout")
+        # Genuine DXC dynamic LOD uses the explicit offline mip-chain path.
+        mip_hlsl = root / "mipped-pixel.hlsl"
+        mip_binary = mip_hlsl.with_suffix(".dxil")
+        mip_hlsl.write_text("Texture2D<float4> T : register(t0); SamplerState S : register(s0); float4 main(float4 p : SV_Position) : SV_Target { return T.SampleLevel(S,p.xy,p.z) + p; }\n", encoding="ascii")
+        invoke([dxc, "-Gis", "-T", "ps_6_0", "-E", "main", "-Fo", str(mip_binary), str(mip_hlsl)])
+        mip_bytes = ["0"] * 24 + ["255"] * 4
+        invoke([inspector, "--dxil-eval-mip-point", str(mip_binary), "0.5", "0.5", "0.5", "1"] + mip_bytes, marker="result=1.5,1.5,1.5,2")
+        invoke([inspector, "--dxil-eval-mip-linear", str(mip_binary), "0.5", "0.5", "0.5", "1"] + mip_bytes, marker="result=1,1,1,1.5")
+        invoke([inspector, "--dxil-eval-point", str(mip_binary)] + ["0"] * 28, expected_error="DXIL texture body: Unsupported")
         # Independently qualify expanded static sampler parsing without
         # weakening the previous clamp-only executable path.
         for version, profile, flags in (
