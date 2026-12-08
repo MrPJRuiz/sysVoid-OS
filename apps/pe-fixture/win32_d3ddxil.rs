@@ -306,7 +306,7 @@ record:
     // Last texel of row 2 in a placed 256-byte-pitch footprint.
     mov rax,[rsp+392]
     mov dword ptr [rax+1028],0x00808040
-.if cbv_mode == 3
+.if cbv_mode >= 3
     // Match the last texel in the middle row: the first column is zero.
     mov dword ptr [rax+772],0x00808040
 .endif
@@ -379,11 +379,70 @@ record:
     lea r8,[rsp+480]
     mov rax,[r13]
     call qword ptr [rax+208]
+.if cbv_mode == 4
+    // Separate shader-visible sampler heap, using its second descriptor.
+    mov rcx,rbx
+    lea rdx,[rip+sampler_heap_desc]
+    lea r8,[rip+heap_iid]
+    lea r9,[rsp+736]
+    mov rax,[rbx]
+    call qword ptr [rax+112]
+    test eax,eax
+    jnz fail
+    mov rcx,rbx
+    mov edx,1
+    mov rax,[rbx]
+    call qword ptr [rax+120]
+    cmp eax,32
+    jne fail
+    mov rcx,[rsp+736]
+    lea rdx,[rsp+744]
+    mov rax,[rcx]
+    call qword ptr [rax+72]
+    lea rdx,[rsp+744]
+    cmp rax,rdx
+    jne fail
+    mov rcx,[rsp+736]
+    lea rdx,[rsp+752]
+    mov rax,[rcx]
+    call qword ptr [rax+80]
+    lea rdx,[rsp+752]
+    cmp rax,rdx
+    jne fail
+    mov rcx,rbx
+    lea rdx,[rip+linear_sampler_desc]
+    cmp dword ptr [rsp+180],0
+    je dynamic_desc_ready
+    lea rdx,[rip+point_sampler_desc]
+dynamic_desc_ready:
+    mov r8,[rsp+744]
+    add r8,32
+    mov rax,[rbx]
+    call qword ptr [rax+176]
+    mov rax,[rsp+456]
+    mov [rsp+760],rax
+    mov rax,[rsp+736]
+    mov [rsp+768],rax
+    mov rcx,r13
+    mov edx,2
+    lea r8,[rsp+760]
+    mov rax,[r13]
+    call qword ptr [rax+224]
+    mov rcx,r13
+    mov edx,1
+    mov r8,[rsp+752]
+    add r8,32
+    mov rax,[r13]
+    call qword ptr [rax+256]
+    mov qword ptr [rsp+760],0
+    mov qword ptr [rsp+768],0
+.else
     mov rcx,r13
     mov edx,1
     lea r8,[rsp+456]
     mov rax,[r13]
     call qword ptr [rax+224]
+.endif
     mov rcx,r13
     xor edx,edx
     mov r8,[rsp+472]
@@ -507,6 +566,13 @@ cbv_updated:
     call qword ptr [rax+16]
     test eax,eax
     jnz fail
+.if cbv_mode == 4
+    mov rcx,[rsp+736]
+    mov rax,[rcx]
+    call qword ptr [rax+16]
+    test eax,eax
+    jnz fail
+.endif
 .endif
     // Query the actual row pitch and placed footprint at base offset zero.
     mov rcx,rbx
@@ -659,7 +725,7 @@ pixel:
 cbv_odd:
     or eax,0x40ff0000
     jmp check
-.elseif cbv_mode == 3
+.elseif cbv_mode >= 3
     // Odd PID: point sampler (root 1.0), z=.5.
     // Even PID: linear sampler (root 1.1), z=.25.
     // At x=.5 bilinear sampling averages the zero and colored columns.
@@ -802,6 +868,14 @@ rtv_heap_desc:
 .if cbv_mode >= 2
 srv_heap_desc:
     .long 0,1,1,0
+.if cbv_mode == 4
+sampler_heap_desc:
+    .long 1,2,1,0
+point_sampler_desc:
+    .long 0,3,3,3,0,1,8,0,0,0,0,0,0
+linear_sampler_desc:
+    .long 0x15,3,3,3,0,1,8,0,0,0,0,0,0
+.endif
 .p2align 3
 srv_texture_desc:
     .long 3,0
