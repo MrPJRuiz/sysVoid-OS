@@ -291,3 +291,18 @@ The normal USB loader may read PHYstatus (0x6c) via firmware PCI I/O on a
 recognized silicon revision, without modifying any register. The result
 is a firmware-time link snapshot, not a native Ethernet connection.
 Reference: https://linux.googlesource.com/linux/kernel/git/torvalds/linux.git/+/c83e3d2912432107148cc5e288ddd153a84c0f43/drivers/net/ethernet/realtek/r8169_main.c
+
+## Shared DMA remapping discovery
+
+Run 48084927334 passed the Realtek setup mock tests, the offline USB boot,
+isolated native IPv6 exchange and both real firmware format checks (7282
+and 3279 actions). Firmware PXE DHCP still failed in both families.
+The networking branch now reuses the project's ACPI RSDP/XSDT/DMAR/IVRS
+parser and bounded boot inventory from dev/native-gpu-iommu-foundation,
+without merging unrelated GPU changes. The UEFI configuration pointer is
+captured before handoff; only validated ACPI-reserved ranges are read after
+handoff. Diagnostic markers report discovered Intel or AMD remapping units.
+The new QEMU gate requires Intel DMAR discovery with a virtual IOMMU.
+No translation activation, register writes or actual DMA isolation are
+implied. Live domain setup and verified requester routing remain required.
+Chromium porting remains deferred until usable networking.
