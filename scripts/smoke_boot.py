@@ -1019,7 +1019,7 @@ def smoke(
             command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as process:
             try:
-                deadline = time.monotonic() + (300 if "accounts" in mode or mode=="win32-desktop" else 60)
+                deadline = time.monotonic() + (300 if firmware_net or "accounts" in mode or mode=="win32-desktop" else 60)
                 output = b""
                 desktop_stage=0
                 desktop_keys=[]
