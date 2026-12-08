@@ -148,7 +148,7 @@ impl BackingStore{
 impl core::ops::Index<usize> for BackingStore{type Output=[u8];fn index(&self,slot:usize)->&[u8]{self.get(slot)}}
 impl core::ops::IndexMut<usize> for BackingStore{fn index_mut(&mut self,slot:usize)->&mut[u8]{self.get_mut(slot)}}
 const RESOURCE_OBJECTS:[usize;RESOURCE_SLOTS]=[5,7,12];
-const OBJECT_SLOTS:usize=13;
+const OBJECT_SLOTS:usize=14;
 const DEPTH_SLOT:usize=usize::MAX;
 // Explicit single-plane uncompressed DXGI formats; no typeless aliases.
 fn texel_bytes(format:u32)->Option<usize>{match format{28|87=>Some(4),49=>Some(2),61=>Some(1),_=>None}}
@@ -457,7 +457,7 @@ impl Objects{
     fn output(mem:&mut impl UserMemory,p:u64,v:u64)->bool{p!=0&&mem.copy_out(p,&v.to_le_bytes())}
     fn address(&self,i:usize)->u64{if i==0{self.device}else{self.fence+8*(i as u64-1)}}
     fn live(&self,a:u64)->Option<usize>{(0..OBJECT_SLOTS).find(|&i|self.refs[i]>0&&self.address(i)==a)}
-    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7|12=>id==RESOURCE||id==CHILD||id==PAGEABLE,6=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,9=>id==PSO||id==CHILD||id==PAGEABLE,10=>id==RESOURCE||id==CHILD||id==PAGEABLE,11=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
+    fn accepts(i:usize,id:[u8;16])->bool{id==UNKNOWN||id==OBJECT||match i{0=>id==DEVICE,1=>id==FENCE||id==CHILD||id==PAGEABLE,2=>id==QUEUE||id==CHILD||id==PAGEABLE,3=>id==ALLOC||id==CHILD||id==PAGEABLE,4=>id==LIST||id==BASE_LIST||id==CHILD,5|7|12=>id==RESOURCE||id==CHILD||id==PAGEABLE,6|13=>id==HEAP||id==CHILD||id==PAGEABLE,8=>id==ROOT||id==CHILD,9=>id==PSO||id==CHILD||id==PAGEABLE,10=>id==RESOURCE||id==CHILD||id==PAGEABLE,11=>id==HEAP||id==CHILD||id==PAGEABLE,_=>false}}
     fn add(&mut self,mem:&mut impl UserMemory,i:usize,out:u64)->u64{
         let addr=self.address(i);
         if !mem.validate(addr,8,false)||mem.validate(addr,8,true){return INVALID;}
@@ -522,7 +522,7 @@ impl Objects{
         Some((offset/32)as usize)
     }
     fn dsv(&self,h:u64)->Option<u64>{let g=self.dsvs[self.dsv_slot(h)?]?;self.depth_live(g).then_some(g)}
-    fn reset_work(&mut self){#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]{self.dxil_vertex_view=None;}self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;self.vertex_view=None;self.viewport=Region::FULL;self.scissor=Region::FULL;self.depth_bound=None;self.stencil_ref=0;self.blend=Blend::ONE;}
+    fn reset_work(&mut self){#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]{self.dxil_vertex_view=None;self.srv_heap.clear_binding();}self.work=[Work::None;COMMANDS];self.count=0;self.binding=RootState::EMPTY;self.pipeline_bound=0;self.topology=0;self.target=None;self.index_view=None;self.vertex_view=None;self.viewport=Region::FULL;self.scissor=Region::FULL;self.depth_bound=None;self.stencil_ref=0;self.blend=Blend::ONE;}
     fn record(&mut self,w:Work)->u64{
         if self.removed||!self.open||self.poisoned||self.count==COMMANDS{self.poisoned=true;return FAIL;}
         self.work[self.count]=w;self.count+=1;OK
@@ -891,6 +891,8 @@ impl Objects{
                     if i==1{self.value=0;}
                     if let Some(slot)=Self::slot(i){self.storage.release(slot);self.storage.compact();self.buffers[slot].size=0;}
                     if i==6{self.descriptors=0;self.views=[None;8];self.rtvs=[None;8];}
+                    #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+                    if i==13{self.srv_heap.release();}
                     if i==8{self.root=None;}
                     #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
                     if i==9{self.guest_pipeline=None;}
@@ -1038,6 +1040,11 @@ impl Objects{
                 if !mem.copy_in(b,&mut desc){return POINTER;}
                 let count=u32::from_le_bytes(desc[4..8].try_into().unwrap());
                 let kind=u32::from_le_bytes(desc[..4].try_into().unwrap());
+                #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+                if kind==0&&desc[8..12]==1u32.to_le_bytes(){
+                    if desc[12..]!=[0;4]{return INVALID;}
+                    return self.create_srv_heap(mem,count,c,d);
+                }
                 if kind==3{
                     if desc[8..]!=[0;8]||!(1..=8).contains(&count){return INVALID;}
                     let Some(g)=self.dsv_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
@@ -1111,6 +1118,11 @@ impl Objects{
             138 if Self::slot(i).is_some()=>{let slot=Self::slot(i).unwrap();if self.buffers[slot].texture{0}else{self.va(slot)}},
             // MS x64 C++ COM aggregate return: caller supplies an 8-byte
             // result address in RDX. Return that address in RAX on success.
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            177|178 if i==13=>{
+                let Some(handle)=self.srv_heap.base(op==178)else{return 0;};
+                if Self::output(mem,b,handle){b}else{0}
+            }
             177 if i==6||i==11=>{
                 let handle=if i==6{self.heap_base()}else{self.dsv_base()};
                 if Self::output(mem,b,handle){b}else{0}
@@ -1164,9 +1176,15 @@ impl Objects{
             }
             144 if i==4=>{
                 if !self.recordable(){return self.bind_error();}
-                if b==0{self.binding=RootState::EMPTY;return OK;}
+                if b==0{self.binding=RootState::EMPTY;
+                    #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+                    self.srv_heap.clear_table();
+                    return OK;}
                 if self.live(b)!=Some(8){return self.bind_error();}
-                if self.binding.generation!=self.root_generation{self.binding=RootState{generation:self.root_generation,bindings:[Binding::Empty;4]};}
+                if self.binding.generation!=self.root_generation{self.binding=RootState{generation:self.root_generation,bindings:[Binding::Empty;4]};
+                    #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+                    self.srv_heap.clear_table();
+                }
                 OK
             }
             145|146 if i==4=>{
@@ -1448,6 +1466,12 @@ impl Objects{
             175 if i==0=>{if e!=0{return INVALID;}self.create_dxil_public_pipeline(mem,b,c,d)},
             #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
             176 if i==0=>self.create_dxil_serialized_root(mem,b,c,d,e),
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            179 if i==0=>self.create_srv_view(b,c,d),
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            180 if i==4=>self.bind_srv_heap(mem,b,c),
+            #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+            181 if i==4=>self.bind_srv_table(b,c),
             _=>NOT_IMPL,
         }
     }
@@ -2618,7 +2642,7 @@ mod tests{
     }
     fn indexed_blend_fixture()->Objects{
         let mut d=Objects::new(48,56);
-        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0];d.open=true;
+        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0,0];d.open=true;
         d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=4;d.blend_mask=3;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
@@ -2672,7 +2696,7 @@ mod tests{
     }
     #[test]fn blend_factors_masks_snapshots_and_rollback(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=4;d.blend_mask=3;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;d.pipeline_mode=4;d.blend_mask=3;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -2699,7 +2723,7 @@ mod tests{
     }
     #[test]fn stencil_replace_equal_and_rollback(){
         let mut d=Objects::new(48,56);
-        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -2727,7 +2751,7 @@ mod tests{
     }
     #[test]fn persistent_depth_and_scissor_rollback(){
         let mut d=Objects::new(48,56);
-        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[5,0,0,0,1,1,0,1,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -2751,7 +2775,7 @@ mod tests{
     #[test]fn viewport_scissor_snapshot_and_clipped_pixels(){
         let mut d=Objects::new(48,56);
         let mut m=M([0;512]);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,state:RENDER_TARGET,..Buffer::EMPTY};
@@ -2773,7 +2797,7 @@ mod tests{
     }
     #[test]fn texture_clear_draw_and_state_rollback(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,texture:true,..Buffer::EMPTY};
@@ -2790,7 +2814,7 @@ mod tests{
     }
     #[test]fn indexed_draw_uses_indices_and_rejects_invalid_index(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
@@ -2807,7 +2831,7 @@ mod tests{
     }
     #[test]fn draw_transaction_rasterizes_and_rolls_back(){
         let mut d=Objects::new(48,56);
-        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
+        d.refs=[4,0,0,0,1,1,0,1,1,1,0,0,0,0];d.open=true;d.root_generation=1;d.pipeline_generation=1;d.pipeline_root=1;
         d.root=Some(RootLayout{count:2,kinds:[1,2,0,0]});
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.buffers[1]=Buffer{size:4096,generation:1,..Buffer::EMPTY};
@@ -2825,7 +2849,7 @@ mod tests{
     }
     #[test]fn root_binding_snapshot_and_lifetime(){
         let mut d=Objects::new(48,56);let mut m=M([0;512]);
-        d.refs=[3,0,0,0,1,1,0,0,1,0,0,0,0];d.open=true;d.root_generation=1;
+        d.refs=[3,0,0,0,1,1,0,0,1,0,0,0,0,0];d.open=true;d.root_generation=1;
         let raw=*b"SVROOT01\x02\x01\x02\0\0\0\0\0";
         d.root=RootLayout::parse(raw);assert!(d.root.is_some());
         let mut bad=raw;bad[10]=3;assert!(RootLayout::parse(bad).is_none());
@@ -2843,7 +2867,7 @@ mod tests{
     #[test]fn descriptor_generation_bounds_and_live_views(){
         let mut d=Objects::new(48,56);
         let mut m=M([0;512]);
-        d.refs=[3,0,0,0,0,1,1,0,0,0,0,0,0];
+        d.refs=[3,0,0,0,0,1,1,0,0,0,0,0,0,0];
         d.buffers[0]=Buffer{size:512,generation:1,..Buffer::EMPTY};
         d.descriptors=4;d.heap_generation=1;
         let va=d.call(&mut m,138,[88,0,0,0,0]);
@@ -2865,7 +2889,7 @@ mod tests{
     }
     #[test]fn command_transactions_and_stale_generations(){
         let mut d=Objects::new(48,56);
-        d.refs=[1,0,1,1,1,1,0,1,0,0,0,0,0];d.open=true;d.list_epoch=1;
+        d.refs=[1,0,1,1,1,1,0,1,0,0,0,0,0,0];d.open=true;d.list_epoch=1;
         d.buffers[0]=Buffer{size:64,generation:1,..Buffer::EMPTY};d.buffers[1]=Buffer{size:64,generation:1,..Buffer::EMPTY};
         d.storage[0][..4].copy_from_slice(b"test");
         let src=d.resource(88).unwrap();let dst=d.resource(104).unwrap();
