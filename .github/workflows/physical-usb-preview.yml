@@ -17,6 +17,7 @@ jobs:
         run: |
           python3 scripts/check_sysvoid_chat.py
           python3 scripts/check_sysvoid_lab.py
+          python3 scripts/check_run_live_lab.py
           python3 scripts/native_net_peer.py
       - name: Host prerequisites
         run: |
@@ -99,12 +100,14 @@ jobs:
           mkdir -p usb-preview
           cp target/sysVoid-OS-preview-x86_64.iso usb-preview/
           cp docs/physical-usb-preview.md usb-preview/README.md
-          cp scripts/sysvoid_chat.py scripts/sysvoid_lab.py scripts/physical-net-inventory.ps1 usb-preview/
+          cp scripts/sysvoid_chat.py scripts/sysvoid_lab.py scripts/run_live_lab.py scripts/physical-net-inventory.ps1 usb-preview/
           cp target/qemu-version.txt usb-preview/
           cp target/diagnostics.json usb-preview/qemu-diagnostics.json
           git rev-parse HEAD > usb-preview/SOURCE.txt
           cd usb-preview
           sha256sum sysVoid-OS-preview-x86_64.iso > SHA256SUMS
+      - name: Boot verified bundle with live lab launcher
+        run: python3 scripts/run_live_lab.py usb-preview --commit "$SYSVOID_BUILD_SHA" --headless --seconds 45 --report target/live-lab.json
       - uses: actions/upload-artifact@v4
         with:
           name: sysVoid-OS-read-only-USB-preview
