@@ -162,3 +162,16 @@ checked RS/RA peer with a documentation prefix, rather than SLIRP. It also
 extends bounded RX polling to accommodate device emulation. The host validates
 the solicitation checksum and headers before replying; no internet or host LAN
 connection is made. Native test remains pending until CI passes both sides.
+
+## Native IPv6 exchange milestone
+
+Run 48075358189 passed post-handoff native QEMU e1000 TX/RX with the
+independent loopback Ethernet peer, and stopped/reset the device with DMA
+disabled. The physical RTL8126 and Intel Wi-Fi are not qualified.
+The next gate adds a second TX descriptor and a native IPv6 UDP/AAAA DNS
+query to that isolated peer. It uses a fixed link-local address, neighbor
+MAC, transaction ID and source port strictly for deterministic testing;
+this is not live SLAAC, internet DNS, or a production resolver. The host
+checks the transmitted packet and checksum independently before replying.
+The TCP wire codec and active-open state model are separately host-tested;
+no live TCP service, retransmission or TLS is implemented yet.
