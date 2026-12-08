@@ -1,0 +1,9 @@
+schema=1
+id=intel
+vendor=8086
+name=Intel
+abi=sysvoid-native-x86_64-v1
+status=development-profile
+activation=disabled
+payload=none
+reference=https://docs.kernel.org/gpu/xe/
