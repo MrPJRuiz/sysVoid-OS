@@ -9,6 +9,9 @@ ROUTER = bytes.fromhex("525400535602")
 SRC = ipaddress.IPv6Address("fe80::2").packed
 DST = ipaddress.IPv6Address("ff02::1").packed
 ALL_ROUTERS = ipaddress.IPv6Address("ff02::2").packed
+GUEST_IP = ipaddress.IPv6Address("fe80::1").packed
+ANSWER = ipaddress.IPv6Address("2001:db8:5356::2").packed
+QUESTION = b"\x06jarvis\x07example\x00\x00\x1c\x00\x01"
 
 
 def checksum(data):
@@ -20,8 +23,30 @@ def checksum(data):
     return (~value) & 65535
 
 
-def pseudo(src, dst, payload):
-    return src + dst + struct.pack("!I3xB", len(payload), 58) + payload
+def pseudo(src, dst, payload, protocol=58):
+    return src + dst + struct.pack("!I3xB", len(payload), protocol) + payload
+
+
+def dns_reply(frame):
+    if len(frame)<62 or frame[:14]!=ROUTER+GUEST+b"\x86\xdd":
+        return None
+    header=frame[14:54]
+    if header[0]>>4!=6 or header[6]!=17 or header[8:24]!=GUEST_IP or header[24:40]!=SRC:
+        return None
+    n=int.from_bytes(header[4:6],"big")
+    if n<8 or len(frame)<54+n:
+        return None
+    udp=frame[54:54+n]
+    sport,dport,length,check=struct.unpack("!HHHH",udp[:8])
+    if (sport,dport,length)!=(53056,53,n) or check==0 or checksum(pseudo(GUEST_IP,SRC,udp,17))!=0:
+        return None
+    if udp[8:]!=bytes.fromhex("535601000001000000000000")+QUESTION:
+        return None
+    dns=bytes.fromhex("535681800001000100000000")+QUESTION+bytes.fromhex("c00c001c00010000003c0010")+ANSWER
+    body=bytearray(struct.pack("!HHHH",53,sport,8+len(dns),0)+dns)
+    body[6:8]=struct.pack("!H",checksum(pseudo(SRC,GUEST_IP,body,17)) or 65535)
+    ip=struct.pack("!IHBB",0x60000000,len(body),17,64)+SRC+GUEST_IP
+    return GUEST+ROUTER+b"\x86\xdd"+ip+body
 
 
 def reply(frame):
@@ -54,6 +79,7 @@ class Peer:
         self.listener.settimeout(0.2)
         self.stop = threading.Event()
         self.exchanged = threading.Event()
+        self.dns_exchanged = threading.Event()
         self.port = self.listener.getsockname()[1]
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.thread.start()
@@ -94,9 +120,13 @@ class Peer:
                         frame = bytes(buf[4:4+length])
                         del buf[:4+length]
                         answer = reply(frame)
+                        event = self.exchanged
+                        if answer is None:
+                            answer = dns_reply(frame)
+                            event = self.dns_exchanged
                         if answer:
                             conn.sendall(struct.pack("!I",len(answer))+answer)
-                            self.exchanged.set()
+                            event.set()
         except OSError:
             return
 
@@ -109,4 +139,11 @@ if __name__ == "__main__":
     assert ans and checksum(pseudo(SRC,DST,ans[54:])) == 0
     assert reply(frame[:-1]) is None
     assert reply(frame[:-1]+bytes([1])) is None
-    print("PASS: deterministic IPv6 peer validates RS and constructs checksummed RA")
+    q=bytes.fromhex("535601000001000000000000")+QUESTION
+    u=bytearray(struct.pack("!HHHH",53056,53,8+len(q),0)+q)
+    u[6:8]=struct.pack("!H",checksum(pseudo(GUEST_IP,SRC,u,17)) or 65535)
+    frame=ROUTER+GUEST+b"\x86\xdd"+struct.pack("!IHBB",0x60000000,len(u),17,64)+GUEST_IP+SRC+u
+    a=dns_reply(frame)
+    assert a and checksum(pseudo(SRC,GUEST_IP,a[54:],17))==0 and a.endswith(ANSWER)
+    assert dns_reply(frame[:-1]) is None
+    print("PASS: deterministic IPv6 peer validates RS and DNS queries and returns checksummed responses")
