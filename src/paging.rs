@@ -160,7 +160,7 @@ impl UserPages {
                         &segment.file[offset..(offset + PAGE_SIZE).min(segment.file.len())],
                     );
                 }
-                table.write_word(first_page + index, frame.address() | permissions);
+                put_page(frames,&mut directory,first_page+index,frame.address()|permissions)?;
                 let page_address = segment.address + offset;
                 if (page_address..page_address + PAGE_SIZE).contains(&program.entry()) {
                     supervisor_alias = Some(frame.address());
@@ -169,10 +169,7 @@ impl UserPages {
         }
 
         // The penultimate page is an unmapped guard below the stack.
-        table.write_word(
-            APERTURE_PAGES - 1,
-            stack.address() | PRESENT | WRITABLE | USER | NX,
-        );
+        put_page(frames,&mut directory,APERTURE_PAGES-1,stack.address()|PRESENT|WRITABLE|USER|NX)?;
         Some(Self {
             root: root.address(),
             #[cfg(feature = "win32-memory-self-test")]
@@ -423,6 +420,55 @@ impl UserPages {
     pub fn restore_boot_root(&self) {
         switch_root(self.previous_root);
     }
+}
+
+// Sparse 4 KiB leaf tables within one 1 GiB directory. The existing
+// first leaf remains available for the legacy Win32 fixture heap.
+fn put_page(frames:&mut FrameAllocator,directory:&mut crate::memory::Frame,page:usize,value:u64)->Option<()>{
+    if page>=APERTURE_PAGES||page/ENTRIES>=ENTRIES{return None}
+    let index=page/ENTRIES;
+    let slot=without_provenance::<u64>(directory.address()as usize);
+    let mut branch=unsafe{slot.add(index).read_volatile()};
+    if branch==0{
+        let mut leaf=frames.allocate()?;leaf.clear();
+        branch=leaf.address()|PRESENT|WRITABLE|USER;
+        directory.write_word(index,branch);
+    }
+    if branch&!ADDRESS!=PRESENT|WRITABLE|USER{return None}
+    let p=core::ptr::without_provenance_mut::<u64>((branch&ADDRESS)as usize);
+    let entry=unsafe{p.add(page%ENTRIES)};
+    if unsafe{entry.read_volatile()}!=0{return None}
+    unsafe{entry.write_volatile(value)};
+    Some(())
+}
+
+#[cfg(feature="wide-user-self-test")]
+pub fn verify_wide(frames:&mut FrameAllocator)->Option<()>{
+    use crate::load_layout::Mapping;
+    let checkpoint=frames.checkpoint();
+    let result=(||{
+        let boundary=BASE+2*1024*1024;
+        let far=BASE+400*1024*1024;
+        let layout=Layout::checked(BASE,[
+            Mapping{address:BASE,memory_size:PAGE_SIZE,file:b"\xc3",writable:false,executable:true},
+            Mapping{address:boundary-PAGE_SIZE,memory_size:2*PAGE_SIZE,file:&[],writable:true,executable:false},
+            Mapping{address:far,memory_size:PAGE_SIZE,file:b"FAR",writable:false,executable:false},
+        ])?;
+        let mut pages=UserPages::build(frames,&layout)?;
+        let mut actual=[0;3];
+        if !pages.copy_to_user((boundary-1)as u64,b"ABC")||
+           !pages.copy_from_user((boundary-1)as u64,&mut actual)||actual!=*b"ABC"||
+           !pages.copy_from_user(far as u64,&mut actual)||actual!=*b"FAR"||
+           pages.copy_to_user(far as u64,b"X")||
+           pages.copy_from_user((far-PAGE_SIZE)as u64,&mut actual)||
+           pages.copy_to_user(pages.stack_top-4097,b"X")||
+           pages.copy_to_user(pages.entry,b"X"){return None}
+        // No CR3 activation in this synthetic probe. The normal two-task
+        // boot oracle subsequently executes with stacks in the last leaf.
+        Some(())
+    })();
+    unsafe{frames.rewind(checkpoint)};
+    result
 }
 
 fn switch_root(root: u64) {
