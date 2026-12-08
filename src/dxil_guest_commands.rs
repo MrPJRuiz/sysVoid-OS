@@ -989,7 +989,7 @@ fn srv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],filter:Option<crate::shader_contai
                     // alternates columns; border is outside except at (0,0).
                     let colored=match address{1=>true,2=>x%2==0,4=>x==0&&y==0,_=>true};
                     if mip==Some(1.0){u32::from_le_bytes([if x==0{128}else{255},if y==0{128}else{255},255,255])}
-                    else if mip==Some(0.5){u32::from_le_bytes([if x==0{144}else{255},if y==0&&x==0{160}else{255},if x==0{223}else{255},255])}
+                    else if mip==Some(0.5){u32::from_le_bytes([if x==0{144}else{255},if y==0{if x==0{160}else{192}}else{255},if x==0{223}else{255},255])}
                     else if format==49||format==61{u32::from_le_bytes([if x==0{192}else{255},if format==61&&y==0{128}else{255},64,255])}
                     else if !colored{u32::from_le_bytes([if x==0{128}else{255},if y==0{128}else{255},64,255])}
                     else{u32::from_le_bytes([if x==0{if linear{160}else{192}}else{255},if linear&&y==0{192}else{255},if linear{128}else{192},255])}
