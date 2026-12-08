@@ -343,7 +343,7 @@ def main():
         # Resource-free DXIL lowering: genuine DXC shaders, not handcrafted IR.
         for name, profile, source, marker in (
             ("tgsi-vs", "vs_6_0", "float4 main(float4 p : POSITION) : SV_Position { return p; }", "DCL OUT[0], POSITION"),
-            ("tgsi-ps", "ps_6_0", "float4 main(float4 p : SV_Position) : SV_Target { return float4(p.x * 0.0625,0.25,0.5,1); }", "MUL TEMP["),
+            ("tgsi-ps", "ps_6_0", "float4 main(float4 p : SV_Position) : SV_Target { precise float a = p.x * 0.0625f; return float4(a,p.y,p.z,p.w); }", "MUL TEMP["),
         ):
             hlsl = root / f"{name}.hlsl"
             binary = hlsl.with_suffix(".dxil")
