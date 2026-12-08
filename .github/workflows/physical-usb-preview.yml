@@ -17,6 +17,7 @@ jobs:
         run: |
           python3 scripts/check_sysvoid_chat.py
           python3 scripts/check_sysvoid_lab.py
+          python3 scripts/native_net_peer.py
       - name: Host prerequisites
         run: |
           sudo apt-get update
