@@ -56,6 +56,8 @@ pub struct TextureRow{
     pub fields:[TypedValue;8],
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct SamplerRow{pub symbol:TypedValue,pub fields:[TypedValue;5]}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Precise{pub kind:u64,pub node:u64,pub ty:u64,pub value:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Summary{
@@ -176,13 +178,23 @@ impl Graph{
         Ok(CBufferRow{symbol:self.typed(*symbol)?,name:bytes,len:name.len,
             fields:[self.typed(*id)?,self.typed(*space)?,self.typed(*first)?,self.typed(*count)?,self.typed(*size)?]})
     }
-    fn single_texture(&self)->Result<TextureRow,Error>{
+    fn single_texture(&self)->Result<TextureRow,Error>{Ok(self.texture_resources(false)?.0)}
+    fn texture_resources(&self,sampled:bool)->Result<(TextureRow,Option<SamplerRow>),Error>{
         let entry=self.named(b"dx.entryPoints")?;
         let [_,_,_,resources,_]=entry.fields()else{return Err(Error::Structure);};
         let root=self.operand(*resources,Item::Node)?;
         let named=self.names[..self.name_count].iter().find(|n|n.name.is_text(b"dx.resources")).ok_or(Error::Missing)?;
         if named.len!=1||named.refs[0].checked_add(1)!=Some(*resources){return Err(Error::Structure);}
-        let [srvs,0,0,0]=root.fields()else{return Err(Error::Structure);};
+        let [srvs,0,0,samplers]=root.fields()else{return Err(Error::Structure);};
+        if sampled!=(*samplers!=0){return Err(Error::Structure);}
+        let sampler=if sampled{
+            let list=self.operand(*samplers,Item::Node)?;
+            let [row]=list.fields()else{return Err(Error::Structure);};
+            let row=self.operand(*row,Item::Node)?;
+            let [id,symbol,name,space,first,count,kind,0]=row.fields()else{return Err(Error::Structure);};
+            self.operand(*name,Item::String)?;
+            Some(SamplerRow{symbol:self.typed(*symbol)?,fields:[self.typed(*id)?,self.typed(*space)?,self.typed(*first)?,self.typed(*count)?,self.typed(*kind)?]})
+        }else{None};
         let list=self.operand(*srvs,Item::Node)?;
         let [row]=list.fields()else{return Err(Error::Structure);};
         let row=self.operand(*row,Item::Node)?;
@@ -192,12 +204,13 @@ impl Graph{
         let name=self.operand(*name,Item::String)?;
         let mut bytes=[0;MAX_STRING];
         for (out,&c) in bytes.iter_mut().zip(name.fields()){*out=c as u8;}
-        Ok(TextureRow{symbol:self.typed(*symbol)?,name:bytes,len:name.len,
+        Ok((TextureRow{symbol:self.typed(*symbol)?,name:bytes,len:name.len,
             fields:[self.typed(*id)?,self.typed(*space)?,self.typed(*first)?,self.typed(*count)?,
-                self.typed(*shape)?,self.typed(*samples)?,self.typed(*tag)?,self.typed(*component)?]})
+                self.typed(*shape)?,self.typed(*samples)?,self.typed(*tag)?,self.typed(*component)?]},sampler))
     }
-    fn texture_signatures(&self)->Result<[SignatureRow;2],Error>{
-        self.single_texture()?;
+    fn texture_signatures(&self)->Result<[SignatureRow;2],Error>{self.texture_signature_kind(false)}
+    fn texture_signature_kind(&self,sampled:bool)->Result<[SignatureRow;2],Error>{
+        self.texture_resources(sampled)?;
         let entry=self.named(b"dx.entryPoints")?;
         let [_,_,sig,_,0]=entry.fields()else{return Err(Error::Structure);};
         let signatures=self.operand(*sig,Item::Node)?;
@@ -286,6 +299,12 @@ pub fn inspect_cbuffer(bytes:&[u8],stage:u16)->Result<CBufferRow,Error>{
 }
 pub fn inspect_texture(bytes:&[u8],stage:u16)->Result<TextureRow,Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.single_texture()
+}
+pub fn inspect_sampled_texture(bytes:&[u8],stage:u16)->Result<(TextureRow,SamplerRow),Error>{
+    let graph=read_graph(bytes)?;graph.finish(stage)?;let (texture,sampler)=graph.texture_resources(true)?;Ok((texture,sampler.ok_or(Error::Structure)?))
+}
+pub fn inspect_sampled_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
+    let graph=read_graph(bytes)?;graph.finish(stage)?;graph.texture_signature_kind(true)
 }
 pub fn inspect_texture_signatures(bytes:&[u8],stage:u16)->Result<[SignatureRow;2],Error>{
     let graph=read_graph(bytes)?;graph.finish(stage)?;graph.texture_signatures()
