@@ -10,6 +10,8 @@ pub fn dxil_cbv_qualification(root10:&[u8],root11:&[u8])->bool{dxil_guest_comman
 #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
 pub fn dxil_srv_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{dxil_guest_commands::srv_draw_qualification(vs,ps,root)}
 #[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
+pub fn dxil_mip_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{dxil_guest_commands::mip_draw_qualification(vs,ps,root)}
+#[cfg(any(feature="dxil-stage-self-test",dxil_stage_host))]
 pub fn dxil_cbv_draw_qualification(vs:&[u8],ps:&[u8],root10:&[u8],root11:&[u8])->bool{dxil_guest_commands::cbv_draw_qualification(vs,ps,root10,root11)}
 #[cfg(any(feature="win32-d3d12-object-self-test",shader_draw_host))]
 #[path="programmed_commands.rs"]
