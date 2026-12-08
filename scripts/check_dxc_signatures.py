@@ -340,6 +340,35 @@ def main():
                     invoke([inspector, "--srv-static-sampler", str(broken)], expected_error="restricted static sampler: unsupported layout")
                 else:
                     invoke(cmd, expected_error="restricted static sampler: unsupported layout")
+        # Independently qualify expanded static sampler parsing without
+        # weakening the previous clamp-only executable path.
+        for version, profile, flags in (
+            (1, "rootsig_1_0", ""),
+            (2, "rootsig_1_1", ", flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE"),
+        ):
+            for mode, address, border, border_id, valid in (
+                ("WRAP", 1, "TRANSPARENT_BLACK", 0, True),
+                ("MIRROR", 2, "OPAQUE_BLACK", 1, True),
+                ("CLAMP", 3, "TRANSPARENT_BLACK", 0, True),
+                ("BORDER", 4, "OPAQUE_WHITE", 2, True),
+                ("MIRROR_ONCE", 5, "TRANSPARENT_BLACK", 0, False),
+            ):
+                hlsl = root / f"addressed-static-{version}-{mode}.hlsl"
+                binary = hlsl.with_suffix(".bin")
+                signature = (
+                    f"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0{flags}), visibility=SHADER_VISIBILITY_PIXEL), "
+                    f"StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_{mode}, "
+                    "addressV=TEXTURE_ADDRESS_BORDER, addressW=TEXTURE_ADDRESS_CLAMP, mipLODBias=0, maxAnisotropy=1, "
+                    f"comparisonFunc=COMPARISON_ALWAYS, borderColor=STATIC_BORDER_COLOR_{border}, minLOD=0, maxLOD=0, visibility=SHADER_VISIBILITY_PIXEL)"
+                )
+                hlsl.write_text(f'#define ROOT_SIGNATURE "{signature}"\n', encoding="ascii")
+                invoke([dxc, "-T", profile, "-E", "ROOT_SIGNATURE", "-Fo", str(binary), str(hlsl)])
+                cmd = [inspector, "--srv-addressed-sampler", str(binary)]
+                if valid:
+                    invoke(cmd, marker=f"srv_addressed_sampler=true version={version} filter=Linear address=[{address}, 4, 3] border={border_id}")
+                else:
+                    invoke(cmd, expected_error="restricted addressed sampler: unsupported layout")
+                invoke([inspector, "--srv-static-sampler", str(binary)], expected_error="restricted static sampler: unsupported layout")
         v, p, bad = (binaries[name] for name in ("vertex", "pixel", "incompatible"))
         invoke([inspector, "--link-signatures", v, p], marker="simple_float4_link=true")
         invoke([inspector, "--link-signatures", p, v], expected_error="restricted signature linkage: Stage")
