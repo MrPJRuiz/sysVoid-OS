@@ -71,6 +71,9 @@ mod framebuffer;
 #[cfg(feature = "nvme-self-test")]
 mod gpt;
 mod hardware;
+mod network_inventory;
+#[cfg(feature = "firmware-network-probe")]
+mod firmware_network;
 #[cfg(any(feature = "ext4-journal-self-test", feature = "ext4-mutation"))]
 mod jbd2;
 mod kernel_stack;
@@ -221,6 +224,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     unsafe { uefi::seed_clock(table) };
     let services = unsafe { (*table).boot_services };
     let _inventory = unsafe { hardware::report(services) };
+    #[cfg(feature = "firmware-network-probe")]
+    unsafe { firmware_network::probe(services) };
     let framebuffer = unsafe { framebuffer::Framebuffer::discover(table, services) };
 
     #[cfg(not(feature = "exception-self-test"))]
