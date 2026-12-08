@@ -1,5 +1,7 @@
 //! Offline RTL8126-family legacy descriptor planning.
 //! These are ordinary bytes, not live DMA mappings. No registers are accessed.
+#[path="net_dma.rs"] mod dma;
+use dma::{Access,Domain,State};
 const OWN:u32=1<<31;
 const END:u32=1<<30;
 const FIRST:u32=1<<29;
@@ -28,6 +30,15 @@ impl Layout{
             Region::new(tx_buffers,BUFFER*COUNT as u64,BUFFER)?,Region::new(rx_buffers,BUFFER*COUNT as u64,BUFFER)?];
         for i in 0..parts.len(){for j in 0..i{if parts[i].overlaps(parts[j]){return Err(Error::Overlap)}}}
         Ok(Self{tx:parts[0],rx:parts[1],tx_buffers:parts[2],rx_buffers:parts[3]})
+    }
+    /// All rings and data buffers must fit within explicitly admitted IOVAs.
+    /// This does not program the IOMMU or authorize hardware activation.
+    pub fn admitted(&self,domain:&Domain)->bool{
+        domain.state()==State::Mapped &&
+            domain.covers(self.tx.base,self.tx.size,Access::Both)&&
+            domain.covers(self.rx.base,self.rx.size,Access::Both)&&
+            domain.covers(self.tx_buffers.base,self.tx_buffers.size,Access::Read)&&
+            domain.covers(self.rx_buffers.base,self.rx_buffers.size,Access::Write)
     }
     fn address(&self,rx:bool,index:usize)->Result<u64,Error>{
         if index>=COUNT{return Err(Error::Index)}
@@ -83,6 +94,15 @@ mod tests{
         assert_eq!(layout().rx_slot(COUNT),Err(Error::Index));
         assert_eq!(layout().tx_slot(0,59),Err(Error::Length));
         assert_eq!(layout().tx_slot(0,1515),Err(Error::Length));
+    }
+    #[test]fn admission(){
+        use dma::{Requester,Mapping};
+        let l=layout();let mut d=Domain::new(Requester{segment:0,bus:3,slot:0,function:0}).unwrap();
+        for (iova,phys,pages,access) in [(0x10000,0x100000,1,Access::Both),(0x11000,0x101000,1,Access::Both),(0x20000,0x200000,32,Access::Read),(0x40000,0x400000,32,Access::Write)]{
+            d.add(Mapping{iova,phys,pages,access}).unwrap();
+        }
+        assert!(!l.admitted(&d));d.mapped(true,true,true).unwrap();assert!(l.admitted(&d));
+        d.start(true).unwrap();assert!(!l.admitted(&d));
     }
     #[test]fn completion(){
         let l=layout();let i=COUNT-1;let addr=0x40000+i as u64*BUFFER;
