@@ -92,6 +92,7 @@ fn render_3d(q:&mut Queue,frames:&mut FrameAllocator)->Result<()>{
     let addr=backing.address()as usize;
     let mut ctx=[0u8;96];ctx[..24].copy_from_slice(&command(0x200,200)[..24]);
     word(&mut ctx,16,CTX);word(&mut ctx,24,7);ctx[32..39].copy_from_slice(b"sysVoid");
+    crate::serial::write(b"sysVoid: creating virtio 3D context\r\n");
     q.submit(&ctx,24,0x1100,200)?;
     let mut res=[0u8;72];res[..24].copy_from_slice(&command(0x204,201)[..24]);
     for (i,v) in [RES,2,FORMAT,2,SIDE,SIDE,1,1,0,0,0,0].into_iter().enumerate(){word(&mut res,24+i*4,v);}
@@ -151,6 +152,7 @@ fn probe_3d(q:&mut Queue,t:Transport,frames:&mut FrameAllocator)->Result<()>{
     for i in 0..count{
         let id=100+u64::from(i);
         let mut b=command(0x108,id);word(&mut b,24,i);
+        crate::serial::write(b"sysVoid: querying virtio 3D capset\r\n");
         let raw=q.submit(&b[..32],40,0x1102,id)?;
         let cap=Capset::parse(&raw[24..40]).ok_or(&b"virtio GPU capset response refused"[..])?;
         let bit=1u32<<cap.id;if seen&bit!=0{return Err(b"virtio GPU duplicate capset");}seen|=bit;
@@ -199,9 +201,11 @@ fn run(frames:&mut FrameAllocator,t:Transport,
     #[cfg(feature="virtio-texture-self-test")] guest_frame:&[[u32;1024];3],
     #[cfg(feature="virtio-d3d12-present-self-test")] programmed_frame:&[u32;1024],
 )->Result<()>{
+    #[cfg(feature="virtio-3d-capset-self-test")]
+    crate::serial::write(b"sysVoid: starting virtio 3D queue negotiation\r\n");
     let mut q=Queue::new(frames,t)?;
     #[cfg(feature="virtio-3d-capset-self-test")]
-    {return probe_3d(&mut q,t,frames);}
+    {crate::serial::write(b"sysVoid: virtio 3D queue enabled\r\n");return probe_3d(&mut q,t,frames);}
     #[cfg(not(feature="virtio-texture-self-test"))]
     let pixels=if cfg!(feature="virtio-depth-self-test"){crate::software_gpu::qualification_depth()}else{crate::software_gpu::qualification()}
         .map_err(|_| &b"GPU software reference refused"[..])?;
