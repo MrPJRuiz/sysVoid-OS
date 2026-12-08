@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 """Boot the release image in QEMU and check the post-handoff serial markers and graphics."""
 
 import argparse
@@ -1009,6 +1010,9 @@ def smoke(
         shutil.copyfile(variables, work / "vars.fd")
         log = work / "serial.log"
 
+        gl_display = os.environ.get("SYSVOID_VIRTIO_GL_DISPLAY", "sdl")
+        if qualification_mode == "virtio-3d" and gl_display not in ("sdl", "gtk"):
+            raise SystemExit("Unsupported virtio GL display backend")
         command = [
             qemu, "-machine", "q35,accel=tcg", "-m", "256M",
             *(["-cpu","max"] if mode=="win32-desktop" else []),
@@ -1016,7 +1020,7 @@ def smoke(
             "-drive", "if=pflash,format=raw,file=vars.fd",
             *boot_media,
             *nvme_media,
-            "-vga", "none" if qualification_mode == "virtio-3d" else "std", "-display", "gtk,gl=on" if qualification_mode == "virtio-3d" else "none",
+            "-vga", "none" if qualification_mode == "virtio-3d" else "std", "-display", f"{gl_display},gl=on" if qualification_mode == "virtio-3d" else "none",
             *(["-device","virtio-gpu-gl-pci,id=svgpu" if qualification_mode == "virtio-3d" else "virtio-gpu-pci,id=svgpu"] if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-serial", "file:serial.log",
             *(["-chardev","socket,id=svack,path=svack.sock,server=on,wait=off","-serial","chardev:svack"] if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
