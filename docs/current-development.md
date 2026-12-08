@@ -410,3 +410,8 @@ The opt-in SRV view now accepts the already supported underlying RGBA8, BGRA8, R
 ### Explicit DXIL SampleLevel mip-chain evaluator
 
 The separate offline compiler mode now resolves a scalar float LOD operand (including a shader input) into a bounded SampleMip operation. The explicit mip chain chooses or interpolates levels using the caller's point/all-linear sampler; a mip-enabled program cannot run against the old single-level resource path. Native PSO creation deliberately still rejects nonzero/dynamic LOD until resource allocation and subresource copy/state semantics are implemented. Genuine DXC tests compare point and trilinear results on a two-level texture and require the previous native-compatible path to refuse dynamic LOD. Not yet verified.
+
+
+## Native mip resource layout and copy foundation
+
+The previous 66-step PE gate passed and the 20-commit graphics batch was advanced to staging. This new branch adds packed mip layout with bounded allocation and per-resource level count, subresource-indexed buffer/texture copies and one-subresource footprint queries. Mip textures require whole-resource transitions (ALL_SUBRESOURCES); mixed subresource states, multi-subresource footprint arrays and mip texture-to-texture copies are intentionally refused. The single-level behavior remains unchanged outside opt-in DXIL. Native mip draw binding and public rendering qualification follow separately. Changes unverified.
