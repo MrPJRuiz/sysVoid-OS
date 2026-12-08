@@ -126,11 +126,48 @@ fn render_3d(q:&mut Queue,frames:&mut FrameAllocator)->Result<()>{
         for j in 0..BYTES{if read::<u8>(addr+j)!=expected[j%4]{return Err(b"virgl renderer pixel oracle mismatch");}}
         for j in BYTES..4096{if read::<u8>(addr+j)!=0xa5{return Err(b"virgl readback guard overwritten");}}
     }
-    packet(q,209,&[(2<<16)|5,0,0,(1<<16)|(8<<8)|3,SURF])?;
-    let mut b=command(0x203,210);word(&mut b,16,CTX);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,210)?;
-    let mut b=command(0x107,211);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,211)?;
-    let mut b=command(0x102,212);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,212)?;
-    let mut b=command(0x201,213);word(&mut b,16,CTX);q.submit(&b[..24],24,0x1100,213)?;
+    // A second independent device resource starts blue. Copy a non-square
+    // interior region from the last green render into its offset rectangle.
+    // No CPU writes to either texture are used to create the expected pixels.
+    const DST:u32=3;const DST_SURF:u32=4;
+    let dst_backing=page(frames)?;let dst_addr=dst_backing.address()as usize;
+    word(&mut res,24,DST);res[8..16].copy_from_slice(&220u64.to_le_bytes());
+    q.submit(&res,24,0x1100,220)?;
+    word(&mut attach,24,DST);attach[8..16].copy_from_slice(&221u64.to_le_bytes());
+    attach[32..40].copy_from_slice(&dst_backing.address().to_le_bytes());
+    q.submit(&attach[..48],24,0x1100,221)?;
+    word(&mut ctx_res,24,DST);ctx_res[8..16].copy_from_slice(&222u64.to_le_bytes());
+    q.submit(&ctx_res[..32],24,0x1100,222)?;
+    packet(q,223,&[(5<<16)|(8<<8)|1,DST_SURF,DST,FORMAT,0,0,(3<<16)|5,1,0,DST_SURF])?;
+    packet(q,224,&[(8<<16)|7,4,0,0,1.0f32.to_bits(),1.0f32.to_bits(),0,0,0])?;
+    // VirGL RESOURCE_COPY_REGION, 13 payload words. Separate source and
+    // destination levels, origins, and extent; all values are kernel-owned.
+    packet(q,225,&[(13<<16)|17,DST,0,3,5,0,RES,0,1,2,0,7,4,1])?;
+    for j in 0..4096{write(dst_addr+j,0xa5u8);write(addr+j,0xa5u8);}
+    fence(Ordering::SeqCst);
+    for (id,resource,base) in [(226u64,DST,dst_addr),(227,RES,addr)]{
+        let mut transfer=[0u8;72];transfer[..24].copy_from_slice(&command(0x206,id)[..24]);
+        word(&mut transfer,16,CTX);
+        for (at,v) in [(36,SIDE),(40,SIDE),(44,1),(56,resource),(64,SIDE*4),(68,SIDE*SIDE*4)]{word(&mut transfer,at,v);}
+        q.submit(&transfer,24,0x1100,id)?;
+        fence(Ordering::SeqCst);
+        for y in 0..SIDE as usize{for x in 0..SIDE as usize{
+            let color=if resource==RES||((3..10).contains(&x)&&(5..9).contains(&y)){[0,255,0,255]}else{[0,0,255,255]};
+            let at=base+4*(y*SIDE as usize+x);
+            for (i,v) in color.into_iter().enumerate(){if read::<u8>(at+i)!=v{return Err(b"virgl region copy pixel mismatch");}}
+        }}
+        for j in BYTES..4096{if read::<u8>(base+j)!=0xa5{return Err(b"virgl region copy guard overwritten");}}
+    }
+    packet(q,228,&[(2<<16)|5,0,0,(1<<16)|(8<<8)|3,DST_SURF])?;
+    let mut b=command(0x203,229);word(&mut b,16,CTX);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,229)?;
+    let mut b=command(0x107,230);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,230)?;
+    let mut b=command(0x102,231);word(&mut b,24,DST);q.submit(&b[..32],24,0x1100,231)?;
+    crate::serial::write(b"sysVoid: virtio 3D independent region copy source destination and guards verified\r\n");
+    packet(q,232,&[(1<<16)|(8<<8)|3,SURF])?;
+    let mut b=command(0x203,233);word(&mut b,16,CTX);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,233)?;
+    let mut b=command(0x107,234);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,234)?;
+    let mut b=command(0x102,235);word(&mut b,24,RES);q.submit(&b[..32],24,0x1100,235)?;
+    let mut b=command(0x201,236);word(&mut b,16,CTX);q.submit(&b[..24],24,0x1100,236)?;
     crate::serial::write(b"sysVoid: virtio 3D renderer clear and independent guarded readback verified\r\n");
     Ok(())
 }
