@@ -360,6 +360,16 @@ fn kernel_main(
     }
     serial::write(b"sysVoid: verified 4096-byte physical frame\r\n");
     serial::write(b"SVDBG1 memory=verified\r\n");
+    #[cfg(all(feature="wide-user-self-test",feature="win32-memory-self-test"))]
+    compile_error!("wide user aperture is not yet qualified with legacy Win32 fixture addresses");
+    #[cfg(all(feature="wide-user-self-test",not(feature="exception-self-test")))]
+    {
+        if paging::verify_wide(&mut frames).is_none(){
+            serial::write(b"sysVoid: wide user aperture test failed\r\n");
+            halt();
+        }
+        serial::write(b"sysVoid: sparse 512 MiB user aperture cross-leaf isolation verified\r\n");
+    }
     #[cfg(feature = "pe-self-test")]
     pe_boot::verify();
     if let Some(ref framebuffer) = framebuffer {
