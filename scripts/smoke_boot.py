@@ -197,7 +197,7 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
     print(f"PASS: x86-64 UEFI handoff, 4 KiB frame readback, and {width}x{height} GOP boot graphic")
 
 
-def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
+def boot_outcome(output: bytes, mode: str, ext4_damage: str, virtual_3d: bool = False) -> str | None:
     if mode == "virtio-3d":
         markers = (
             b"sysVoid: virtio GPU VIRGL capset metadata verified",
@@ -209,8 +209,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
             return None
         # Reuse all existing PE/boot prerequisites, without substituting a
         # software-rendered framebuffer for the dedicated 3D oracle.
-        alias = output + b"\nsysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified\n"
-        if boot_outcome(alias, "virtio-gpu", ext4_damage) is None:
+        if boot_outcome(output, "virtio-gpu", ext4_damage, virtual_3d=True) is None:
             return None
         return "virtual 3D clear/readback and DMA shutdown verified (not physical GPU qualification)"
     if mode == "dxil-pe":
@@ -477,7 +476,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str) -> str | None:
                                                                                 and all(f"task 0x{pid:016x} exited with status=0x{pid:016x}".encode() in output for pid in (0x5201,0x5202))):
                                                                                 if mode=="win32-render":
                                                                                     return "protected software reference rendering pipeline and framebuffer verified"
-                                                                                if b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified" in output:
+                                                                                if virtual_3d or b"sysVoid: virtio GPU modern PCI queue fenced 2D resource transfer and reset verified" in output:
                                                                                     if mode=="virtio-gpu":
                                                                                         return "virtio GPU fenced 2D transfer and reset plus reference pixels verified (headless transport)"
                                                                                     if b"sysVoid: virtio GPU scanout capture acknowledged and output disabled" in output:
