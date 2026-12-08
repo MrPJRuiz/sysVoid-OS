@@ -17,8 +17,8 @@ fn write(base:usize,off:usize,v:u32){unsafe{without_provenance_mut::<u32>(base+o
 fn page(frames:&mut FrameAllocator)->Result<Frame,&'static[u8]>{let mut f=frames.allocate().ok_or(&b"NIC fixture: out of frames\r\n"[..])?;f.clear();Ok(f)}
 fn wait(mut predicate:impl FnMut()->bool)->bool{for _ in 0..LIMIT{if predicate(){return true}core::hint::spin_loop()}false}
 fn fixture()->bool{
-    let h=__cpuid(1);if h.ecx&(1<<31)==0{return false}
-    let v=__cpuid(0x40000000);
+    let h=unsafe{__cpuid(1)};if h.ecx&(1<<31)==0{return false}
+    let v=unsafe{__cpuid(0x40000000)};
     [v.ebx.to_le_bytes(),v.ecx.to_le_bytes(),v.edx.to_le_bytes()]==[*b"TCGT",*b"CGTC",*b"GTCG"]
 }
 pub fn run(frames:&mut FrameAllocator,endpoint:Option<Endpoint>)->Result<(),&'static[u8]>{
