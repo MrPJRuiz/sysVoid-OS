@@ -199,6 +199,10 @@ def verify_display(process: subprocess.Popen, screenshot: Path, mode: str) -> No
 
 
 def boot_outcome(output: bytes, mode: str, ext4_damage: str, virtual_3d: bool = False) -> str | None:
+    if mode == "virtio-dxil":
+        if b"sysVoid: original DXC vertex fragment shader translation and virtual device pixel oracle verified" not in output:
+            return None
+        return boot_outcome(output, "virtio-3d", ext4_damage, virtual_3d=True)
     if mode == "virtio-3d":
         markers = (
             b"sysVoid: virtio GPU VIRGL capset metadata verified",
@@ -954,7 +958,7 @@ def smoke(
     qualification_mode = mode
     if mode == "dxil-pe":
         mode = "win32-d3objects"
-    elif mode == "virtio-3d":
+    elif mode in ("virtio-3d", "virtio-dxil"):
         mode = "virtio-gpu"
     with tempfile.TemporaryDirectory(prefix="sysvoid-") as directory:
         work = Path(directory)
@@ -1013,7 +1017,7 @@ def smoke(
         log = work / "serial.log"
 
         gl_display = os.environ.get("SYSVOID_VIRTIO_GL_DISPLAY", "sdl")
-        if qualification_mode == "virtio-3d" and gl_display not in ("sdl", "gtk"):
+        if qualification_mode in ("virtio-3d", "virtio-dxil") and gl_display not in ("sdl", "gtk"):
             raise SystemExit("Unsupported virtio GL display backend")
         command = [
             qemu, "-machine", "q35,accel=tcg", "-m", "256M",
@@ -1022,8 +1026,8 @@ def smoke(
             "-drive", "if=pflash,format=raw,file=vars.fd",
             *boot_media,
             *nvme_media,
-            "-vga", "none" if qualification_mode == "virtio-3d" else "std", "-display", f"{gl_display},gl=on" if qualification_mode == "virtio-3d" else "none",
-            *(["-device","virtio-gpu-gl-pci,id=svgpu" if qualification_mode == "virtio-3d" else "virtio-gpu-pci,id=svgpu"] if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
+            "-vga", "none" if qualification_mode in ("virtio-3d", "virtio-dxil") else "std", "-display", f"{gl_display},gl=on" if qualification_mode in ("virtio-3d", "virtio-dxil") else "none",
+            *(["-device","virtio-gpu-gl-pci,id=svgpu" if qualification_mode in ("virtio-3d", "virtio-dxil") else "virtio-gpu-pci,id=svgpu"] if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-serial", "file:serial.log",
             *(["-chardev","socket,id=svack,path=svack.sock,server=on,wait=off","-serial","chardev:svack"] if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-monitor", "none", "-qmp", "stdio",
@@ -1340,6 +1344,7 @@ def main() -> None:
     expectation.add_argument("--expect-virtio-scanout", dest="mode", action="store_const", const="virtio-scanout")
     expectation.add_argument("--expect-virtio-gpu", dest="mode", action="store_const", const="virtio-gpu")
     expectation.add_argument("--expect-virtio-3d", dest="mode", action="store_const", const="virtio-3d")
+    expectation.add_argument("--expect-virtio-dxil", dest="mode", action="store_const", const="virtio-dxil")
     expectation.add_argument("--expect-dxil-pe", dest="mode", action="store_const", const="dxil-pe")
     expectation.add_argument("--expect-dxil-stage", dest="mode", action="store_const", const="dxil-stage")
     expectation.add_argument("--expect-win32-render", dest="mode", action="store_const", const="win32-render")
