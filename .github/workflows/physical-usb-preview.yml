@@ -3,6 +3,9 @@ on:
   push:
     branches: [dev/physical-usb-preview]
   workflow_dispatch:
+concurrency:
+  group: physical-preview-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -97,6 +100,30 @@ jobs:
           python3 scripts/build_install_disk.py --output target/sysvoid-installed-fixture.img > target/install-layout.json
           sgdisk --verify target/sysvoid-installed-fixture.img
           SYSVOID_TEST_INSTALLED_NVME=1 uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --iso target/sysvoid-installed-fixture.img
+      - name: Package independent NVMe diagnostic deployment kit
+        shell: bash
+        run: |
+          mkdir install-preview
+          cp target/x86_64-unknown-uefi/release/sysvoid.efi install-preview/SYSVOID.EFI
+          cp target/x86_64-unknown-none/release/boot-check install-preview/BOOTCHK.ELF
+          cp scripts/build_install_disk.py scripts/install_physical_preview.py scripts/uefi_install_option.py scripts/register_sysvoid_boot.py scripts/sysvoid_lab.py scripts/sysvoid_chat.py install-preview/
+          cp docs/physical-install-preview.md install-preview/README.md
+          git rev-parse HEAD > install-preview/SOURCE.txt
+          (cd install-preview && sha256sum SYSVOID.EFI BOOTCHK.ELF > BOOT-SHA256SUMS)
+          python3 - <<'PY'
+          from pathlib import Path
+          import tempfile,sys,os
+          sys.path.insert(0,"scripts")
+          from install_physical_preview import stage_components
+          with tempfile.TemporaryDirectory() as d:
+              stage_components(Path("install-preview"),os.environ["SYSVOID_BUILD_SHA"],Path(d))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sysVoid-OS-NVMe-diagnostic-deployment-kit
+          path: install-preview/
+          if-no-files-found: error
+          retention-days: 30
       - name: Discover Intel DMA remapper in isolated QEMU boot
         shell: bash
         run: |
