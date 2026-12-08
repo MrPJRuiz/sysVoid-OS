@@ -11,6 +11,9 @@ impl Pipeline{
     pub fn compile_sampled(vs:&[u8],ps:&[u8],filter:shader_module_values::TextureFilter)->Result<Self>{
         Self::compile_kind(vs,ps,match filter{shader_module_values::TextureFilter::Point=>3,shader_module_values::TextureFilter::Linear=>4})
     }
+    pub fn compile_addressed_sampled(vs:&[u8],ps:&[u8],sampler:shader_module_values::TextureSampler)->Result<Self>{
+        let mut p=Self::compile_sampled(vs,ps,sampler.filter)?;p.addressed=Some(sampler);Ok(p)
+    }
     pub fn compile_dynamic_sampled(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,5)}
     pub fn needs_dynamic_sampler(&self)->bool{self.kind==5}
     // Resolve a captured sampler for this draw only. The owned PSO stays
