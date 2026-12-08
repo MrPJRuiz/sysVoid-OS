@@ -82,6 +82,8 @@ unsafe fn attempt(p: *mut Pxe, ipv6: bool) -> Outcome {
     const UNSUPPORTED: Status = (1 << (usize::BITS - 1)) | 3;
     let started = unsafe { ((*p).start)(p, u8::from(ipv6)) };
     if started != 0 {
+        serial::write(b"sysVoid: firmware PXE start status=");
+        serial::write_hex(started as u64);serial::write(b"\r\n");
         if ipv6 && started == UNSUPPORTED {
             serial::write(b"SVDBG1 net=firmware-ipv6-unsupported\r\n");
             return Outcome::Fallback;
@@ -89,7 +91,11 @@ unsafe fn attempt(p: *mut Pxe, ipv6: bool) -> Outcome {
         serial::write(b"SVDBG1 net=firmware-pxe-start-failed\r\n");
         return Outcome::Done;
     }
+    // PXE DHCP is not general DHCP. Log exact status without exposing addresses.
     let result = unsafe { ((*p).dhcp)(p,1) };
+    serial::write(b"\r\nsysVoid: firmware PXE DHCP status=");
+    serial::write_hex(result as u64);
+    serial::write(b"\r\n");
     let stopped = unsafe { ((*p).stop)(p) };
     if stopped != 0 {
         serial::write(b"SVDBG1 net=firmware-pxe-stop-failed\r\n");
