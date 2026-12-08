@@ -15,16 +15,20 @@ References:
 The standard read-only ISO now enumerates PCI class 02 network devices
 and emits coarse allowlisted network candidate markers. It does not enable
 PCI bus mastering, touch NIC MMIO or send packets. Raw serial output records
-vendor/device/class IDs. The host diagnostic bridge emits only candidate names.
+vendor/device/class IDs. The host diagnostic bridge emits only candidate names. Raw serial also
+records revision, subsystem register and unvalidated BAR register values;
+these must not be treated as validated resources or used for MMIO.
 
-An optional firmware-network-probe feature calls UEFI PXE Start, Dhcp (IPv4),
-Stop on exactly one firmware-provided PXE instance. It refuses ambiguity,
+An optional firmware-network-probe feature calls UEFI PXE Start, Dhcp (IPv6),
+Stop on exactly one firmware-provided PXE instance. It falls back to IPv4 only
+if IPv6 is explicitly unsupported or DHCP fails after successful cleanup. It refuses ambiguity,
 does not stop a preexisting session, and halts if cleanup fails. Firmware
 may not expose PXE, or may expose more than one instance for a single NIC.
 Firmware calls can block; this experimental feature is not part of the
 published offline ISO. It never fetches or executes a boot image. The lease
 is not retained across ExitBootServices, so success is only evidence of
-firmware-level DHCP, not a running kernel network connection.
+firmware-level DHCP, not a running kernel network connection. DHCPv6 failure
+also does not imply IPv6 is unavailable: a network can use SLAAC alone.
 
 Compile separately:
     cargo build --release --locked --offline --no-default-features --features firmware-network-probe --target-dir target/firmware-network
@@ -34,7 +38,7 @@ are in src/net_wire.rs; hosted tests verify malformed ranges, checksums,
 ARP construction and unsupported fragments. This module is not connected
 to the kernel yet. No driver or TCP/IP socket service is claimed.
 
-Next: exact PCI subsystem/revision discovery, safe BAR resource discovery,
+Next: confirm physical PCI subsystem/revision, safe BAR resource discovery,
 DMA ownership and IOMMU coordination, RTL8126-specific reset/PHY/firmware
 and descriptor rings, frame TX/RX, then ARP/DHCPv4 state machines, IPv6
 neighbor discovery, routing, DNS, TCP and authenticated TLS. Wi-Fi firmware
@@ -45,3 +49,24 @@ cannot be installed unchanged into this original kernel.
 Physical test PC: preserve Windows disk, use only the read-only USB preview
 until independent storage and recovery qualification. Internet stays off
 by default. No physical hardware or working internet has been qualified.
+
+## IPv6-first policy
+
+Networking is off until explicitly enabled. When enabled, prefer a usable
+IPv6 route; use IPv4 when IPv6 is unavailable or a transport attempt fails.
+An authentication or certificate failure must not trigger fallback. Both
+families require the same trust rules and default-deny inbound access.
+The pure policy in src/net_policy.rs is not yet a live socket scheduler.
+Production scheduling will need bounded connection attempts and address
+selection (RFC 6724 and RFC 8305); no DNS or transport service is active.
+
+src/net_ipv6.rs adds IPv6 base-header parsing, ICMPv6 pseudoheader checksums,
+router advertisement validation (RFC 4861), /64 autonomous prefix option
+parsing (RFC 4862), solicited-node multicast mapping and mandatory UDP
+checksum validation. It rejects unsupported extension headers and fragments.
+No router state, SLAAC address assignment, DAD, neighbor cache or DHCPv6
+client exists yet. The wire module is tested separately, not a running stack.
+
+The normal USB image remains offline and read-only. The feature-gated firmware
+probe is compiled separately and is not packaged as a qualified physical
+network boot image. Firmware PXE is not a native Realtek driver.
