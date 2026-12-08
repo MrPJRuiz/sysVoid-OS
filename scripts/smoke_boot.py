@@ -203,6 +203,7 @@ def boot_outcome(output: bytes, mode: str, ext4_damage: str, virtual_3d: bool = 
         markers = (
             b"sysVoid: virtio GPU VIRGL capset metadata verified",
             b"sysVoid: virtio 3D renderer clear and independent guarded readback verified",
+            b"sysVoid: virtio 3D independent region copy source destination and guards verified",
             b"sysVoid: virtio GPU 3D capability discovery reset and DMA shutdown verified",
             b"sysVoid: virtio 3D render probe cleanup completed",
         )
