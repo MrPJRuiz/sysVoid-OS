@@ -17,8 +17,8 @@ fn write(base:usize,off:usize,v:u32){unsafe{without_provenance_mut::<u32>(base+o
 fn page(frames:&mut FrameAllocator)->Result<Frame,&'static[u8]>{let mut f=frames.allocate().ok_or(&b"NIC fixture: out of frames\r\n"[..])?;f.clear();Ok(f)}
 fn wait(mut predicate:impl FnMut()->bool)->bool{for _ in 0..LIMIT{if predicate(){return true}core::hint::spin_loop()}false}
 fn fixture()->bool{
-    let h=unsafe{__cpuid(1)};if h.ecx&(1<<31)==0{return false}
-    let v=unsafe{__cpuid(0x40000000)};
+    let h=__cpuid(1);if h.ecx&(1<<31)==0{return false}
+    let v=__cpuid(0x40000000);
     [v.ebx.to_le_bytes(),v.ecx.to_le_bytes(),v.edx.to_le_bytes()]==[*b"TCGT",*b"CGTC",*b"GTCG"]
 }
 pub fn run(frames:&mut FrameAllocator,endpoint:Option<Endpoint>)->Result<(),&'static[u8]>{
@@ -76,7 +76,10 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
     let status=|a:u64|unsafe{without_provenance_mut::<u8>(a as usize).read_volatile()};
     if !wait(||status(tx.address()+12)&1!=0){return Err(b"NIC fixture: TX timeout\r\n")}
     serial::write(b"sysVoid: native QEMU NIC TX descriptor completed\r\n");
-    for _ in 0..LIMIT {
+    // QEMU e1000 can defer RX queue delivery for 1 virtual second after RCTL.
+    // Poll a real MMIO register as well as DMA memory to yield to device emulation.
+    for _ in 0..100_000_000usize {
+        let _=read(base,8);
         for (i,b) in buffers.iter().enumerate(){
             let d=rx.address()+i as u64*16;
             if status(d+12)&3!=3||status(d+13)!=0{continue}
@@ -87,7 +90,7 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
             for (j,v) in bytes[..len].iter_mut().enumerate(){*v=status(a+j as u64)}
             if bytes[12..14]!=[0x86,0xdd]{continue}
             if let Ok(p)=crate::net_ipv6::parse(&bytes[14..len]){
-                if crate::net_ipv6::advertisement(&p).is_ok(){
+                if p.src==[0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,2] && crate::net_ipv6::advertisement(&p).is_ok(){
                     serial::write(b"sysVoid: native QEMU NIC IPv6 router advertisement received\r\n");
                     return Ok(())
                 }
