@@ -353,6 +353,13 @@ fn kernel_main(
                 serial::write(b"sysVoid: DXIL SRV draw qualification failed\r\n");halt();
             }
             serial::write(b"sysVoid: DXIL SRV rendering and transaction rollback verified\r\n");
+            let sampled=include_bytes!(env!("SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE"));
+            for root in [include_bytes!(env!("SYSVOID_DXIL_POINT10_FIXTURE")).as_slice(),include_bytes!(env!("SYSVOID_DXIL_LINEAR11_FIXTURE")).as_slice()]{
+                if !win32_d3d12_objects::dxil_srv_draw_qualification(vs,sampled,root)||!kernel_stack::verify(){
+                    serial::write(b"sysVoid: DXIL sampled draw qualification failed\r\n");halt();
+                }
+            }
+            serial::write(b"sysVoid: DXIL point and linear rendering and rollback verified\r\n");
         }
         if !win32_d3d12_objects::dxil_cbv_qualification(cbv10,cbv11)||!kernel_stack::verify(){
             serial::write(b"sysVoid: serialized DXIL root CBV qualification failed\r\n");halt();
