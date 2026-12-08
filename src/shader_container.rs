@@ -95,9 +95,18 @@ pub fn single_srv_root_table(bytes:&[u8])->Option<SrvRootTable>{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum StaticFilter{Point,Linear}
 pub fn single_srv_static_sampler(bytes:&[u8])->Option<(SrvRootTable,StaticFilter)>{
+    let (table,sampler)=srv_root_layout(bytes,true)?;let sampler=sampler?;
+    if sampler.address!=[3;3]||sampler.border!=0{return None;}
+    Some((table,sampler.filter))
+}
+/// Parsed immutable sampler policy. Numeric fields retain the D3D12
+/// serialized enums, independent of the shader execution module.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct StaticSamplerPolicy{pub filter:StaticFilter,pub address:[u32;3],pub border:u32}
+pub fn single_srv_addressed_sampler(bytes:&[u8])->Option<(SrvRootTable,StaticSamplerPolicy)>{
     let (table,sampler)=srv_root_layout(bytes,true)?;Some((table,sampler?))
 }
-fn srv_root_layout(bytes:&[u8],with_sampler:bool)->Option<(SrvRootTable,Option<StaticFilter>)>{
+fn srv_root_layout(bytes:&[u8],with_sampler:bool)->Option<(SrvRootTable,Option<StaticSamplerPolicy>)>{
     let container=Container::parse(bytes).ok()?;
     let mut parts=container.parts();
     let part=parts.next()?;
@@ -121,13 +130,14 @@ fn srv_root_layout(bytes:&[u8],with_sampler:bool)->Option<(SrvRootTable,Option<S
     if !matches!(offset,0|u32::MAX){return None;}
     let sampler=if with_sampler{
         // Serialized D3D12_STATIC_SAMPLER_DESC: thirteen little-endian words.
-        // Deliberately accept only point/all-linear, clamp, no bias, no
-        // comparison, mip zero, one s0 register, pixel or all visibility.
+        // Accept point/all-linear and the four ordinary addressing modes.
+        // No bias, comparison, anisotropy, or additional mip levels.
         let a=|i:usize|w(end+4*i);
         let filter=match a(0)?{0=>StaticFilter::Point,0x15=>StaticFilter::Linear,_=>return None};
-        if a(1)?!=3||a(2)?!=3||a(3)?!=3||a(4)?!=0||a(5)?!=1||a(6)?!=8||a(7)?!=0||
+        let address=[a(1)?,a(2)?,a(3)?];let border=a(7)?;
+        if address.iter().any(|v|!(1..=4).contains(v))||a(4)?!=0||a(5)?!=1||a(6)?!=8||border>2||
             a(8)?!=0||a(9)?!=0||a(10)?!=0||a(11)?!=0||!matches!(a(12)?,0|5){return None;}
-        Some(filter)
+        Some(StaticSamplerPolicy{filter,address,border})
     }else{None};
     Some((SrvRootTable{version,pixel_only:visibility==5},sampler))
 }
@@ -220,6 +230,15 @@ mod tests{
                 let mut bad=b;put(&mut bad,len+4*i,v);
                 assert!(single_srv_static_sampler(&bad[..total]).is_none(),"sampler field {i}");
             }
+            for u in 1..=4{for v in 1..=4{for border in 0..=2{
+                let mut addressed=b;put(&mut addressed,len+4,u);put(&mut addressed,len+8,v);put(&mut addressed,len+28,border);
+                assert_eq!(single_srv_addressed_sampler(&addressed[..total]),Some((table,StaticSamplerPolicy{filter:StaticFilter::Linear,address:[u,v,3],border})));
+                assert_eq!(single_srv_static_sampler(&addressed[..total]).is_some(),u==3&&v==3&&border==0);
+            }}}
+            for (i,v) in [(0,0x55),(1,0),(2,5),(3,u32::MAX),(4,1),(5,2),(6,1),(7,3),(8,1),(9,1),(10,1),(11,1),(12,1)]{
+                let mut bad=b;put(&mut bad,len+4*i,v);assert!(single_srv_addressed_sampler(&bad[..total]).is_none());
+            }
+            for n in 0..total{assert!(single_srv_addressed_sampler(&b[..n]).is_none());}
             let mut bad=b;put(&mut bad,60,24);assert!(single_srv_static_sampler(&bad[..total]).is_none());
             put(&mut b,len+48,0);assert_eq!(single_srv_static_sampler(&b[..total]),Some((table,StaticFilter::Linear)));
         }
