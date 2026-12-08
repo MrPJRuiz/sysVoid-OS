@@ -976,6 +976,7 @@ def smoke(
 
         command = [
             qemu, "-machine", "q35,accel=tcg", "-m", "256M",
+            *(["-device","intel-iommu"] if os.environ.get("SYSVOID_TEST_DMAR")=="1" else []),
             *(["-cpu","max"] if mode=="win32-desktop" else []),
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd",
@@ -1239,6 +1240,10 @@ def smoke(
                             verify_ext4_write(work, JOURNAL_PAYLOAD)
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
+                        if os.environ.get("SYSVOID_TEST_DMAR")=="1":
+                            if b"SVDBG1 net=intel-dmar-discovered" not in output:
+                                raise SystemExit("Intel DMAR discovery oracle missing:\n"+output.decode(errors="replace"))
+                            print("PASS: firmware-described Intel DMA remapper discovered, no activation")
                         if native_net:
                             if peer is None or not peer.exchanged.is_set() or not peer.neighbor_exchanged.is_set() or not peer.dns_exchanged.is_set() or not peer.tcp_exchanged.wait(timeout=1) or not peer.payload_exchanged.wait(timeout=1):
                                 raise SystemExit("Host peer did not independently validate solicitation, DNS query, TCP handshake and payload acknowledgment")
