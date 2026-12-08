@@ -44,7 +44,7 @@ def parse_log(raw):
     events = []
     version = None
     build = None
-    for line in raw.split(b"\n"):
+    for line in raw.split(b"\n")[:-1]:
         line = line.removesuffix(b"\r")
         if line == BEGIN:
             active, events, version, build = True, ["boot_started"], None, None
@@ -56,8 +56,9 @@ def parse_log(raw):
         elif match := BUILD.fullmatch(line):
             build = match[1].decode("ascii")
         elif line.startswith(PREFIX) and (event := EVENTS.get(line[len(PREFIX):])):
-            if event not in events:
-                events.append(event)
+            if event in events:
+                events.remove(event)
+            events.append(event)
     if not active:
         raise ValueError("no complete SVDBG1 boot-start marker; capture from power-on")
     return {"schema": "sysvoid.boot-diagnostics.v1", "source": "untrusted serial capture",
@@ -87,6 +88,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def ask(report, question, model, key, opener=None):
     if not question.strip() or len(question) > 2000:
         raise ValueError("question must contain 1–2000 characters")
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", key) and not re.fullmatch(r"[a-zA-Z0-9._-]{129,512}", key):
+        raise ValueError("invalid API key format")
     if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", model):
         raise ValueError("invalid model name")
     body = {"model": model, "store": False, "max_output_tokens": 1500,
