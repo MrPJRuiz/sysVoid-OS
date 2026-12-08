@@ -81,6 +81,34 @@ impl<'a> Container<'a>{
         found.ok_or(Error::MissingProgram)
     }
 }
+/// One descriptor table, one SRV at t0/space0, no samplers.
+/// Version 1.1 requires explicit volatile descriptors and data.
+/// This is structural layout validation, not a descriptor binding.
+/// Reference: https://llvm.org/docs/DirectX/DXContainer.html#root-signature-rts0-part
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct SrvRootTable{pub version:u32,pub pixel_only:bool}
+pub fn single_srv_root_table(bytes:&[u8])->Option<SrvRootTable>{
+    let container=Container::parse(bytes).ok()?;
+    let mut parts=container.parts();
+    let part=parts.next()?;
+    if part.kind!=*b"RTS0"||parts.next().is_some(){return None;}
+    let w=|i|word(part.data,i);
+    let version=w(0)?;
+    let end=match version{1=>64,2=>68,_=>return None};
+    if part.data.len()!=end||bytes.len()!=44+end||w(4)?!=1||w(8)?!=24||
+        w(12)?!=0||!matches!(w(16)?,0) && w(16)?!=end as u32||w(20)?!=1{return None;}
+    // Canonical contiguous parameter header, descriptor-table header, range.
+    let visibility=w(28)?;
+    if w(24)?!=0||!matches!(visibility,0|5)||w(32)?!=36||
+        w(36)?!=1||w(40)?!=44{return None;}
+    if w(44)?!=0||w(48)?!=1||w(52)?!=0||w(56)?!=0{return None;}
+    let offset=if version==1{w(60)?}else{
+        if w(60)?!=3{return None;} // DESCRIPTORS_VOLATILE | DATA_VOLATILE
+        w(64)?
+    };
+    if !matches!(offset,0|u32::MAX){return None;}
+    Some(SrvRootTable{version,pixel_only:visibility==5})
+}
 // Synthetic structural probe, deliberately not executable LLVM bitcode.
 pub fn qualification()->bool{
     let mut b=[0u8;72];b[..4].copy_from_slice(b"DXBC");
@@ -105,6 +133,29 @@ mod tests{
         put(&mut b,48,0x10060);put(&mut b,52,7);b[56..60].copy_from_slice(b"DXIL");
         put(&mut b,60,0x100);put(&mut b,64,16);put(&mut b,68,4);b[72..76].copy_from_slice(b"BC\xc0\xde");
         b[76..80].copy_from_slice(b"TEST");b
+    }
+    fn srv_root_fixture(version:u32)->([u8;112],usize){
+        let mut b=[0u8;112];let len=if version==1{108}else{112};
+        b[..4].copy_from_slice(b"DXBC");b[36..40].copy_from_slice(b"RTS0");
+        for (at,v) in [(20,1),(24,len as u32),(28,1),(32,36),(40,(len-44)as u32),
+            (44,version),(48,1),(52,24),(56,0),(60,(len-44)as u32),(64,1),
+            (68,0),(72,5),(76,36),(80,1),(84,44),(88,0),(92,1),(96,0),(100,0)]{put(&mut b,at,v);}
+        if version==2{put(&mut b,104,3);put(&mut b,108,u32::MAX);}else{put(&mut b,104,u32::MAX);}
+        (b,len)
+    }
+    #[test]fn single_srv_root_table_is_bounded_and_exact(){
+        for version in [1,2]{
+            let (b,len)=srv_root_fixture(version);
+            assert_eq!(single_srv_root_table(&b[..len]),Some(SrvRootTable{version,pixel_only:true}));
+            for n in 0..len{assert!(single_srv_root_table(&b[..n]).is_none());}
+            for (at,v) in [(44,3),(48,2),(52,28),(56,1),(60,32),(64,0),(68,2),(72,1),(76,40),(80,2),(84,48),(88,1),(92,2),(96,1),(100,1),(104,4)]{
+                let mut bad=b;put(&mut bad,at,v);
+                assert!(single_srv_root_table(&bad[..len]).is_none(),"at {at}, value {v}, version {version}");
+            }
+            let mut all=b;put(&mut all,72,0);put(&mut all,len-4,0);
+            assert_eq!(single_srv_root_table(&all[..len]),Some(SrvRootTable{version,pixel_only:false}));
+            if version==2{let mut bad=b;put(&mut bad,108,1);assert!(single_srv_root_table(&bad[..len]).is_none());}
+        }
     }
     #[test]fn native_structural_probe(){assert!(qualification());}
     #[test]fn inspect_without_claiming_executable(){
