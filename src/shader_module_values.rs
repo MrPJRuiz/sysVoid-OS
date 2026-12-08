@@ -496,7 +496,77 @@ fn blend_texels(a:f32,b:f32,t:f32)->Result<f32,Error>{
     if !value.is_finite(){return Err(Error::Unsupported);}
     Ok(value)
 }
+// Bounded offline TGSI text writer. No allocation or caller-supplied text.
+// Only validated straight-line scalar operations can become device code.
+struct TgsiWriter<'a>{bytes:&'a mut[u8],len:usize}
+impl core::fmt::Write for TgsiWriter<'_>{
+    fn write_str(&mut self,text:&str)->core::fmt::Result{
+        let end=self.len.checked_add(text.len()).ok_or(core::fmt::Error)?;
+        let out=self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+        out.copy_from_slice(text.as_bytes());self.len=end;Ok(())
+    }
+}
+#[derive(Clone,Copy)]
+struct TgsiSource(u8);
+impl core::fmt::Display for TgsiSource{
+    fn fmt(&self,f:&mut core::fmt::Formatter<'_>)->core::fmt::Result{
+        if self.0<4{
+            let lane=b"xyzw"[self.0 as usize]as char;
+            write!(f,"IN[0].{lane}{lane}{lane}{lane}")
+        }else{write!(f,"TEMP[{}].xxxx",self.0-4)}
+    }
+}
 impl IoProgram{
+    /// Encode a resource-free verified float4 shader in the VirGL TGSI
+    /// dialect. The caller must supply the verified stage, 0=fragment,
+    /// 1=vertex. This is not a general DXIL compiler or a hardware driver.
+    /// The returned length includes a terminal NUL; failures return no code.
+    pub fn emit_tgsi(&self,stage:u16,dst:&mut[u8])->Result<usize,Error>{
+        use core::fmt::Write;
+        if self.count>self.ops.len()||self.outputs.iter().any(|&v|usize::from(v)>=self.count+4){return Err(Error::Reference);}
+        // Validate the complete program before emitting any bytes.
+        for (i,&op) in self.ops[..self.count].iter().enumerate(){
+            match op{
+                FloatOp::Constant(bits) if f32::from_bits(bits).is_finite()=>{},
+                FloatOp::Add(a,b)|FloatOp::Sub(a,b)|FloatOp::Mul(a,b) if usize::from(a)<i+4&&usize::from(b)<i+4=>{},
+                _=>return Err(Error::Unsupported),
+            }
+        }
+        let header=match stage{
+            1=>"VERT\nDCL IN[0]\nDCL OUT[0], POSITION\n",
+            0=>"FRAG\nPROPERTY FS_COORD_ORIGIN UPPER_LEFT\nDCL IN[0], POSITION, LINEAR\nDCL OUT[0], COLOR\n",
+            _=>return Err(Error::Unsupported),
+        };
+        let mut out=TgsiWriter{bytes:dst,len:0};
+        let result=(||->core::fmt::Result{
+            out.write_str(header)?;
+            if self.count!=0{writeln!(out,"DCL TEMP[0..{}]",self.count-1)?;}
+            let mut immediates=0usize;
+            for &op in &self.ops[..self.count]{
+                if let FloatOp::Constant(bits)=op{
+                    writeln!(out,"IMM[{immediates}] FLT32 {{0x{bits:08x}, 0x00000000, 0x00000000, 0x00000000}}")?;
+                    immediates+=1;
+                }
+            }
+            immediates=0;
+            for (i,&op) in self.ops[..self.count].iter().enumerate(){
+                match op{
+                    FloatOp::Constant(_)=>{writeln!(out,"{i}: MOV TEMP[{i}].x, IMM[{immediates}].xxxx")?;immediates+=1;}
+                    FloatOp::Add(a,b)=>writeln!(out,"{i}: ADD TEMP[{i}].x, {}, {}",TgsiSource(a),TgsiSource(b))?,
+                    FloatOp::Sub(a,b)=>writeln!(out,"{i}: ADD TEMP[{i}].x, {}, -{}",TgsiSource(a),TgsiSource(b))?,
+                    FloatOp::Mul(a,b)=>writeln!(out,"{i}: MUL TEMP[{i}].x, {}, {}",TgsiSource(a),TgsiSource(b))?,
+                    _=>return Err(core::fmt::Error),
+                }
+            }
+            for (i,&v) in self.outputs.iter().enumerate(){
+                let lane=b"xyzw"[i]as char;writeln!(out,"{}: MOV OUT[0].{lane}, {}",self.count+i,TgsiSource(v))?;
+            }
+            writeln!(out,"{}: END",self.count+4)?;
+            out.write_char('\0')
+        })();
+        if result.is_err(){out.bytes.fill(0);return Err(Error::Limit);}
+        Ok(out.len)
+    }
     pub fn lanes(&self)->Option<[u8;4]>{self.outputs.iter().all(|&i|i<4).then_some(self.outputs)}
     pub fn run(&self,input:[f32;4])->Result<[f32;4],Error>{
         self.run_with_cbv(input,None)
@@ -869,6 +939,23 @@ mod io_tests{
         assert_eq!(one.sample_addressed(-100.75,5.25,repeat),Ok([1.0;4]));
         let invalid=TextureSampler{filter:Point,border:[f32::NAN;4],..repeat};
         assert_eq!(one.sample_addressed(0.5,0.5,invalid),Err(Error::Unsupported));
+    }
+    #[test]fn tgsi_lowering_validates_operations_and_output_budget(){
+        let mut ops=[FloatOp::Constant(0);32];
+        ops[0]=FloatOp::Constant(0.5f32.to_bits());ops[1]=FloatOp::Mul(0,4);ops[2]=FloatOp::Sub(5,1);ops[3]=FloatOp::Add(6,2);
+        let p=IoProgram{outputs:[7,1,2,3],ops,count:4};
+        let mut text=[0u8;1024];let n=p.emit_tgsi(0,&mut text).unwrap();
+        assert_eq!(text[n-1],0);
+        let code=core::str::from_utf8(&text[..n-1]).unwrap();
+        assert!(code.starts_with("FRAG\n"));assert!(code.contains("0x3f000000"));
+        assert!(code.contains("MUL TEMP[1].x, IN[0].xxxx, TEMP[0].xxxx"));
+        assert!(code.contains("ADD TEMP[2].x, TEMP[1].xxxx, -IN[0].yyyy"));
+        assert!(code.contains("MOV OUT[0].x, TEMP[3].xxxx"));
+        let mut short=[0xa5u8;32];assert_eq!(p.emit_tgsi(0,&mut short),Err(Error::Limit));assert_eq!(short,[0;32]);
+        assert!(p.emit_tgsi(2,&mut text).is_err());
+        let mut bad=p;bad.ops[0]=FloatOp::CBuffer(0);assert!(bad.emit_tgsi(0,&mut text).is_err());
+        bad=p;bad.ops[0]=FloatOp::Add(4,0);assert!(bad.emit_tgsi(1,&mut text).is_err());
+        bad=p;bad.outputs[0]=36;assert!(bad.emit_tgsi(0,&mut text).is_err());
     }
     #[test]fn explicit_mip_chain_sizes_and_lod_are_bounded(){
         let mut pixels=[0u8;27];pixels[24]=255;pixels[25]=128;pixels[26]=64;
