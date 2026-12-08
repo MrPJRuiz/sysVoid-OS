@@ -1,0 +1,50 @@
+name: Native GPU installer catalog qualification
+on:
+  push:
+    branches: [dev/native-gpu-driver-bundles, dev/win32-d3d12-real-dxc-staging, main]
+    paths:
+      - 'drivers/gpu/**'
+      - 'src/gpu_driver_catalog.rs'
+      - 'src/graphics_inventory.rs'
+      - 'src/main.rs'
+      - 'src/hardware.rs'
+      - 'scripts/build_iso.py'
+      - 'scripts/check_gpu_bundles.*'
+      - 'scripts/smoke_boot.py'
+      - '.github/workflows/gpu-bundles.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gpu-bundles-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify installer selection and profile validation
+        run: |
+          mkdir -p target/gpu-bundles
+          rustc --edition=2024 --test --target x86_64-unknown-linux-gnu scripts/check_gpu_bundles.rs -o target/gpu-bundles/catalog-tests
+          target/gpu-bundles/catalog-tests
+          python3 scripts/check_gpu_bundles.py
+      - name: Build ordinary preview (not graphics self-test)
+        run: |
+          cargo fetch --locked --target x86_64-unknown-uefi
+          cargo build --release --locked --offline
+          cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
+      - name: Install disposable image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf xorriso mtools
+      - name: Verify actual ISO and embedded USB ESP profile bytes
+        run: |
+          python3 scripts/build_iso.py --output target/gpu-bundles/sysvoid.iso
+          python3 scripts/check_gpu_bundles.py --iso target/gpu-bundles/sysvoid.iso
+      - name: Boot ordinary preview and require offline GPU inventory
+        run: |
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
