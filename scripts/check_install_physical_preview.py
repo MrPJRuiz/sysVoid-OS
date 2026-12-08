@@ -1,9 +1,10 @@
 """Test guarded preview install logic using regular files only."""
 import os
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
-from install_physical_preview import candidate,extents,copy_and_verify,all_zero,MIB
+from install_physical_preview import candidate,extents,copy_and_verify,all_zero,MIB,stage_components
 
 SIZE=128*MIB
 TARGET="/dev/nvme1n1"
@@ -20,6 +21,24 @@ class Install(unittest.TestCase):
                       {"ro":True},{"rm":True},{"log-sec":4096},{"serial":None},{"tran":"sata"}]:
             with self.assertRaises(ValueError):candidate([device(**patch)],TARGET)
         with self.assertRaises(ValueError):candidate([],TARGET)
+
+    def test_bundle(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);bundle=p/"bundle";bundle.mkdir();work=p/"work";work.mkdir()
+            sha="a"*40
+            (bundle/"SOURCE.txt").write_text(sha+"\n")
+            lines=[]
+            for name in ("SYSVOID.EFI","BOOTCHK.ELF"):
+                data=name.encode();(bundle/name).write_bytes(data)
+                lines.append(hashlib.sha256(data).hexdigest()+"  "+name+"\n")
+            (bundle/"BOOT-SHA256SUMS").write_text("".join(lines))
+            with self.assertRaises(ValueError):stage_components(bundle,"b"*40,work)
+            e,payload=stage_components(bundle,sha,work)
+            self.assertEqual(e.read_bytes(),b"SYSVOID.EFI")
+            self.assertEqual(payload.read_bytes(),b"BOOTCHK.ELF")
+            (bundle/"BOOTCHK.ELF").write_bytes(b"corrupt")
+            other=p/"other";other.mkdir()
+            with self.assertRaises(ValueError):stage_components(bundle,sha,other)
 
     def test_extent_copy(self):
         with tempfile.TemporaryDirectory() as d:
