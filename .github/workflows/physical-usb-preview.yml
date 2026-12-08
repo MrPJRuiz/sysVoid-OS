@@ -42,6 +42,10 @@ jobs:
           target/network-tests/policy
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/rtl8126_ring.rs -o target/network-tests/rtl8126
           target/network-tests/rtl8126
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_pci.rs -o target/network-tests/pci
+          target/network-tests/pci
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_slaac.rs -o target/network-tests/slaac
+          target/network-tests/slaac
       - name: Build read-only image
         shell: bash
         run: |
@@ -81,3 +85,8 @@ jobs:
           path: usb-preview/
           if-no-files-found: error
           retention-days: 30
+      - name: Isolated firmware DHCP qualification (experimental, not native networking)
+        shell: bash
+        run: |
+          source .test-tools/env.sh
+          uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --image target/firmware-network/x86_64-unknown-uefi/release/sysvoid.efi --firmware-net
