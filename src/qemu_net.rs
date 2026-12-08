@@ -129,5 +129,28 @@ fn exchange(base:usize,tx:&mut Frame,mut txbuf:Frame,rx:&Frame,buffers:&[Option<
         a.entries[0].is_some_and(|r|r.address==crate::net_dns::Address::V6(expected))
     })?;
     serial::write(b"sysVoid: native QEMU NIC IPv6 UDP DNS AAAA exchange verified\r\n");
+    // Exact, isolated active-open test with a known peer. No TLS or stream service.
+    let mut open=crate::net_tcp::Open::start(53057,443,0x53560001)
+        .map_err(|_|&b"NIC fixture: TCP open failed\r\n"[..])?;
+    let syn=open.syn().map_err(|_|&b"NIC fixture: TCP SYN failed\r\n"[..])?;
+    let mut tcp=[0u8;128];
+    tcp[..6].copy_from_slice(&ROUTER);tcp[6..12].copy_from_slice(&MAC);tcp[12..14].copy_from_slice(&[0x86,0xdd]);
+    let n=crate::net_tcp::encode(GUEST_IP,ROUTER_IP,&syn,&mut tcp[14..])
+        .map_err(|_|&b"NIC fixture: TCP encode failed\r\n"[..])?;
+    transmit(base,tx,&mut txbuf,2,&tcp[..14+n])?;
+    let mut ack=None;
+    receive(base,rx,buffers,&mut cursor,|b|{
+        if b[..6]!=MAC||b[6..12]!=ROUTER||b[12..14]!=[0x86,0xdd]{return false}
+        let Ok(p)=crate::net_ipv6::parse(&b[14..])else{return false};
+        if p.src!=ROUTER_IP||p.dst!=GUEST_IP{return false}
+        let Ok(s)=crate::net_tcp::decode(&p)else{return false};
+        if s.seq!=0x53560002{return false}
+        ack=open.accept(&s).ok();ack.is_some()
+    })?;
+    let ack=ack.ok_or(&b"NIC fixture: TCP SYN ACK missing\r\n"[..])?;
+    let n=crate::net_tcp::encode(GUEST_IP,ROUTER_IP,&ack,&mut tcp[14..])
+        .map_err(|_|&b"NIC fixture: TCP ACK encode failed\r\n"[..])?;
+    transmit(base,tx,&mut txbuf,3,&tcp[..14+n])?;
+    serial::write(b"sysVoid: native QEMU NIC IPv6 TCP active-open handshake sent\r\n");
     Ok(())
 }
