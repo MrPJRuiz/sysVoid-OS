@@ -57,7 +57,7 @@ mod exceptions;
     not(feature = "exception-self-test")
 ))]
 mod explorer;
-#[cfg(feature = "nvme-self-test")]
+#[cfg(any(feature = "nvme-self-test",feature="installed-root-probe"))]
 mod ext4;
 #[cfg(feature = "nvme-self-test")]
 mod fat32;
@@ -68,8 +68,10 @@ mod fat32;
 )]
 mod file_calls;
 mod framebuffer;
-#[cfg(feature = "nvme-self-test")]
+#[cfg(any(feature = "nvme-self-test",feature="installed-root-probe"))]
 mod gpt;
+#[cfg(all(feature="installed-root-probe",not(feature="exception-self-test"),not(feature="ext4-journal-self-test")))]
+mod installed_root;
 mod hardware;
 mod network_inventory;
 mod net_pci;
@@ -247,6 +249,8 @@ extern "efiapi" fn efi_main(image: *mut c_void, table: *const SystemTable) -> St
     let _inventory = unsafe { hardware::report(services) };
     #[cfg(feature = "firmware-network-probe")]
     unsafe { firmware_network::probe(services) };
+    #[cfg(all(feature="installed-root-probe",not(feature="exception-self-test"),not(feature="ext4-journal-self-test")))]
+    unsafe { installed_root::probe(image,services) };
     let framebuffer = unsafe { framebuffer::Framebuffer::discover(table, services) };
 
     #[cfg(not(feature = "exception-self-test"))]
