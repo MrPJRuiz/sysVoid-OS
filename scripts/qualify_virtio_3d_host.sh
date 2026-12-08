@@ -16,8 +16,10 @@ vars=${SYSVOID_OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
 [[ -r "$code" && -r "$vars" ]] || { echo "Missing readable OVMF firmware files" >&2; exit 2; }
 if [[ "$mode" == software ]]; then
   export LIBGL_ALWAYS_SOFTWARE=1
+  unset SYSVOID_REQUIRE_HOST_GPU_ACTIVITY
 else
   unset LIBGL_ALWAYS_SOFTWARE
+  export SYSVOID_REQUIRE_HOST_GPU_ACTIVITY=1
 fi
 renderer=$(glxinfo -B)
 printf '%s\n' "$renderer"
@@ -31,14 +33,14 @@ if [[ "$mode" == hardware ]]; then
   }
 fi
 export SYSVOID_VIRTIO_GL_DISPLAY=${SYSVOID_VIRTIO_GL_DISPLAY:-sdl}
+python3 scripts/gpu_engine_evidence.py
 python3 scripts/build_pe_fixture.py
 cargo build --release --locked --features virtio-3d-render-self-test --target-dir target/virtio-3d
 cargo build --release --locked --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
 python3 scripts/smoke_boot.py "$code" "$vars" --image target/virtio-3d/x86_64-unknown-uefi/release/sysvoid.efi --expect-virtio-3d
 if [[ "$mode" == hardware ]]; then
-  echo "PASS: virtual GPU oracle with a hardware-capable host GL session."
-  echo "Host GLX identity alone does not prove the QEMU context used that GPU."
-  echo "Capture GPU engine activity for the QEMU process separately; this is not a native sysVoid driver qualification."
+  echo "PASS: virtual GPU oracle and observed physical host graphics-engine activity attributed to the QEMU process."
+  echo "This does not establish a native sysVoid physical GPU driver or prove every shader ran in hardware."
 else
   echo "PASS: software-host virtual GPU protocol oracle only."
 fi
