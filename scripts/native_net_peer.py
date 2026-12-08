@@ -27,6 +27,24 @@ def pseudo(src, dst, payload, protocol=58):
     return src + dst + struct.pack("!I3xB", len(payload), protocol) + payload
 
 
+def neighbor_reply(frame):
+    # Independent oracle for a multicast NS from the fixture link-local address.
+    if len(frame)<86 or frame[:14]!=bytes.fromhex("3333ff000002")+GUEST+b"\x86\xdd":
+        return None
+    h=frame[14:54]
+    dst=ipaddress.IPv6Address("ff02::1:ff00:2").packed
+    if h[0]>>4!=6 or h[4:8]!=bytes([0,32,58,255]) or h[8:24]!=GUEST_IP or h[24:40]!=dst:
+        return None
+    b=frame[54:86]
+    if b[:2]!=bytes([135,0]) or b[4:8]!=bytes(4) or b[8:24]!=SRC or b[24:]!=bytes([1,1])+GUEST:
+        return None
+    if checksum(pseudo(GUEST_IP,dst,b))!=0:
+        return None
+    a=bytearray(bytes([136,0,0,0,0xe0,0,0,0])+SRC+bytes([2,1])+ROUTER)
+    a[2:4]=struct.pack("!H",checksum(pseudo(SRC,GUEST_IP,a)))
+    return GUEST+ROUTER+b"\x86\xdd"+struct.pack("!IHBB",0x60000000,len(a),58,255)+SRC+GUEST_IP+a
+
+
 def dns_reply(frame):
     if len(frame)<62 or frame[:14]!=ROUTER+GUEST+b"\x86\xdd":
         return None
@@ -105,6 +123,7 @@ class Peer:
         self.stop = threading.Event()
         self.exchanged = threading.Event()
         self.dns_exchanged = threading.Event()
+        self.neighbor_exchanged = threading.Event()
         self.tcp_exchanged = threading.Event()
         self.syn_seen = False
         self.payload_seen = False
@@ -151,6 +170,9 @@ class Peer:
                         answer = reply(frame)
                         event = self.exchanged
                         if answer is None:
+                            answer = neighbor_reply(frame)
+                            event = self.neighbor_exchanged
+                        if answer is None and self.neighbor_exchanged.is_set():
                             answer = dns_reply(frame)
                             event = self.dns_exchanged
                         if answer is None:
