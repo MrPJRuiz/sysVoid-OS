@@ -48,6 +48,8 @@ jobs:
           target/network-tests/slaac
           rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_pxe_path.rs -o target/network-tests/pxe-path
           target/network-tests/pxe-path
+          rustc --edition=2024 --target x86_64-unknown-linux-gnu --test src/net_dns.rs -o target/network-tests/dns
+          target/network-tests/dns
       - name: Build read-only image
         shell: bash
         run: |
