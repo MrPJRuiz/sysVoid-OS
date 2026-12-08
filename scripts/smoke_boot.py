@@ -1016,7 +1016,7 @@ def smoke(
             "-drive", "if=pflash,format=raw,file=vars.fd",
             *boot_media,
             *nvme_media,
-            "-vga", "std", "-display", "gtk,gl=on" if qualification_mode == "virtio-3d" else "none",
+            "-vga", "none" if qualification_mode == "virtio-3d" else "std", "-display", "gtk,gl=on" if qualification_mode == "virtio-3d" else "none",
             *(["-device","virtio-gpu-gl-pci,id=svgpu" if qualification_mode == "virtio-3d" else "virtio-gpu-pci,id=svgpu"] if mode in ("virtio-gpu","virtio-scanout", "virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
             "-serial", "file:serial.log",
             *(["-chardev","socket,id=svack,path=svack.sock,server=on,wait=off","-serial","chardev:svack"] if mode in ("virtio-scanout","virtio-depth", "virtio-texture", "virtio-perspective", "virtio-clipping","virtio-d3present","virtio-d3frames") else []),
