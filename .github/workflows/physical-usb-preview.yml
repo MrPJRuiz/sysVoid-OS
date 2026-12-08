@@ -9,8 +9,12 @@ jobs:
   build-and-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      SYSVOID_BUILD_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
+      - name: Offline diagnostic bridge tests
+        run: python3 scripts/check_sysvoid_chat.py
       - name: Host prerequisites
         run: |
           sudo apt-get update
@@ -20,7 +24,7 @@ jobs:
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           fi
       - name: Pinned development tools
-        run: python3 scripts/bootstrap_tests.py
+        run: python3 scripts/bootstrap_tests.py --boot-only
       - name: Build read-only image
         shell: bash
         run: |
@@ -32,13 +36,15 @@ jobs:
         shell: bash
         run: |
           source .test-tools/env.sh
-          uv run --no-project python scripts/smoke_boot.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU" --iso target/sysVoid-OS-preview-x86_64.iso --iso-usb
+          SYSVOID_DEBUG_REPORT="$PWD/target/diagnostics.json" uv run --no-project python scripts/smoke_boot.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU" --iso target/sysVoid-OS-preview-x86_64.iso --iso-usb
       - name: Publish tested ISO
         shell: bash
         run: |
           mkdir -p usb-preview
           cp target/sysVoid-OS-preview-x86_64.iso usb-preview/
           cp docs/physical-usb-preview.md usb-preview/README.md
+          cp scripts/sysvoid_chat.py usb-preview/
+          cp target/diagnostics.json usb-preview/qemu-diagnostics.json
           git rev-parse HEAD > usb-preview/SOURCE.txt
           cd usb-preview
           sha256sum sysVoid-OS-preview-x86_64.iso > SHA256SUMS
