@@ -117,6 +117,12 @@ jobs:
           source .test-tools/env.sh
           cargo build --release --locked --offline --no-default-features --features qemu-net-self-test --target-dir target/qemu-net
           uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --image target/qemu-net/x86_64-unknown-uefi/release/sysvoid.efi --native-net
+      - name: Native IPv4 DHCP fallback after IPv6 timeout (isolated fixture)
+        shell: bash
+        run: |
+          source .test-tools/env.sh
+          cargo build --release --locked --offline --no-default-features --features qemu-net-ipv4-self-test --target-dir target/qemu-net-ipv4
+          SYSVOID_TEST_IPV4_ONLY=1 uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --image target/qemu-net-ipv4/x86_64-unknown-uefi/release/sysvoid.efi --native-net
       - name: Validate pinned upstream Realtek firmware assets (no execution)
         shell: bash
         run: |
