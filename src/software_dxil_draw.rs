@@ -8,8 +8,12 @@ impl Pipeline{
     pub fn compile(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,0)}
     pub fn compile_cbv(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,1)}
     pub fn compile_texture(vs:&[u8],ps:&[u8])->Result<Self>{Self::compile_kind(vs,ps,2)}
+    pub fn compile_sampled(vs:&[u8],ps:&[u8],filter:shader_module_values::TextureFilter)->Result<Self>{
+        Self::compile_kind(vs,ps,match filter{shader_module_values::TextureFilter::Point=>3,shader_module_values::TextureFilter::Linear=>4})
+    }
     pub fn needs_cbv(&self)->bool{self.kind==1}
-    pub fn needs_texture(&self)->bool{self.kind==2}
+    pub fn needs_texture(&self)->bool{matches!(self.kind,2..=4)}
+    pub fn sampler_filter(&self)->Option<shader_module_values::TextureFilter>{match self.kind{3=>Some(shader_module_values::TextureFilter::Point),4=>Some(shader_module_values::TextureFilter::Linear),_=>None}}
     fn compile_kind(vs:&[u8],ps:&[u8],kind:u8)->Result<Self>{
         let vc=Container::parse(vs).map_err(|_|Error::Invalid)?;
         let pc=Container::parse(ps).map_err(|_|Error::Invalid)?;
@@ -21,7 +25,7 @@ impl Pipeline{
         let compile=|c:&Container<'_>,s:&StageSignatures<'_>,resource:u8|{
             let program=c.program().map_err(|_|Error::Invalid)?;
             let m=shader_metadata::inspect(program.payload,program.stage).map_err(|_|Error::Invalid)?;
-            match resource{1=>shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,s),2=>shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,s),_=>shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s)}.map_err(|_|Error::Invalid)
+            match resource{1=>shader_module_values::compile_stage_cbv(program.payload,&m,program.major,program.minor,s),2=>shader_module_values::compile_stage_texture(program.payload,&m,program.major,program.minor,s),3|4=>shader_module_values::compile_stage_sampled(program.payload,&m,program.major,program.minor,s),_=>shader_module_values::compile_stage_io(program.payload,&m,program.major,program.minor,s)}.map_err(|_|Error::Invalid)
         };
         Ok(Self{vertex:compile(&vc,&v,0)?,pixel:compile(&pc,&p,kind)?,kind})
     }
@@ -139,7 +143,7 @@ fn raster(scratch:&mut[u32;PIXELS],depth:&mut[u16;PIXELS],pipeline:&Pipeline,pos
             let encoded=(z.clamp(0.0,1.0)*65535.0+0.5)as u16;
             if state.depth.is_some_and(|d|!d.compare.accepts(encoded,depth[index])){continue;}
             let input=[x as f32+0.5,y as f32+0.5,z,1.0];
-            let rgba=if let Some(t)=texture{pipeline.pixel.run_with_texture(input,t)}else{pipeline.pixel.run_with_cbv(input,cbv)}.map_err(|_|Error::Invalid)?
+            let rgba=if let Some(t)=texture{if let Some(filter)=pipeline.sampler_filter(){pipeline.pixel.run_with_sampler(input,t,filter)}else{pipeline.pixel.run_with_texture(input,t)}}else{pipeline.pixel.run_with_cbv(input,cbv)}.map_err(|_|Error::Invalid)?
                 .map(|v|(v.clamp(0.0,1.0)*255.0+0.5)as u8);
             scratch[index]=u32::from_le_bytes([rgba[0],rgba[1],rgba[2],if rgba_target{rgba[3]}else{0}]);
             if state.depth.is_some_and(|d|d.write){depth[index]=encoded;}
