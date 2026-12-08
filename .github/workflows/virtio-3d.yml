@@ -50,11 +50,11 @@ jobs:
           tar --extract --gzip --file "$work/dxc.tar.gz" --directory "$work/compiler" --no-same-owner --no-same-permissions
           export LD_LIBRARY_PATH="$work/compiler/lib"
           printf '%s\n' 'float4 main(float4 p : POSITION) : SV_Position { return p; }' > "$work/vs.hlsl"
-          printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { return float4(p.x * 0.0625,0.25,0.5,1); }' > "$work/ps.hlsl"
+          printf '%s\n' 'float4 main(float4 p : SV_Position) : SV_Target { precise float a = p.x * 0.0625f; return float4(a,p.y,p.z,p.w); }' > "$work/ps.hlsl"
           "$work/compiler/bin/dxc" -Gis -T vs_6_0 -E main -Fo "$work/vs.dxil" "$work/vs.hlsl"
           "$work/compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$work/ps.dxil" "$work/ps.hlsl"
           target/virtio-3d/shader-inspect --dxil-tgsi "$work/vs.dxil"
-          target/virtio-3d/shader-inspect --dxil-tgsi "$work/ps.dxil"
+          target/virtio-3d/shader-inspect --dxil-tgsi "$work/ps.dxil" || { "$work/compiler/bin/dxc" -dumpbin "$work/ps.dxil"; exit 1; }
           printf 'SYSVOID_VIRTIO_DXIL_VS=%s\nSYSVOID_VIRTIO_DXIL_PS=%s\n' "$work/vs.dxil" "$work/ps.dxil" >> "$GITHUB_ENV"
       - name: Build opt-in renderer and boot fixture
         run: |
