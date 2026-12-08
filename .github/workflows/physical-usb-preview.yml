@@ -1,0 +1,50 @@
+name: Read-only sysVoid USB preview
+on:
+  push:
+    branches: [dev/physical-usb-preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl pkg-config mtools xorriso
+          if ! command -v uv >/dev/null; then
+            python3 -m pip install --user uv
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Pinned development tools
+        run: python3 scripts/bootstrap_tests.py
+      - name: Build read-only image
+        shell: bash
+        run: |
+          source .test-tools/env.sh
+          cargo build --release --locked --offline --no-default-features
+          cargo build --release --locked --offline --manifest-path apps/boot-check/Cargo.toml --target x86_64-unknown-none --target-dir target
+          uv run --no-project python scripts/build_iso.py
+      - name: Boot the exact ISO as emulated USB
+        shell: bash
+        run: |
+          source .test-tools/env.sh
+          uv run --no-project python scripts/smoke_boot.py "$SYSVOID_OVMF_CODE" "$SYSVOID_OVMF_VARS" --qemu "$SYSVOID_QEMU" --iso target/sysVoid-OS-preview-x86_64.iso --iso-usb
+      - name: Publish tested ISO
+        shell: bash
+        run: |
+          mkdir -p usb-preview
+          cp target/sysVoid-OS-preview-x86_64.iso usb-preview/
+          cp docs/physical-usb-preview.md usb-preview/README.md
+          git rev-parse HEAD > usb-preview/SOURCE.txt
+          cd usb-preview
+          sha256sum sysVoid-OS-preview-x86_64.iso > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sysVoid-OS-read-only-USB-preview
+          path: usb-preview/
+          if-no-files-found: error
+          retention-days: 30
