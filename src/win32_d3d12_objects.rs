@@ -1484,9 +1484,11 @@ impl Objects{
                 let wide=|at|u64::from_le_bytes(stack[at..at+8].try_into().unwrap());
                 let (base,layouts,rows,row_bytes,total_out)=(wide(0),wide(8),wide(16),wide(24),wide(32));
                 let (first,count)=(c as u32,(c>>32)as u32);
-                let arrays=count==1;
-                let outputs=[(layouts,if arrays{32}else{0}),(rows,if arrays{4}else{0}),
-                    (row_bytes,if arrays{8}else{0}),(total_out,8)];
+                let levels=u32::from(u16::from_le_bytes(desc[30..32].try_into().unwrap()));
+                let allow_mips=cfg!(any(feature="dxil-stage-self-test",dxil_stage_host))&&levels>1;
+                let budget=if allow_mips{8}else{1};
+                let n=if count<=budget{count as usize}else{0};
+                let outputs=[(layouts,32*n),(rows,4*n),(row_bytes,8*n),(total_out,8)];
                 for (j,&(address,len)) in outputs.iter().enumerate(){
                     if address==0||len==0{continue;}
                     let Some(end)=address.checked_add(len as u64)else{return POINTER;};
@@ -1495,30 +1497,43 @@ impl Objects{
                         if other!=0&&n!=0&&other.checked_add(n as u64).is_none_or(|e|address<e&&other<end){return POINTER;}
                     }
                 }
-                let mut selected=desc;
-                let levels=u32::from(u16::from_le_bytes(desc[30..32].try_into().unwrap()));
-                let allow_mips=cfg!(any(feature="dxil-stage-self-test",dxil_stage_host))&&levels>1;
-                let layout=if allow_mips{
-                    let dimensions=(u8::try_from(u64::from_le_bytes(desc[16..24].try_into().unwrap())),u8::try_from(u32::from_le_bytes(desc[24..28].try_into().unwrap())),u8::try_from(levels));
-                    match dimensions{
-                        (Ok(w),Ok(h),Ok(l))=>mip_layout(w,h,u32::from_le_bytes(desc[32..36].try_into().unwrap()),l,first).and_then(|(_,w,h,_)|{
+                let build=||->Option<([[u8;32];8],[u32;8],[u64;8],u64)>{
+                    if count>budget||first.checked_add(count)?>if allow_mips{levels}else{1}{return None;}
+                    if !allow_mips{let _=copyable_layout(desc,base)?;}
+                    let mut result=[[0u8;32];8];let mut heights=[0u32;8];let mut row_sizes=[0u64;8];
+                    let mut next=base;let mut end=base;
+                    // Validate the source description even for an empty query.
+                    for i in 0..n.max(1){
+                        let mut selected=desc;
+                        if allow_mips{
                             if desc[48..52]!=[0;4]{return None;}
-                            selected[16..24].copy_from_slice(&u64::from(w).to_le_bytes());selected[24..28].copy_from_slice(&u32::from(h).to_le_bytes());selected[30..32].copy_from_slice(&1u16.to_le_bytes());
-                            copyable_layout(selected,base)
-                        }),_=>None,
+                            let w=u8::try_from(u64::from_le_bytes(desc[16..24].try_into().ok()?)).ok()?;
+                            let h=u8::try_from(u32::from_le_bytes(desc[24..28].try_into().ok()?)).ok()?;
+                            let l=u8::try_from(levels).ok()?;
+                            let sub=if n==0{first.min(levels-1)}else{first+i as u32};
+                            let (_,w,h,_)=mip_layout(w,h,u32::from_le_bytes(desc[32..36].try_into().ok()?),l,sub)?;
+                            selected[16..24].copy_from_slice(&u64::from(w).to_le_bytes());
+                            selected[24..28].copy_from_slice(&u32::from(h).to_le_bytes());
+                            selected[30..32].copy_from_slice(&1u16.to_le_bytes());
+                        }
+                        let (layout,height,row,total)=copyable_layout(selected,next)?;
+                        if n==0{break;}
+                        result[i]=layout;heights[i]=height;row_sizes[i]=row;
+                        end=next.checked_add(total)?;
+                        if i+1<n{next=end.checked_add(511)?&!511;}
                     }
-                }else{copyable_layout(desc,base)};
-                if count>1||first.checked_add(count).is_none_or(|n|n>if allow_mips{levels}else{1})||layout.is_none(){
+                    Some((result,heights,row_sizes,end.checked_sub(base)?))
+                };
+                let Some((result,heights,row_sizes,total))=build()else{
                     if total_out!=0&&!mem.copy_out(total_out,&u64::MAX.to_le_bytes()){return POINTER;}
                     return INVALID;
-                }
-                let (layout,n,r,total)=layout.unwrap();
-                if count==1{
-                    for (address,bytes) in [(layouts,&layout[..]),(rows,&n.to_le_bytes()[..]),(row_bytes,&r.to_le_bytes()[..])]{
-                        if address!=0&&!mem.copy_out(address,bytes){return POINTER;}
+                };
+                for i in 0..n{
+                    for (address,bytes) in [(layouts,&result[i][..]),(rows,&heights[i].to_le_bytes()[..]),(row_bytes,&row_sizes[i].to_le_bytes()[..])]{
+                        if address!=0&&!mem.copy_out(address+i as u64*bytes.len()as u64,bytes){return POINTER;}
                     }
                 }
-                if total_out!=0&&!mem.copy_out(total_out,&if count==0{0u64}else{total}.to_le_bytes()){return POINTER;}
+                if total_out!=0&&!mem.copy_out(total_out,&total.to_le_bytes()){return POINTER;}
                 OK
             }
             // CopyTextureRegion, marshalled by the original Win64 thunk.
