@@ -46,6 +46,7 @@ class InstallerTests(unittest.TestCase):
     def test_geometry(self):
         for size in (0,127*MIB,128*MIB+1,2**40+MIB):
             with self.assertRaises(ValueError):layout(size)
+        self.assertEqual(layout(1_000_204_886_016)[0],1_000_204_886_016//512)
         blocks,esp,root=layout(2**40)
         self.assertEqual(esp[0]%2048,0)
         self.assertEqual(root[0]%2048,0)
