@@ -6,7 +6,7 @@ const NAME_LIMIT:usize=128;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error{Stream(shader_bitstream::Error),Types(shader_types::Error),Structure,Unsupported,Limit,Reference,Type,Entry,Version}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),CbHandle,CbRow,TextureHandle,TextureRow{ x:u16,y:u16 },Other}
+enum Value{Function{signature:u16,declaration:bool,cc:u64},Integer{ty:u16,bits:u64},Undef{ty:u16},Lane(u8),FloatExpr(u8),CbHandle,CbRow,TextureHandle,SamplerHandle,TextureRow{ x:u16,y:u16 },SampleRow{u:u8,v:u8},Other}
 #[derive(Clone,Copy)]
 struct Symbol{bytes:[u8;NAME_LIMIT],len:usize}
 const EMPTY_SYMBOL:Symbol=Symbol{bytes:[0;NAME_LIMIT],len:0};
@@ -177,7 +177,7 @@ impl<'a> State<'a>{
         for &id in ret.references(){if kind(id)?!=Kind::Float(32){return Err(Error::Type);}}
         Ok([create,load])
     }
-    fn texture_intrinsics(&self)->Result<[u64;2],Error>{
+    fn texture_intrinsics(&self,sampled:bool)->Result<[u64;2],Error>{
         let signature=|name:&[u8]|->Result<(u64,&[u16]),Error>{
             let id=self.symbols[..self.count].iter().position(|s|s.len!=0&&&s.bytes[..s.len]==name).ok_or(Error::Reference)?;
             let Value::Function{signature,declaration:true,cc:0}=self.values[id]else{return Err(Error::Entry);};
@@ -186,12 +186,21 @@ impl<'a> State<'a>{
             Ok((id as u64,sig.references()))
         };
         let (create,cs)=signature(b"dx.op.createHandle")?;
-        let (load,ls)=signature(b"dx.op.textureLoad.f32")?;
+        let (load,ls)=signature(if sampled{b"dx.op.sampleLevel.f32"}else{b"dx.op.textureLoad.f32"})?;
         let [handle,op,class,range,index,nonuniform]=cs else{return Err(Error::Type);};
         let [result,load_op,load_handle,coords @ ..]=ls else{return Err(Error::Type);};
         let kind=|id:u16|self.types.get(id).map(|t|t.kind).ok_or(Error::Type);
-        if coords.len()!=7||handle!=load_handle||kind(*class)?!=Kind::Integer(8)||kind(*nonuniform)?!=Kind::Integer(1){return Err(Error::Type);}
-        for &id in [op,range,index,load_op].into_iter().chain(coords.iter()){if kind(id)?!=Kind::Integer(32){return Err(Error::Type);}}
+        if handle!=load_handle||kind(*class)?!=Kind::Integer(8)||kind(*nonuniform)?!=Kind::Integer(1){return Err(Error::Type);}
+        for &id in [op,range,index,load_op]{if kind(id)?!=Kind::Integer(32){return Err(Error::Type);}}
+        if sampled{
+            let [sampler,u,v,z,w,ox,oy,oz,lod]=coords else{return Err(Error::Type);};
+            if sampler!=handle{return Err(Error::Type);}
+            for &id in [u,v,z,w,lod]{if kind(id)?!=Kind::Float(32){return Err(Error::Type);}}
+            for &id in [ox,oy,oz]{if kind(id)?!=Kind::Integer(32){return Err(Error::Type);}}
+        }else{
+            if coords.len()!=7{return Err(Error::Type);}
+            for &id in coords{if kind(id)?!=Kind::Integer(32){return Err(Error::Type);}}
+        }
         let h=self.types.get(*handle).ok_or(Error::Type)?;
         let ret=self.types.get(*result).ok_or(Error::Type)?;
         if h.kind!=(Kind::Struct{packed:false})||h.references().len()!=1||
@@ -233,7 +242,11 @@ pub struct StageIo{pub load:u64,pub store:u64}
 /// No descriptor heap, texture loads, sampling or native execution enabled.
 pub fn inspect_texture_binding(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Result<(),Error>{
     if m.stage!=0||major!=6||minor!=0{return Err(Error::Unsupported);}
-    let row=shader_metadata::inspect_texture(bytes,m.stage).map_err(|_|Error::Entry)?;
+    inspect_texture_kind(bytes,m,major,minor,false)
+}
+fn inspect_texture_kind(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sampled:bool)->Result<(),Error>{
+    if m.stage!=0||major!=6||minor!=0{return Err(Error::Unsupported);}
+    let (row,sampler)=if sampled{let (t,s)=shader_metadata::inspect_sampled_texture(bytes,m.stage).map_err(|_|Error::Entry)?;(t,Some(s))}else{(shader_metadata::inspect_texture(bytes,m.stage).map_err(|_|Error::Entry)?,None)};
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let mut state=State::new(&types);let mut error=None;
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
@@ -250,6 +263,14 @@ pub fn inspect_texture_binding(bytes:&[u8],m:&shader_metadata::Summary,major:u8,
     // Resource class SRV (list slot 0), resource kind Texture2D (2),
     // one descriptor, non-MS (0), element type tag (0), F32 (9).
     if fields!=[0,0,0,1,2,0,0,9]{return Err(Error::Unsupported);}
+    if let Some(s)=sampler{
+        let ty=state.type_id(s.symbol.ty)?;
+        if state.value(s.symbol.value)?!=(Value::Undef{ty}){return Err(Error::Type);}
+        let ptr=types.get(ty).ok_or(Error::Type)?;
+        if ptr.kind!=(Kind::Pointer{address_space:0,opaque:false})||ptr.references().len()!=1||types.get(ptr.references()[0]).ok_or(Error::Type)?.kind!=(Kind::Struct{packed:false}){return Err(Error::Type);}
+        let mut fields=[0;5];for (out,v) in fields.iter_mut().zip(s.fields){*out=state.typed_integer(v,32)?;}
+        if fields!=[0,0,0,1,0]{return Err(Error::Unsupported);}
+    }
     Ok(())
 }
 pub fn inspect_cbuffer_types(bytes:&[u8],row:&shader_metadata::CBufferRow)->Result<(),Error>{
@@ -286,7 +307,7 @@ pub fn inspect(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8)->Resul
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct IoProgram{outputs:[u8;4],ops:[FloatOp;32],count:usize}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum FloatOp{Texture{ x:u16,y:u16,lane:u8 },CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
+enum FloatOp{Sample{u:u8,v:u8,lane:u8},Texture{ x:u16,y:u16,lane:u8 },CBuffer(u8),Constant(u32),Add(u8,u8),Sub(u8,u8),Mul(u8,u8)}
 /// Explicit CPU-only, single-mip RGBA32F or RGBA8 UNORM image, row-major and bounded.
 #[derive(Clone,Copy)]
 pub struct TextureView<'a>{width:usize,height:usize,texels:TexturePixels<'a>}
@@ -363,17 +384,21 @@ impl IoProgram{
         self.run_with_cbv(input,None)
     }
     pub fn run_with_cbv(&self,input:[f32;4],cbv:Option<[f32;4]>)->Result<[f32;4],Error>{
-        self.run_resources(input,cbv,None)
+        self.run_resources(input,cbv,None,None)
     }
     pub fn run_with_texture(&self,input:[f32;4],texture:TextureView<'_>)->Result<[f32;4],Error>{
-        self.run_resources(input,None,Some(texture))
+        self.run_resources(input,None,Some(texture),None)
     }
-    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>)->Result<[f32;4],Error>{
+    pub fn run_with_sampler(&self,input:[f32;4],texture:TextureView<'_>,filter:TextureFilter)->Result<[f32;4],Error>{
+        self.run_resources(input,None,Some(texture),Some(filter))
+    }
+    fn run_resources(&self,input:[f32;4],cbv:Option<[f32;4]>,texture:Option<TextureView<'_>>,filter:Option<TextureFilter>)->Result<[f32;4],Error>{
         if input.iter().any(|v|!v.is_finite()){return Err(Error::Unsupported);}
         let mut values=[0.0f32;36];values[..4].copy_from_slice(&input);
         for (i,&op) in self.ops[..self.count].iter().enumerate(){
             let get=|id:u8|values.get(usize::from(id)).copied().filter(|_|usize::from(id)<i+4).ok_or(Error::Reference);
             let v=match op{
+                FloatOp::Sample{u,v,lane}=>*texture.as_ref().ok_or(Error::Unsupported)?.sample_clamp(get(u)?,get(v)?,filter.ok_or(Error::Unsupported)?)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Texture{x,y,lane}=>texture.as_ref().ok_or(Error::Unsupported)?.load(x,y,lane)?,
                 FloatOp::CBuffer(lane)=>*cbv.as_ref().ok_or(Error::Unsupported)?.get(lane as usize).ok_or(Error::Reference)?,
                 FloatOp::Constant(bits)=>f32::from_bits(bits),
@@ -391,12 +416,12 @@ struct Body<'a,'t>{
     state:&'a mut State<'t>,io:StageIo,active:bool,seen:bool,declared:bool,
     local:bool,local_seen:bool,ty:Option<u16>,calls:usize,returned:bool,
     outputs:[u8;4],written:u8,ops:[FloatOp;32],op_count:usize,
-    cbv:Option<[u64;2]>,texture:Option<[u64;2]>,precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
+    cbv:Option<[u64;2]>,texture:Option<[u64;2]>,sampled:bool,precise:Option<shader_metadata::Precise>,attachment:bool,attachment_seen:bool,instructions:usize,attached:u64,
 }
 impl<'a,'t> Body<'a,'t>{
     fn new(state:&'a mut State<'t>,io:StageIo,precise:Option<shader_metadata::Precise>)->Self{
         Self{state,io,active:false,seen:false,declared:false,local:false,local_seen:false,
-            cbv:None,texture:None,ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
+            cbv:None,texture:None,sampled:false,ty:None,calls:0,returned:false,outputs:[0;4],written:0,ops:[FloatOp::Constant(0);32],op_count:0,precise,attachment:false,attachment_seen:false,instructions:0,attached:0}
     }
     fn relative(&self,distance:u64)->Result<Value,Error>{
         if distance==0{return Err(Error::Reference);}
@@ -451,6 +476,7 @@ impl<'a,'t> Body<'a,'t>{
         let ty=self.ty.ok_or(Error::Structure)?;
         let kind=self.state.types.get(ty).ok_or(Error::Type)?.kind;
         if kind==Kind::Float(32){
+            if r.code==3&&a.is_empty()&&self.sampled{return self.state.push(Value::Undef{ty});}
             let bits=match(r.code,a){(2,[])=>0,(6,[bits])=>u32::try_from(*bits).map_err(|_|Error::Type)?,_=>return Err(Error::Unsupported)};
             if !f32::from_bits(bits).is_finite(){return Err(Error::Unsupported);}
             let id=self.emit(FloatOp::Constant(bits))?;
@@ -499,9 +525,13 @@ impl<'a,'t> Body<'a,'t>{
         }
         if r.code==26&&self.texture.is_some(){
             let [aggregate,lane]=a else{return Err(Error::Unsupported);};
-            let Value::TextureRow{x,y}=self.relative(*aggregate)? else{return Err(Error::Type);};
             if *lane>=4{return Err(Error::Unsupported);}
-            let id=self.emit(FloatOp::Texture{x,y,lane:*lane as u8})?;
+            let op=match self.relative(*aggregate)?{
+                Value::TextureRow{x,y} if !self.sampled=>FloatOp::Texture{x,y,lane:*lane as u8},
+                Value::SampleRow{u,v} if self.sampled=>FloatOp::Sample{u,v,lane:*lane as u8},
+                _=>return Err(Error::Type),
+            };
+            let id=self.emit(op)?;
             return self.state.push(Value::FloatExpr(id));
         }
         if r.code==26&&self.cbv.is_some(){
@@ -520,9 +550,24 @@ impl<'a,'t> Body<'a,'t>{
         let opcode=self.integer(a[4],32)?;
         if let Some([create,load])=self.texture{
             if callee==create{
-                if a.len()!=9||opcode!=57||self.integer(a[5],8)?!=0||self.integer(a[6],32)?!=0||
+                if a.len()!=9||opcode!=57||self.integer(a[6],32)?!=0||
                     self.integer(a[7],32)?!=0||self.integer(a[8],1)?!=0{return Err(Error::Unsupported);}
-                return self.state.push(Value::TextureHandle);
+                return self.state.push(match self.integer(a[5],8)?{0=>Value::TextureHandle,3 if self.sampled=>Value::SamplerHandle,_=>return Err(Error::Unsupported)});
+            }
+            if callee==load&&self.sampled{
+                if a.len()!=15||opcode!=62||self.relative(a[5])?!=Value::TextureHandle||self.relative(a[6])?!=Value::SamplerHandle{return Err(Error::Unsupported);}
+                let u=self.float_ref(a[7])?;let v=self.float_ref(a[8])?;
+                for &operand in &a[9..11]{
+                    let Value::Undef{ty}=self.relative(operand)?else{return Err(Error::Unsupported);};
+                    if self.state.types.get(ty).ok_or(Error::Type)?.kind!=Kind::Float(32){return Err(Error::Type);}
+                }
+                for &operand in &a[11..14]{match self.relative(operand)?{
+                    Value::Undef{ty} if self.state.types.get(ty).ok_or(Error::Type)?.kind==Kind::Integer(32)=>{},
+                    _ if self.integer(operand,32)?==0=>{},_=>return Err(Error::Unsupported),
+                }}
+                let lod=self.float_ref(a[14])?;
+                if lod<4||self.ops.get(usize::from(lod)-4)!=Some(&FloatOp::Constant(0)){return Err(Error::Unsupported);}
+                return self.state.push(Value::SampleRow{u,v});
             }
             if callee==load{
                 if a.len()!=13||opcode!=66||self.relative(a[5])?!=Value::TextureHandle||self.integer(a[6],32)?!=0{return Err(Error::Unsupported);}
@@ -568,24 +613,28 @@ impl<'a,'t> Body<'a,'t>{
     }
 }
 pub fn compile_stage_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
-    compile_io(bytes,m,major,minor,sig,false,false)
+    compile_io(bytes,m,major,minor,sig,false,false,false)
 }
 pub fn compile_stage_cbv(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
     if m.stage!=0{return Err(Error::Unsupported);}
-    compile_io(bytes,m,major,minor,sig,true,false)
+    compile_io(bytes,m,major,minor,sig,true,false,false)
 }
 pub fn compile_stage_texture(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
     inspect_texture_binding(bytes,m,major,minor)?;
-    compile_io(bytes,m,major,minor,sig,false,true)
+    compile_io(bytes,m,major,minor,sig,false,true,false)
 }
-fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>,cbv:bool,texture:bool)->Result<IoProgram,Error>{
+pub fn compile_stage_sampled(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>)->Result<IoProgram,Error>{
+    inspect_texture_kind(bytes,m,major,minor,true)?;
+    compile_io(bytes,m,major,minor,sig,false,true,true)
+}
+fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&crate::shader_signature::StageSignatures<'_>,cbv:bool,texture:bool,sampled:bool)->Result<IoProgram,Error>{
     if major!=6||minor!=0{return Err(Error::Unsupported);}
     let types=shader_types::inspect(bytes).map_err(Error::Types)?;
     let mut state=State::new(&types);let mut error=None;
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=state.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     state.finish(m,major,minor)?;
-    let rows=if texture{shader_metadata::inspect_texture_signatures(bytes,m.stage)}else if cbv{shader_metadata::inspect_cbuffer_signatures(bytes,m.stage)}else{shader_metadata::inspect_signatures(bytes,m.stage)}.map_err(|_|Error::Entry)?;
+    let rows=if sampled{shader_metadata::inspect_sampled_signatures(bytes,m.stage)}else if texture{shader_metadata::inspect_texture_signatures(bytes,m.stage)}else if cbv{shader_metadata::inspect_cbuffer_signatures(bytes,m.stage)}else{shader_metadata::inspect_signatures(bytes,m.stage)}.map_err(|_|Error::Entry)?;
     let cbv_intrinsics=if cbv{
         let row=shader_metadata::inspect_cbuffer(bytes,m.stage).map_err(|_|Error::Entry)?;
         inspect_cbuffer_types(bytes,&row)?;
@@ -596,7 +645,8 @@ fn compile_io(bytes:&[u8],m:&shader_metadata::Summary,major:u8,minor:u8,sig:&cra
     if let Some(p)=m.precise{if state.integer32(p.value,p.ty)?!=1{return Err(Error::Unsupported);}}
     let mut body=Body::new(&mut state,io,m.precise);
     body.cbv=cbv_intrinsics;
-    if texture{body.texture=Some(body.state.texture_intrinsics()?);}
+    body.sampled=sampled;
+    if texture{body.texture=Some(body.state.texture_intrinsics(sampled)?);}
     shader_bitstream::inspect_events(bytes,|e|{if error.is_none(){error=body.event(e).err();}}).map_err(Error::Stream)?;
     if let Some(e)=error{return Err(e);}
     body.finish()
@@ -616,6 +666,13 @@ mod io_tests{
         assert!(TextureView::new(2,2,&texels).is_err());
         texels[5][0]=f32::NAN;
         assert_eq!(p.run_with_texture([1.0;4],TextureView::new(2,3,&texels).unwrap()),Err(Error::Unsupported));
+    }
+    #[test]fn sampled_operations_require_an_explicit_sampler(){
+        let mut ops=[FloatOp::Constant(0);32];for i in 0..4{ops[i]=FloatOp::Sample{u:0,v:1,lane:i as u8};}
+        let p=IoProgram{outputs:[4,5,6,7],ops,count:4};let image=[[0.0;4],[1.0;4]];let t=TextureView::new(2,1,&image).unwrap();
+        assert_eq!(p.run_with_texture([0.5;4],t),Err(Error::Unsupported));
+        assert_eq!(p.run_with_sampler([0.5;4],t,TextureFilter::Point),Ok([1.0;4]));
+        assert_eq!(p.run_with_sampler([0.5;4],t,TextureFilter::Linear),Ok([0.5;4]));
     }
     #[test]fn point_and_linear_clamp_have_exact_texel_center_oracles(){
         use TextureFilter::{Point,Linear};
