@@ -242,3 +242,35 @@ parser against these exact bytes, without executing the actions. This is
 an experimental qualification gate, not a signed firmware chain or a
 redistribution package. The firmware is not included in the boot ISO.
 Upstream: https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware.git/+/refs/tags/20251021/rtl_nic/
+
+## Native neighbor discovery and IPv4 fallback development
+
+The QEMU fixture now sends an IPv6 neighbor solicitation, validates a
+solicited neighbor advertisement and uses the resulting link-layer address
+for its DNS and TCP exchanges. The independent peer must validate the NS
+before replying; the CI gate checks both sides. Addresses remain static
+fixture-only addresses; SLAAC, DAD, real routing and general socket access
+are not yet qualified. The DHCPv4 module encodes discovery/request and
+validates offer/ack/nak, client identity, subnet mask and lease options.
+It ends at a tentative lease, not an installed address. It is not connected
+to the live network path or the IPv6-first policy yet.
+
+For the physical RTL8126 path, scripts/physical-net-inventory.ps1 can be
+run on Windows on the gaming PC (no administrator rights required) to
+retrieve present PCI network device vendor/device/subsystem/revision IDs.
+It does not return IP addresses, serial numbers or device instance IDs.
+The resulting JSON, together with the UEFI read-only inventory when
+available, is needed to qualify the exact hardware rather than guessing.
+The source script is included in the offline USB artifact.
+
+Chromium is a distinct porting task. The existing kernel is neither Linux
+nor Windows, so a stock binary is not a qualified native application.
+Choose a platform ABI and implement or port its process/thread, shared
+memory, file and IPC services, socket interfaces, clocks and entropy,
+TLS/certificate verification, GUI/compositor, fonts and renderer sandbox.
+Use an upstream Chromium revision and preserve its third-party licenses;
+never disable the sandbox to browse the public internet. Before Chromium,
+qualify basic HTTPS from the running kernel against an independent host
+and then a real network, with certificate rejection and IPv4 fallback
+checks. The project remains offline-first, opt-in networking by default.
+See https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/linux/build_instructions.md
