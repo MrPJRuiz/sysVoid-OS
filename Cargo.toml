@@ -6,6 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [features]
+qemu-net-self-test = []
 firmware-network-probe = []
 dxil-stage-self-test = []
 pe-self-test = []
