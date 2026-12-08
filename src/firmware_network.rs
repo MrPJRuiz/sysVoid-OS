@@ -1,4 +1,4 @@
-//! Explicitly enabled firmware-only DHCPv4 probe. UEFI 2.11 section 24.3.
+//! Explicitly enabled firmware-only IPv6-first DHCP probe. UEFI 2.11 section 24.3.
 //! No pointer or lease survives ExitBootServices. No remote code or boot image is fetched.
 use core::ffi::c_void;
 use core::ptr::null_mut;
@@ -35,20 +35,38 @@ pub unsafe fn probe(services: *const BootServices) {
         serial::write(b"SVDBG1 net=firmware-pxe-unavailable\r\n"); return;
     }
     serial::write(b"SVDBG1 net=firmware-pxe-starting\r\n");
-    // Only stop a protocol we started ourselves. EFI_ALREADY_STARTED is not success.
-    if unsafe { ((*p).start)(p,0) } != 0 {
-        serial::write(b"SVDBG1 net=firmware-pxe-start-failed\r\n"); return;
+    if unsafe { attempt(p, true) } == Outcome::Fallback {
+        unsafe { attempt(p, false) };
     }
-    let result=unsafe { ((*p).dhcp)(p,1) };
-    let stopped=unsafe { ((*p).stop)(p) };
+}
+
+#[derive(PartialEq,Eq)]
+enum Outcome { Done, Fallback }
+unsafe fn attempt(p: *mut Pxe, ipv6: bool) -> Outcome {
+    const UNSUPPORTED: Status = (1 << (usize::BITS - 1)) | 3;
+    let started = unsafe { ((*p).start)(p, u8::from(ipv6)) };
+    if started != 0 {
+        if ipv6 && started == UNSUPPORTED {
+            serial::write(b"SVDBG1 net=firmware-ipv6-unsupported\r\n");
+            return Outcome::Fallback;
+        }
+        serial::write(b"SVDBG1 net=firmware-pxe-start-failed\r\n");
+        return Outcome::Done;
+    }
+    let result = unsafe { ((*p).dhcp)(p,1) };
+    let stopped = unsafe { ((*p).stop)(p) };
     if stopped != 0 {
         serial::write(b"SVDBG1 net=firmware-pxe-stop-failed\r\n");
-        // Refuse to hand off ownership while firmware cleanup is uncertain.
         crate::halt();
     }
-    if result == 0 {
-        serial::write(b"SVDBG1 net=firmware-dhcp4-ok\r\n");
-    } else {
-        serial::write(b"SVDBG1 net=firmware-dhcp4-failed\r\n");
+    match (ipv6, result == 0) {
+        (true,true) => serial::write(b"SVDBG1 net=firmware-dhcp6-ok\r\n"),
+        (true,false) => {
+            serial::write(b"SVDBG1 net=firmware-dhcp6-failed\r\n");
+            return Outcome::Fallback;
+        }
+        (false,true) => serial::write(b"SVDBG1 net=firmware-dhcp4-ok\r\n"),
+        (false,false) => serial::write(b"SVDBG1 net=firmware-dhcp4-failed\r\n"),
     }
+    Outcome::Done
 }
