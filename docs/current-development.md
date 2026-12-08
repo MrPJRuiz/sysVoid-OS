@@ -462,3 +462,8 @@ SDL/X11 resolved the previous GTK host EGL failure: workflow 48044224153 passed 
 ## Virtual programmable draw probe
 
 The previous device-side region copy passed all eight virtual-render CI steps. The next fixed supervisor-owned probe creates a vertex buffer, vertex elements, two original small TGSI shader programs, viewport, blend, rasterizer and depth/stencil state. It executes a six-vertex centered quad, with fragment arithmetic producing a distinct color, and checks every inside/outside pixel and the DMA guard region. Public VirGL protocol encodings were consulted; no third-party source was incorporated. The new probe is not yet qualified, does not accept application shaders, and does not prove physical GPU execution. General DXIL translation, scheduling and physical driver support remain outstanding.
+
+
+## Bounded DXIL-to-TGSI shader lowering (development branch)
+
+Adds a no-allocation textual lowering path for validated resource-free, straight-line float4 DXIL: scalar constants, add, subtract and multiply, and output lane mapping. It refuses resource instructions, forward references, nonfinite constants and unsupported shader stages, and clears a partially written output on overflow. The inspector can emit TGSI from genuine DXC vertex/fragment shaders; tests cover operand mapping and the output budget. This is an offline compiler step, not yet connected to native device PSOs or GPU execution; the programmable fixed VirGL draw probe is a separate qualification gate. General DXIL, physical GPU drivers, and physical execution remain outstanding.
