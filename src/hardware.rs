@@ -73,6 +73,9 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
         return;
     }
     let class = config[2] >> 16;
+    if let Some(candidate) = crate::network_inventory::identify(config[0], class as u16) {
+        serial::write(candidate.marker());
+    }
     #[cfg(all(feature = "win32-render-self-test",not(feature = "exception-self-test")))]
     if (0x0300..=0x03ff).contains(&class){
         let (mut segment,mut bus,mut device,mut function)=(0,0,0,0);
@@ -134,6 +137,7 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
         0x0300..=0x03ff => b"sysVoid: PCI display vendor=",
         0x0100..=0x01ff => b"sysVoid: PCI storage vendor=",
         0x0c03 => b"sysVoid: PCI USB vendor=",
+        0x0200..=0x02ff => b"sysVoid: PCI network vendor=",
         _ => return,
     };
     serial::write(message);
