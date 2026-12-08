@@ -467,3 +467,8 @@ The previous device-side region copy passed all eight virtual-render CI steps. T
 ## Bounded DXIL-to-TGSI shader lowering (development branch)
 
 Adds a no-allocation textual lowering path for validated resource-free, straight-line float4 DXIL: scalar constants, add, subtract and multiply, and output lane mapping. It refuses resource instructions, forward references, nonfinite constants and unsupported shader stages, and clears a partially written output on overflow. The inspector can emit TGSI from genuine DXC vertex/fragment shaders; tests cover operand mapping and the output budget. This is an offline compiler step, not yet connected to native device PSOs or GPU execution; the programmable fixed VirGL draw probe is a separate qualification gate. General DXIL, physical GPU drivers, and physical execution remain outstanding.
+
+
+### Native runtime translation and device execution gate
+
+The fixed programmable virtual draw passed 8/8 steps in workflow 48048221924. A separate opt-in native fixture now embeds genuine DXC SM6 shaders, validates their container/linkage and resource-free program at runtime, lowers to bounded TGSI and submits it using continuation packets. The full 16x16 readback must match independent position-derived color arithmetic, with guard bytes preserved. The new CI workflow obtains the same checksum-pinned DXC release already used in the project. Software-host virtual GPU qualification remains distinct from physical GPU acceleration. This batch is unverified, uses trusted fixture bytecode rather than arbitrary application PSOs, and does not admit native hardware drivers.
