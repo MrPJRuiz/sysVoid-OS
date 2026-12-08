@@ -15,7 +15,9 @@ const PCI_IO: Guid = Guid(
 
 #[repr(C)]
 struct PciIo {
-    before_pci_access: [usize; 6],
+    before_memory_access: [usize; 2],
+    read_memory: extern "efiapi" fn(*mut Self,u32,u8,u64,usize,*mut c_void)->Status,
+    before_pci_access: [usize; 3],
     read_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *mut c_void) -> Status,
     write_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *const c_void) -> Status,
     after_config: [usize; 6],
@@ -26,6 +28,7 @@ struct PciIo {
 }
 
 const _: () = {
+    assert!(core::mem::offset_of!(PciIo, read_memory) == 16);
     assert!(core::mem::offset_of!(PciIo, read_config) == 48);
     assert!(core::mem::offset_of!(PciIo, get_location) == 112);
     assert!(core::mem::offset_of!(PciIo, get_bar_attributes) == 128);
@@ -108,6 +111,7 @@ unsafe fn report_controller(services:*const BootServices,pci: *mut PciIo, _inven
             }
             serial::write(b"\r\n");
             if let Some(decoded)=crate::net_pci::bars(bar) {
+                let first_mem=decoded.iter().position(|entry|matches!(entry,crate::net_pci::Bar::Memory{base,..} if *base!=0));
                 for (index,entry) in decoded.into_iter().enumerate() {
                     if !matches!(entry,crate::net_pci::Bar::Memory{base,..} if base!=0){continue}
                     let mut resources=null_mut();
@@ -120,6 +124,20 @@ unsafe fn report_controller(services:*const BootServices,pci: *mut PciIo, _inven
                     if header==[0x8a,43,0] {
                         let raw=unsafe{core::slice::from_raw_parts(ptr,48)};
                         if let Some(aperture)=crate::net_pci::aperture(entry,raw){
+                            // Only inspect the documented read-only silicon ID bits of
+                            // TxConfig through firmware on an already decoded candidate.
+                            // Do not enable memory decoding or change device state.
+                            if candidate==crate::network_inventory::Candidate::Realtek5g
+                                && first_mem==Some(index) && aperture.length>=0x44
+                                && config[1]&2!=0 {
+                                let mut tx_config=0u32;
+                                if unsafe{((*pci).read_memory)(pci,2,index as u8,0x40,1,(&mut tx_config as *mut u32).cast())}==0
+                                    && tx_config!=u32::MAX {
+                                    serial::write(b"sysVoid: Realtek candidate silicon XID=");
+                                    serial::write_hex(u64::from((tx_config>>20)&0xfcf));
+                                    serial::write(b"\r\n");
+                                }
+                            }
                             serial::write(b"sysVoid: firmware NIC aperture index/base/length=");
                             for value in [index as u64,aperture.base,aperture.length]{
                                 serial::write_hex(value);serial::write(b" ");
