@@ -425,3 +425,8 @@ The prior graphics batch passed all twelve DXC/native QEMU steps (47984218448); 
 ### Native explicit mip qualification
 
 Added a genuine DXC SampleLevel(...,1) fixture and shared supervisor hosted/native draw oracle. A second mip is populated through the public CopyTextureRegion method, and the same shader tests point/linear level-one output and MaxLOD=0 clamping with rollback failures. The texture allocation in this test is a supervisor fixture; public committed-resource creation/footprint and independent multi-mip PE tests still require qualification. Changes are not yet tested.
+
+
+## Virtio 3D render and fenced readback bring-up
+
+The new opt-in virtio-3d-render-self-test goes beyond capability enumeration: it creates a VirGL context, small RGBA8 render resource and surface, submits two fixed clear commands through the protected queue, transfers each result back into a kernel-owned page, independently checks all 256 pixels and the unused guard bytes, destroys objects/context and requires the existing reset and DMA shutdown before recycling pages. Only fixed kernel-authored commands are accepted. The packet layout was checked against the public Virtio GPU UAPI and VirGL protocol/encoder definitions; no third-party source was incorporated. The probe has not run on a GL-capable host. Even successful virtual clear/readback would not establish physical GPU acceleration, a general shader compiler, or a native NVIDIA/AMD/Intel driver. A host software renderer may pass; physical qualification requires a separately confirmed hardware backend and direct native device tests.
