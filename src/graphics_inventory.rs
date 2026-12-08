@@ -17,9 +17,58 @@ pub enum Driver{Unbound,SoftwareReference}
 pub enum Bar{Absent,Io(u32),Memory{base:u64,prefetch:bool,wide:bool},HighHalf}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Resources{
+    pub interrupt:InterruptInfo,
     pub apertures:[Option<Aperture>;6],
     pub subsystem_vendor:u16,pub subsystem_device:u16,pub bars:[Bar;6],
     pub pcie:Option<u8>,pub msi:Option<u8>,pub msix:Option<u8>,
+}
+/// Read-only interrupt capability metadata. Firmware state is never
+/// treated as ownership of a vector or an enabled interrupt route.
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
+pub struct InterruptInfo{pub msi:Option<Msi>,pub msix:Option<Msix>}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Msi{pub vectors:u8,pub address64:bool,pub maskable:bool,pub enabled:bool}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Msix{pub vectors:u16,pub enabled:bool,pub masked:bool,table:u32,pending:u32}
+impl Msix{
+    pub fn locations(self,resources:&Resources)->Option<[(u64,u64);2]>{
+        let span=|field:u32,len:u64|{
+            let i=(field&7)as usize;let offset=u64::from(field&!7);
+            let a=resources.apertures.get(i).copied().flatten()?;
+            if offset.checked_add(len)?>a.len(){return None;}
+            let start=a.base().checked_add(offset)?;
+            Some((start,start.checked_add(len)?))
+        };
+        let table=span(self.table,u64::from(self.vectors)*16)?;
+        let pending=span(self.pending,u64::from(self.vectors).div_ceil(64)*8)?;
+        if table.0<pending.1&&pending.0<table.1{return None;}
+        Some([table,pending])
+    }
+}
+impl InterruptInfo{
+    fn parse(c:&[u8;256],msi:Option<u8>,msix:Option<u8>)->Option<Self>{
+        let mut out=Self::default();
+        if let Some(at)=msi{
+            let at=usize::from(at);
+            let ctrl=u16::from_le_bytes(c.get(at+2..at+4)?.try_into().ok()?);
+            let capable=(ctrl>>1)&7;let enabled_count=(ctrl>>4)&7;
+            let address64=ctrl&128!=0;let maskable=ctrl&256!=0;
+            if capable>5||enabled_count>capable{return None;}
+            let len=if address64{14}else{10}+if maskable{10}else{0};
+            c.get(at..at+len)?;
+            out.msi=Some(Msi{vectors:1u8<<capable,address64,maskable,enabled:ctrl&1!=0});
+        }
+        if let Some(at)=msix{
+            let at=usize::from(at);
+            let ctrl=u16::from_le_bytes(c.get(at+2..at+4)?.try_into().ok()?);
+            let table=u32::from_le_bytes(c.get(at+4..at+8)?.try_into().ok()?);
+            let pending=u32::from_le_bytes(c.get(at+8..at+12)?.try_into().ok()?);
+            if table&7>5||pending&7>5{return None;}
+            out.msix=Some(Msix{vectors:(ctrl&0x7ff)+1,enabled:ctrl&0x8000!=0,masked:ctrl&0x4000!=0,table,pending});
+        }
+        if out.msi.is_some_and(|m|m.enabled)&&out.msix.is_some_and(|m|m.enabled){return None;}
+        Some(out)
+    }
 }
 /// A firmware-reported, identity-translated memory aperture. This is
 /// inventory only: it grants neither MMIO mapping nor access permission.
@@ -96,7 +145,7 @@ impl Resources{
                 at=c[pos+1];
             }
         }
-        Some(Self{apertures:[None;6],subsystem_vendor:word(0x2c),subsystem_device:word(0x2e),bars,pcie,msi,msix})
+        Some(Self{interrupt:InterruptInfo::parse(c,msi,msix)?,apertures:[None;6],subsystem_vendor:word(0x2c),subsystem_device:word(0x2e),bars,pcie,msi,msix})
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -195,12 +244,34 @@ mod tests{
         }
         let wide=Bar::Memory{base:0x800000000,prefetch:true,wide:true};
         let b=descriptor(0x800000000,0x100000000,true);
-        let mut r=Resources{subsystem_vendor:0,subsystem_device:0,bars:[bar,wide,Bar::HighHalf,bar,Bar::Absent,Bar::Absent],pcie:None,msi:None,msix:None,apertures:[None;6]};
+        let mut r=Resources{interrupt:InterruptInfo::default(),subsystem_vendor:0,subsystem_device:0,bars:[bar,wide,Bar::HighHalf,bar,Bar::Absent,Bar::Absent],pcie:None,msi:None,msix:None,apertures:[None;6]};
         assert!(r.record_aperture(0,&raw));assert!(r.record_aperture(1,&b));
         assert!(!r.record_aperture(2,&b));assert!(!r.record_aperture(3,&raw));assert!(!r.apertures_complete());
         r.bars[3]=Bar::Absent;assert!(r.apertures_complete());
         let overflow=Bar::Memory{base:0xfffffffffffff000,prefetch:false,wide:true};
         assert!(Aperture::parse(overflow,&descriptor(0xfffffffffffff000,4096,true)).is_none());
+    }
+    #[test]fn msi_and_msix_are_bounded_and_never_enabled_by_inventory(){
+        let mut c=[0u8;256];
+        c[0x42..0x44].copy_from_slice(&0x0186u16.to_le_bytes());
+        c[0x62..0x64].copy_from_slice(&127u16.to_le_bytes());
+        c[0x64..0x68].copy_from_slice(&0x1000u32.to_le_bytes());
+        c[0x68..0x6c].copy_from_slice(&0x2000u32.to_le_bytes());
+        let ir=InterruptInfo::parse(&c,Some(0x40),Some(0x60)).unwrap();
+        assert_eq!(ir.msi,Some(Msi{vectors:8,address64:true,maskable:true,enabled:false}));
+        let x=ir.msix.unwrap();assert_eq!(x.vectors,128);
+        let base=0x80000000u64;let bar=Bar::Memory{base,prefetch:false,wide:false};
+        let mut raw=[0;48];raw[..4].copy_from_slice(&[0x8a,43,0,0]);raw[46]=0x79;
+        for (i,v) in [(6,32u64),(14,base),(38,0x4000)]{raw[i..i+8].copy_from_slice(&v.to_le_bytes());}
+        let mut r=Resources{interrupt:ir,subsystem_vendor:0,subsystem_device:0,bars:[bar,Bar::Absent,Bar::Absent,Bar::Absent,Bar::Absent,Bar::Absent],pcie:None,msi:Some(0x40),msix:Some(0x60),apertures:[None;6]};
+        assert!(x.locations(&r).is_none());assert!(r.record_aperture(0,&raw));
+        assert_eq!(x.locations(&r),Some([(base+0x1000,base+0x1800),(base+0x2000,base+0x2010)]));
+        assert!(Msix{table:0x3800,vectors:129,..x}.locations(&r).is_none());
+        assert!(Msix{pending:0x1000,..x}.locations(&r).is_none());
+        assert!(Msix{table:1,..x}.locations(&r).is_none());
+        c[0x42]=0x0e;assert!(InterruptInfo::parse(&c,Some(0x40),None).is_none());
+        c[0x42]=1;c[0x63]=0x80;assert!(InterruptInfo::parse(&c,Some(0x40),Some(0x60)).is_none());
+        assert!(InterruptInfo::parse(&c,None,Some(0xfc)).is_none());
     }
     #[test]fn inventory_does_not_admit_acceleration(){
         let mut c=Catalog::default();
