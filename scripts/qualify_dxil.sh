@@ -62,9 +62,16 @@ printf '%s\n' 'Texture2D<float4> T : register(t0); float4 main(float4 p : SV_Pos
 "$compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/srv_pixel.dxil" "$fixtures/srv_pixel.hlsl"
 printf '%s\n' '#define ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0), visibility=SHADER_VISIBILITY_PIXEL)"' > "$fixtures/srv10.hlsl"
 "$compiler/bin/dxc" -T rootsig_1_0 -E ROOT_SIGNATURE -Fo "$fixtures/srv10.bin" "$fixtures/srv10.hlsl"
+for filter in POINT LINEAR; do
+    if [[ $filter == POINT ]]; then mode=FILTER_MIN_MAG_MIP_POINT; else mode=FILTER_MIN_MAG_MIP_LINEAR; fi
+    printf '%s\n' "#define ROOT_SIGNATURE \"RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE|DATA_VOLATILE), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=$mode, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP, mipLODBias=0, maxAnisotropy=1, comparisonFunc=COMPARISON_ALWAYS, borderColor=STATIC_BORDER_COLOR_TRANSPARENT_BLACK, minLOD=0, maxLOD=0, visibility=SHADER_VISIBILITY_PIXEL)\"" > "$fixtures/sample-$filter.hlsl"
+    "$compiler/bin/dxc" -T rootsig_1_1 -E ROOT_SIGNATURE -Fo "$fixtures/sample-$filter.bin" "$fixtures/sample-$filter.hlsl"
+done
+printf '%s\n' 'Texture2D<float4> T : register(t0); SamplerState S : register(s0); float4 main(float4 p : SV_Position) : SV_Target { return T.SampleLevel(S,p.xy,0) + p; }' > "$fixtures/sampled.hlsl"
+"$compiler/bin/dxc" -Gis -T ps_6_0 -E main -Fo "$fixtures/sampled.dxil" "$fixtures/sampled.hlsl"
 phase=hosted-draw
 rustc --edition=2024 --target x86_64-unknown-linux-gnu --cfg dxil_stage_host scripts/check_dxil_draw.rs -o "$work/check-dxil-draw"
-"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin" "$fixtures/cbv_pixel.dxil" "$fixtures/srv.bin" "$fixtures/srv_pixel.dxil"
+"$work/check-dxil-draw" "$fixtures/vertex.dxil" "$fixtures/pixel.dxil" "$fixtures/overflow.dxil" "$fixtures/root10.bin" "$fixtures/root11.bin" "$fixtures/cbv10.bin" "$fixtures/cbv11.bin" "$fixtures/cbv_pixel.dxil" "$fixtures/srv.bin" "$fixtures/srv_pixel.dxil" "$fixtures/sample-POINT.bin" "$fixtures/sample-LINEAR.bin" "$fixtures/sampled.dxil"
 echo 'PASS: hosted DXIL qualification'
 if [[ $host_only == --host-only ]]; then exit 0; fi
 export SYSVOID_DXIL_VERTEX_FIXTURE="$fixtures/vertex.dxil"
