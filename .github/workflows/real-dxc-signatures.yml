@@ -1,7 +1,7 @@
 name: Real DXC signature qualification
 on:
   push:
-    branches: [main, dev/win32-d3d12-real-dxc-staging, dev/dxil-mip-subresource-state]
+    branches: [main, dev/win32-d3d12-real-dxc-staging, dev/dxil-mip-subresource-state, dev/dxil-mip-lod-range]
     paths:
       - 'src/**'
       - 'apps/pe-fixture/**'
