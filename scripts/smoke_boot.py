@@ -1260,6 +1260,8 @@ def smoke(
                         if installed:
                             if b"SVDBG1 userspace=launch" not in output:
                                 raise SystemExit("Installed disk did not reach userspace launch")
+                            if os.environ.get("SYSVOID_REQUIRE_INSTALLED_ROOT")=="1" and b"SVDBG1 storage=installed-root-verified" not in output:
+                                raise SystemExit("Installed root read-only verification failed:\n"+output.decode(errors="replace"))
                             print("PASS: standalone EFI boot from installed NVMe fixture")
                         if os.environ.get("SYSVOID_TEST_DMAR")=="1":
                             if b"SVDBG1 net=intel-dmar-discovered" not in output:
