@@ -18,11 +18,12 @@ jobs:
           python3 scripts/check_sysvoid_chat.py
           python3 scripts/check_sysvoid_lab.py
           python3 scripts/check_run_live_lab.py
+          python3 scripts/check_install_disk.py
           python3 scripts/native_net_peer.py
       - name: Host prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl pkg-config mtools xorriso qemu-system-x86 ovmf
+          sudo apt-get install -y build-essential curl pkg-config mtools xorriso gdisk qemu-system-x86 ovmf
           if ! command -v uv >/dev/null; then
             python3 -m pip install --user uv
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -84,6 +85,13 @@ jobs:
           /usr/bin/qemu-system-x86_64 --version | tee target/qemu-version.txt
           dpkg-query -W ovmf >> target/qemu-version.txt
           SYSVOID_DEBUG_REPORT="$PWD/target/diagnostics.json" uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --iso target/sysVoid-OS-preview-x86_64.iso --iso-usb
+      - name: Build and qualify standalone installed NVMe fixture
+        shell: bash
+        run: |
+          source .test-tools/env.sh
+          python3 scripts/build_install_disk.py --output target/sysvoid-installed-fixture.img > target/install-layout.json
+          sgdisk --verify target/sysvoid-installed-fixture.img
+          SYSVOID_TEST_INSTALLED_NVME=1 uv run --no-project python scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd --qemu /usr/bin/qemu-system-x86_64 --iso target/sysvoid-installed-fixture.img
       - name: Discover Intel DMA remapper in isolated QEMU boot
         shell: bash
         run: |
