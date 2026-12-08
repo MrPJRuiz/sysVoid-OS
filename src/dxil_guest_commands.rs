@@ -50,7 +50,8 @@ const SRV_GPU_BASE:u64=0x500000000000;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct SrvEntry{resource:Resource,revision:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-struct SrvCapture{root:u64,heap:u64,slot:usize,entry:SrvEntry}
+pub(super) struct SrvCapture{root:u64,heap:u64,slot:usize,entry:SrvEntry}
+impl SrvCapture{pub(super) fn resource(self)->Resource{self.entry.resource}}
 pub(super) struct SrvHeap{generation:u64,count:usize,revision:u64,entries:[Option<SrvEntry>;8],bound:bool,table:Option<SrvCapture>}
 impl SrvHeap{
     pub(super) const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8],bound:false,table:None};
@@ -167,6 +168,10 @@ impl Objects{
         let b=self.buffers[v.resource.slot];
         !b.texture&&b.heap==2&&v.offset.checked_add(v.len).is_some_and(|end|end<=b.size)
     }
+    pub(super) fn dxil_srv_valid(&self,srv:Option<SrvCapture>,target:Resource)->bool{
+        let Some(p)=self.dxil_pipeline.as_ref()else{return false;};
+        p.needs_texture()==srv.is_some()&&srv.is_none_or(|s|self.srv_capture_valid(s,target))
+    }
     pub(super) fn record_dxil_bound_draw(&mut self,args:[u64;4])->u64{
         let (Some(target),Some(view))=(self.target,self.dxil_vertex_view)else{return self.bind_error();};
         if !self.recordable()||self.topology!=4||args!=[3,1,0,0]||self.depth_bound.is_some()||
@@ -179,11 +184,15 @@ impl Objects{
             let Binding::Cbv(v)=self.binding.bindings[0]else{return self.bind_error();};Some(v)
         }else{None};
         if !self.dxil_cbv_valid(cbv,target){return self.bind_error();}
-        self.record(Work::DxilBuffer{target,pipeline:self.pipeline_bound,view,cbv,viewport:self.viewport,scissor:self.scissor})
+        let srv=if self.dxil_pipeline.as_ref().is_some_and(|p|p.needs_texture()){
+            if !self.srv_heap.bound{return self.bind_error();}self.srv_heap.table
+        }else{None};
+        if !self.dxil_srv_valid(srv,target){return self.bind_error();}
+        self.record(Work::DxilBuffer{target,pipeline:self.pipeline_bound,view,cbv,srv,viewport:self.viewport,scissor:self.scissor})
     }
     pub(super) fn dxil_draw_valid(&self,target:Resource,pipeline:u64)->bool{
         if self.refs[9]==0||pipeline==0||pipeline!=self.pipeline_generation||self.dxil_pipeline.is_none()||!self.current(target){return false;}
-        if self.pipeline_root!=0&&(self.refs[8]==0||self.root_generation!=self.pipeline_root||self.root.is_none_or(|r|if self.dxil_pipeline.as_ref().is_some_and(|p|p.needs_cbv()){r.count!=1||r.kinds!=[1,0,0,0]}else{r.count!=0})){return false;}
+        if self.pipeline_root!=0&&(self.refs[8]==0||self.root_generation!=self.pipeline_root||self.root.is_none_or(|r|if self.dxil_pipeline.as_ref().is_some_and(|p|p.needs_cbv()){r.count!=1||r.kinds!=[1,0,0,0]}else if self.dxil_pipeline.as_ref().is_some_and(|p|p.needs_texture()){r.count!=1||r.kinds!=[3,0,0,0]}else{r.count!=0})){return false;}
         let b=self.buffers[target.slot];
         b.texture&&b.rt_allowed&&b.width==32&&b.height==32&&b.format==28&&b.size==4096&&b.heap==1&&b.mapped==0&&b.maps==0
     }
@@ -210,7 +219,7 @@ impl Objects{
         if !mem.copy_in(descriptor,&mut raw){return POINTER;}
         let w=|i:usize|u32::from_le_bytes(raw[i..i+4].try_into().unwrap());
         let q=|i:usize|u64::from_le_bytes(raw[i..i+8].try_into().unwrap());
-        if self.live(q(0))!=Some(8)||self.root.is_none_or(|r|!(r.count==0||r.count==1&&r.kinds==[1,0,0,0])){return INVALID;}
+        if self.live(q(0))!=Some(8)||self.root.is_none_or(|r|!(r.count==0||r.count==1&&matches!(r.kinds,[1,0,0,0]|[3,0,0,0]))){return INVALID;}
         if [40,48,56,64,72,80,88,104,632,640].into_iter().any(|i|q(i)!=0)||
             [96,112,116,120,124,128,132,464,468,472,480,484,488,492,496,508,568,612,620,624,648].into_iter().any(|i|w(i)!=0)||
             w(448)!=u32::MAX||w(452)!=3||w(456)!=1||w(460)>1||w(476)!=1||
@@ -239,8 +248,8 @@ impl Objects{
             if !input.name.eq_ignore_ascii_case("POSITION")||input.index!=0||input.system!=0||
                 input.component!=3||input.mask!=15||input.register!=0{return INVALID;}
         }
-        let resource=root!=0&&self.root.is_some_and(|r|r.count==1);
-        let Ok(program)=(if resource{Pipeline::compile_cbv(v,p)}else{Pipeline::compile(v,p)})else{return INVALID;};
+        let resource=if root!=0{self.root.map_or(0,|r|r.kinds[0])}else{0};
+        let Ok(program)=(match resource{1=>Pipeline::compile_cbv(v,p),3=>Pipeline::compile_texture(v,p),_=>Pipeline::compile(v,p)})else{return INVALID;};
         let Some(g)=self.pipeline_generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return FAIL;};
         let status=self.create_child(mem,9,iid,out);
         if status==OK{self.dxil_pipeline=Some(program);self.pipeline_generation=g;self.pipeline_root=root;}
@@ -364,7 +373,7 @@ fn failure_case(vs:&[u8],ps:&[u8])->bool{
 }
 fn public_create(d:&mut Objects,m:&mut Memory,vs:&[u8],ps:&[u8],root:&[u8])->bool{
     if !m.descriptor(vs,ps){return false;}
-    if empty_root(root).is_none()&&single_cbv_root(root).is_none(){return false;}
+    if empty_root(root).is_none()&&single_cbv_root(root).is_none()&&crate::shader_container::single_srv_root_table(root).is_none(){return false;}
     m.0[16..32].copy_from_slice(&ROOT);
     let device=d.address(0);
     m.0[ROOT_BLOB..ROOT_BLOB+root.len()].copy_from_slice(root);
@@ -664,4 +673,56 @@ fn cbv_draw_case(vs:&[u8],ps:&[u8],root:&[u8],mode:u8)->bool{
 pub(super) fn cbv_draw_qualification(vs:&[u8],ps:&[u8],root10:&[u8],root11:&[u8])->bool{
     cbv_draw_case(vs,ps,root10,0)&&cbv_draw_case(vs,ps,root11,0)&&
     cbv_draw_case(vs,ps,root11,1)&&cbv_draw_case(vs,ps,root11,2)
+}
+
+// Actual DXC pixel shader plus upload-copy/barrier/draw transaction. The
+// same three resource slots carry RTV, upload vertices/texels and SRV.
+pub(super) fn srv_draw_qualification(vs:&[u8],ps:&[u8],root:&[u8])->bool{
+    for mode in 0..4{
+        let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
+        if !public_create(&mut d,&mut m,vs,ps,root){return false;}
+        d.refs[6]=1;d.refs[7]=1;d.refs[12]=1;d.refs[0]+=3;
+        d.buffers[1]=Buffer{size:1536,generation:1,heap:2,state:GENERIC_READ,..Buffer::EMPTY};
+        let width=if mode==3{1}else{2};
+        d.buffers[2]=Buffer{size:usize::from(width)*12,generation:1,texture:true,width,height:3,format:28,rt_allowed:false,..Buffer::EMPTY};
+        for slot in 1..3{let Some(span)=d.storage.plan(slot,d.buffers[slot].size)else{return false;};d.storage.install(slot,span);}
+        d.heap_kind=2;d.heap_generation=1;d.descriptors=1;
+        let device=d.address(0);let list=d.address(4);let target=d.address(5);let pso=d.address(9);
+        let heap=d.heap_base();m.put(200,heap);
+        if d.call(&mut m,155,[device,target,0,heap,0])!=OK||
+            d.call(&mut m,156,[list,1,200,0,0])!=OK||
+            d.call(&mut m,149,[list,pso,0,0,0])!=OK||
+            d.call(&mut m,150,[list,4,0,0,0])!=OK{return false;}
+        m.put(208,d.va(1));m.put(216,(16u64<<32)|48);
+        if d.call(&mut m,158,[list,0,1,208,0])!=OK{return false;}
+        m.vertices(TRI);
+        if d.call(&mut m,133,[d.address(7),0,REGS as u64,48,0])!=OK{return false;}
+        let image=Resource{slot:2,generation:1};
+        let upload=Resource{slot:1,generation:1};
+        let src=CopyLocation{resource:upload,offset:512,pitch:256,width,height:3,format:28,buffer:true};
+        let Some(dst)=d.texture_location(image)else{return false;};
+        d.storage[1][1028..1032].copy_from_slice(&[64,128,128,0]);
+        if d.record(Work::Barrier{resource:image,before:COMMON,after:COPY_DEST})!=OK||
+            d.record(Work::BufferTextureCopy{dst,src,region:Region{left:0,top:0,right:width,bottom:3},x:0,y:0})!=OK{return false;}
+        if mode!=1&&d.record(Work::Barrier{resource:image,before:COPY_DEST,after:PIXEL_SHADER_RESOURCE})!=OK{return false;}
+        m.0[16..32].copy_from_slice(&HEAP);m.0[32..48].fill(0);m.0[36..40].copy_from_slice(&1u32.to_le_bytes());m.0[40..44].copy_from_slice(&1u32.to_le_bytes());
+        if d.call(&mut m,130,[device,32,16,OUT as u64,0])!=OK{return false;}
+        let shader_heap=d.address(13);let cpu=d.srv_heap.base(false).unwrap();let gpu=d.srv_heap.base(true).unwrap();
+        if d.call(&mut m,179,[device,d.address(12),0,cpu,0])!=OK{return false;}
+        m.put(LIST,shader_heap);
+        if d.call(&mut m,180,[list,1,LIST as u64,0,0])!=OK||d.call(&mut m,181,[list,0,gpu,0,0])!=OK||
+            d.call(&mut m,152,[list,3,1,0,0])!=OK||!unchanged(&d){return false;}
+        if mode==2&&d.call(&mut m,179,[device,d.address(12),0,cpu,0])!=OK{return false;}
+        if mode!=0{
+            if execute(&mut d,&mut m)!=REMOVED||d.submitted!=0||!unchanged(&d)||d.buffers[2].state!=COMMON||
+                d.storage[2][..d.buffers[2].size].iter().any(|&b|b!=0)||!d.scratch.empty(){return false;}
+        }else{
+            if execute(&mut d,&mut m)!=OK||d.submitted!=1||d.buffers[2].state!=PIXEL_SHADER_RESOURCE||!d.scratch.empty(){return false;}
+            for y in 0..32{for x in 0..32{
+                let expected=if x+y<15{u32::from_le_bytes([if x==0{192}else{255},255,192,255])}else{BG};
+                let i=4*(y*32+x);if d.storage[0][i..i+4]!=expected.to_le_bytes(){return false;}
+            }}
+        }
+    }
+    true
 }
