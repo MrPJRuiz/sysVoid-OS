@@ -23,7 +23,16 @@ fn main(){
 }
 fn run()->Result<(),String>{
     let mut args=std::env::args_os().skip(1);
-    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    let first=args.next().ok_or("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --srv-root-table | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]")?;
+    if first=="--srv-root-table"{
+        let path=args.next().ok_or("missing root signature")?;
+        if args.next().is_some(){return Err("usage: shader-inspect --srv-root-table FILE".into());}
+        let bytes=read_shader_file(path)?;
+        let table=shader_container::single_srv_root_table(&bytes).ok_or("restricted SRV root table: unsupported layout")?;
+        println!("single_srv_root_table=true version={} pixel_only={}",table.version,table.pixel_only);
+        println!("Root layout only; descriptor heap binding and texture rendering remain unsupported.");
+        return Ok(());
+    }
     if first=="--link-signatures"{
         let vertex=args.next().ok_or("missing vertex container")?;
         let pixel=args.next().ok_or("missing pixel container")?;
@@ -57,7 +66,7 @@ fn run()->Result<(),String>{
     let path=if raw||evaluate||records||signatures||metadata||entry||cbuffer||texture||binding||io||eval_io{args.next().ok_or("missing bitcode file")?}else{first};
     let mut raw_inputs=Vec::new();
     if evaluate||eval_io{for arg in args.by_ref(){if raw_inputs.len()==16*shader_arithmetic::MAX_LANES{return Err("too many arguments".into());}raw_inputs.push(arg);}}
-    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
+    if args.next().is_some(){return Err("usage: shader-inspect [--bitcode | --signatures | --link-signatures | --srv-root-table | --dxil-metadata | --dxil-entry | --dxil-cbuffer | --dxil-texture | --dxil-binding | --dxil-io | --dxil-eval-io | --dxil-eval-cbv | --dxil-eval-texture | --records | --eval-integer | --eval-f32 | --stage-vertex | --stage-pixel] FILE [arguments]".into());}
     let bytes=read_shader_file(path)?;
     if let Some(stage)=stage{
         let p=shader_stage::StageProgram::compile(&bytes,stage).map_err(|e|format!("stage compile: {e:?}"))?;
