@@ -137,6 +137,7 @@ jobs:
           export SYSVOID_DXIL_SAMPLED_PIXEL_FIXTURE="$fixtures/sampled.dxil"
           export SYSVOID_DXIL_POINT10_FIXTURE="$fixtures/sample-POINT10.bin"
           export SYSVOID_DXIL_LINEAR11_FIXTURE="$fixtures/sample-LINEAR.bin"
+          export SYSVOID_DXIL_DYNAMIC_ROOT_FIXTURE="$fixtures/dynamic.bin"
           export SYSVOID_DXIL_CBV_PIXEL_FIXTURE="$fixtures/cbv_pixel.dxil"
           export SYSVOID_DXIL_CBV10_FIXTURE="$fixtures/cbv10.bin"
           export SYSVOID_DXIL_CBV11_FIXTURE="$fixtures/cbv11.bin"
