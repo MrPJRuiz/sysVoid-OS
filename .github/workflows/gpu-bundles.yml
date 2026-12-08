@@ -60,3 +60,8 @@ jobs:
           SYSVOID_TEST_IOMMU: intel
         run: |
           python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+      - name: Boot with an emulated AMD remapping unit (discovery only)
+        env:
+          SYSVOID_TEST_IOMMU: amd
+        run: |
+          python3 scripts/smoke_boot.py /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
