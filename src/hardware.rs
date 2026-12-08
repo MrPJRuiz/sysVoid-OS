@@ -17,14 +17,16 @@ const PCI_IO: Guid = Guid(
 struct PciIo {
     before_pci_access: [usize; 6],
     read_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *mut c_void) -> Status,
-    #[cfg(feature = "nvme-self-test")]
     write_config: extern "efiapi" fn(*mut Self, u32, u32, usize, *const c_void) -> Status,
-    #[cfg(all(any(feature = "usb-input-self-test",feature = "win32-render-self-test"), not(feature = "exception-self-test")))]
     after_config: [usize; 6],
-    #[cfg(all(any(feature = "usb-input-self-test",feature = "win32-render-self-test"), not(feature = "exception-self-test")))]
     get_location:
         extern "efiapi" fn(*mut Self, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
 }
+
+const _: () = {
+    assert!(core::mem::offset_of!(PciIo, read_config) == 48);
+    assert!(core::mem::offset_of!(PciIo, get_location) == 112);
+};
 
 #[derive(Default)]
 pub struct Inventory {
@@ -75,6 +77,16 @@ unsafe fn report_controller(pci: *mut PciIo, _inventory: &mut Inventory) {
     let class = config[2] >> 16;
     if let Some(candidate) = crate::network_inventory::identify(config[0], class as u16) {
         serial::write(candidate.marker());
+        let (mut segment,mut bus,mut device,mut function)=(0,0,0,0);
+        if unsafe { ((*pci).get_location)(pci,&mut segment,&mut bus,&mut device,&mut function) } == 0
+            && segment<=65535 && bus<256 && device<32 && function<8 {
+            serial::write(b"sysVoid: PCI network location segment/bus/device/function=");
+            for part in [segment,bus,device,function] {
+                serial::write_hex(part as u64);
+                serial::write(b" ");
+            }
+            serial::write(b"\r\n");
+        }
         // Read only; never size a BAR by writing all ones on a live device.
         let mut subsystem = 0u32;
         let mut bar = [0u32; 6];
