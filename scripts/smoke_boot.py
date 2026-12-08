@@ -921,9 +921,25 @@ def smoke(
         work = Path(directory)
         ipv4_only = native_net and os.environ.get("SYSVOID_TEST_IPV4_ONLY")=="1"
         peer = stack.enter_context(Peer(ipv4_only=ipv4_only)) if native_net else None
+        installed = os.environ.get("SYSVOID_TEST_INSTALLED_NVME") == "1"
+        protected_disk = None
+        protected_digest = None
+        if installed and (iso is None or iso_usb or mode != "normal" or native_net or firmware_net):
+            raise SystemExit("Installed disk fixture requires an ordinary offline raw boot image")
         if iso is not None:
             shutil.copyfile(iso, work / "boot.iso")
-            if iso_usb:
+            if installed:
+                # A writable decoy represents the other NVMe. Never attach a host disk.
+                protected_disk = work / "protected-other.img"
+                protected_disk.write_bytes(bytes(range(256)) * 65536)
+                protected_digest = hashlib.sha256(protected_disk.read_bytes()).digest()
+                boot_media = [
+                    "-drive", "if=none,id=otherdisk,format=raw,file=protected-other.img",
+                    "-device", "nvme,drive=otherdisk,serial=protected-other",
+                    "-drive", "if=none,id=bootdisk,format=raw,file=boot.iso",
+                    "-device", "nvme,drive=bootdisk,serial=sysvoid-install-fixture,bootindex=1",
+                ]
+            elif iso_usb:
                 boot_media = [
                     "-drive", "if=none,id=bootdisk,format=raw,file=boot.iso",
                     "-device", "qemu-xhci,id=xhci",
@@ -1241,6 +1257,10 @@ def smoke(
                             verify_ext4_write(work, JOURNAL_PAYLOAD)
                         if mode not in NVME_FAILURE_MODES:
                             print("PASS: three local APIC timer interrupts and PCI display/storage inventory")
+                        if installed:
+                            if b"SVDBG1 userspace=launch" not in output:
+                                raise SystemExit("Installed disk did not reach userspace launch")
+                            print("PASS: standalone EFI boot from installed NVMe fixture")
                         if os.environ.get("SYSVOID_TEST_DMAR")=="1":
                             if b"SVDBG1 net=intel-dmar-discovered" not in output:
                                 raise SystemExit("Intel DMAR discovery oracle missing:\n"+output.decode(errors="replace"))
@@ -1290,6 +1310,10 @@ def smoke(
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
+                if protected_disk is not None:
+                    if hashlib.sha256(protected_disk.read_bytes()).digest() != protected_digest:
+                        raise SystemExit("Protected second NVMe changed")
+                    print("PASS: writable decoy NVMe remained byte-for-byte unchanged")
 
 
 def main() -> None:
