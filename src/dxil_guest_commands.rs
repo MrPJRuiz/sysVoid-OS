@@ -103,19 +103,20 @@ impl SamplerDesc{
 struct SamplerEntry{desc:SamplerDesc,revision:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct SamplerCapture{heap:u64,slot:usize,entry:SamplerEntry}
-struct SamplerHeap{generation:u64,count:usize,revision:u64,entries:[Option<SamplerEntry>;8]}
+pub(super) struct SamplerHeap{generation:u64,count:usize,revision:u64,entries:[Option<SamplerEntry>;8],bound:bool}
 impl SamplerHeap{
-    const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8]};
+    pub(super) const EMPTY:Self=Self{generation:0,count:0,revision:0,entries:[None;8],bound:false};
+    pub(super) fn clear_binding(&mut self){self.bound=false;}
     fn create(&mut self,count:usize)->bool{
         if self.count!=0||!(1..=8).contains(&count){return false;}
         let Some(generation)=self.generation.checked_add(1).filter(|&g|g<=MAX_GENERATION)else{return false;};
         *self=Self{generation,count,..Self::EMPTY};true
     }
-    fn release(&mut self)->bool{
+    pub(super) fn release(&mut self)->bool{
         if self.count==0{return false;}
         *self=Self{generation:self.generation,..Self::EMPTY};true
     }
-    fn base(&self,gpu:bool)->Option<u64>{
+    pub(super) fn base(&self,gpu:bool)->Option<u64>{
         (self.count!=0).then_some((if gpu{SAMPLER_GPU_BASE}else{SAMPLER_CPU_BASE})+256*self.generation)
     }
     fn slot(&self,handle:u64,gpu:bool)->Option<usize>{
@@ -176,6 +177,21 @@ fn sampler_heap_case()->bool{
     !heap.create(1)
 }
 impl Objects{
+    pub(super) fn create_sampler_heap(&mut self,mem:&mut impl ResourceMemory,count:u32,iid:u64,out:u64)->u64{
+        if self.removed{return REMOVED;}
+        if !(1..=8).contains(&count){return INVALID;}
+        if self.sampler_heap.count!=0||self.sampler_heap.generation>=MAX_GENERATION{return FAIL;}
+        let status=self.create_child(mem,14,iid,out);
+        if status==OK{let created=self.sampler_heap.create(count as usize);debug_assert!(created);}
+        status
+    }
+    pub(super) fn create_sampler(&mut self,mem:&impl ResourceMemory,desc:u64,handle:u64)->u64{
+        if self.removed{return REMOVED;}
+        let mut raw=[0u8;52];
+        if !mem.copy_in(desc,&mut raw){self.removed=true;return POINTER;}
+        if !self.sampler_heap.write(handle,&raw){self.removed=true;return INVALID;}
+        OK
+    }
     pub(super) fn create_srv_heap(&mut self,mem:&mut impl ResourceMemory,count:u32,iid:u64,out:u64)->u64{
         if self.removed{return REMOVED;}
         if !(1..=8).contains(&count){return INVALID;}
@@ -194,10 +210,17 @@ impl Objects{
     }
     pub(super) fn bind_srv_heap(&mut self,mem:&impl ResourceMemory,count:u64,heaps:u64)->u64{
         if !self.recordable(){return self.bind_error();}
-        if count==0{self.srv_heap.clear_binding();return OK;}
-        let mut raw=[0u8;8];
-        if count!=1||!mem.copy_in(heaps,&mut raw)||self.live(u64::from_le_bytes(raw))!=Some(13){return self.bind_error();}
-        self.srv_heap.clear_binding();self.srv_heap.bound=true;OK
+        if count>2{return self.bind_error();}
+        let mut raw=[0u8;16];
+        if count!=0&&!mem.copy_in(heaps,&mut raw[..count as usize*8]){return self.bind_error();}
+        let mut srv=false;let mut sampler=false;
+        for bytes in raw[..count as usize*8].chunks_exact(8){
+            match self.live(u64::from_le_bytes(bytes.try_into().unwrap())){
+                Some(13) if !srv=>srv=true,Some(14) if !sampler=>sampler=true,_=>return self.bind_error(),
+            }
+        }
+        self.srv_heap.clear_binding();self.sampler_heap.clear_binding();
+        self.srv_heap.bound=srv;self.sampler_heap.bound=sampler;OK
     }
     pub(super) fn bind_srv_table(&mut self,index:u64,handle:u64)->u64{
         if !self.recordable()||index!=0||!self.srv_heap.bound||self.refs[8]==0||
@@ -682,8 +705,38 @@ fn srv_public_case()->bool{
     // A GPU handle cannot be used for a CPU descriptor write.
     d.call(&mut m,179,[device,d.address(7),0,d.srv_heap.base(true).unwrap(),0])==INVALID&&d.removed
 }
+fn sampler_public_case()->bool{
+    let Some(mut d)=object()else{return false;};let mut m=Memory([0;SIZE]);
+    let device=d.address(0);let list=d.address(4);
+    m.0[16..32].copy_from_slice(&HEAP);m.0[32..48].fill(0);
+    m.0[32..36].copy_from_slice(&1u32.to_le_bytes());m.0[36..40].copy_from_slice(&2u32.to_le_bytes());m.0[40..44].copy_from_slice(&1u32.to_le_bytes());
+    if d.call(&mut m,131,[device,1,0,0,0])!=32||d.call(&mut m,130,[device,32,16,OUT as u64,0])!=OK||d.refs[14]!=1{return false;}
+    let heap=d.address(14);
+    if m.0[OUT..OUT+8]!=heap.to_le_bytes()||d.call(&mut m,130,[device,32,16,OUT as u64,0])!=FAIL{return false;}
+    if d.call(&mut m,177,[heap,200,0,0,0])!=200||d.call(&mut m,178,[heap,208,0,0,0])!=208||d.call(&mut m,177,[heap,OBJECT_BASE,0,0,0])!=0{return false;}
+    let cpu=u64::from_le_bytes(m.0[200..208].try_into().unwrap());let gpu=u64::from_le_bytes(m.0[208..216].try_into().unwrap());
+    for (i,v) in [0x15u32,3,3,3,0,1,8,0,0,0,0,0,0].into_iter().enumerate(){m.0[VA+4*i..VA+4*i+4].copy_from_slice(&v.to_le_bytes());}
+    if d.call(&mut m,182,[device,VA as u64,cpu+32,0,0])!=OK{return false;}
+    let Some(capture)=d.sampler_heap.capture(gpu+32)else{return false;};
+    if capture.entry.desc.filter!=TextureFilter::Linear{return false;}
+    m.0[VA..VA+52].fill(0xff);
+    if !d.sampler_heap.valid(capture){return false;}
+    m.0[32..36].fill(0);
+    if d.call(&mut m,130,[device,32,16,OUT as u64,0])!=OK{return false;}
+    let srv=d.address(13);m.put(200,srv);m.put(208,heap);
+    if d.call(&mut m,180,[list,2,200,0,0])!=OK||!d.srv_heap.bound||!d.sampler_heap.bound{return false;}
+    m.put(200,heap);m.put(208,srv);
+    if d.call(&mut m,180,[list,2,200,0,0])!=OK||!d.srv_heap.bound||!d.sampler_heap.bound{return false;}
+    m.put(200,0);m.put(208,0);
+    if d.call(&mut m,180,[list,0,0,0,0])!=OK||d.srv_heap.bound||d.sampler_heap.bound{return false;}
+    if d.call(&mut m,110,[heap,0,0,0,0])!=0||d.sampler_heap.valid(capture)||d.refs[13]!=1{return false;}
+    m.0[32..36].copy_from_slice(&1u32.to_le_bytes());
+    if d.call(&mut m,130,[device,32,16,OUT as u64,0])!=OK||d.sampler_heap.capture(gpu+32).is_some(){return false;}
+    m.put(200,heap);m.put(208,heap);
+    d.call(&mut m,180,[list,2,200,0,0])==INVALID&&d.poisoned&&!d.sampler_heap.bound
+}
 pub(super) fn qualification(vs:&[u8],ps:&[u8],overflow:&[u8],root10:&[u8],root11:&[u8])->bool{
-    sampler_heap_case()&&srv_heap_case()&&srv_public_case()&&device_case()&&empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
+    sampler_heap_case()&&sampler_public_case()&&srv_heap_case()&&srv_public_case()&&device_case()&&empty_root(root10)==Some(1)&&empty_root(root11)==Some(2)&&valid_case(vs,ps)&&failure_case(vs,overflow)&&bound_case(vs,ps,false,None)&&bound_case(vs,ps,true,None)&&bound_case(vs,ps,false,Some(root10))&&bound_case(vs,ps,true,Some(root11))
 }
 
  // Qualify actual serialized root CBV binding without claiming shader reads.
